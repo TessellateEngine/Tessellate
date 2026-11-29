@@ -46,17 +46,29 @@ enum class MenuButtonId {
  */
 data class UiButton(
     val id: MenuButtonId,
-    var label: String,
+    @Volatile var label: String,
     val rect: RectF = RectF(),
-    var enabled: Boolean = true,
-    var isHovered: Boolean = false,
-    var isSelected: Boolean = false,
-    var actionKey: String? = null
+    @Volatile var enabled: Boolean = true,
+    @Volatile var isHovered: Boolean = false,
+    @Volatile var isSelected: Boolean = false,
+    @Volatile var actionKey: String? = null
 ) {
+    @Transient
+    private var linkedOriginal: UiButton? = null
+
     val visualState: UiButtonState
         get() = when {
             !enabled -> UiButtonState.DISABLED
             isHovered || isSelected -> UiButtonState.HOVERED
             else -> UiButtonState.NORMAL
         }
+
+    fun updateHovered(hovered: Boolean) {
+        isHovered = hovered
+        linkedOriginal?.isHovered = hovered
+    }
+
+    fun copyForSnapshot(): UiButton = copy(rect = RectF(rect)).also {
+        it.linkedOriginal = this.linkedOriginal ?: this
+    }
 }

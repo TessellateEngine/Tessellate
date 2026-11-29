@@ -32,6 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import android.os.Looper
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -291,5 +292,186 @@ class ReleaseCrashRegressionTest {
         val output = builder.buildChunkGeometry(world, chunk, mutatingResolver)
         assertTrue("Chunk dirtied mid-build must remain marked dirty", chunk.needsMeshRebuild)
         assertTrue(chunk.meshDirtyEpoch > output.dirtyEpoch)
+    }
+
+    private fun tapScreenAt(engine: TessellateEngine, x: Float, y: Float, t0: Long) {
+        val down = MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(t0, t0 + 16, MotionEvent.ACTION_UP, x, y, 0)
+        try {
+            engine.onTouchEvent(down)
+            engine.onTouchEvent(up)
+        } finally {
+            down.recycle()
+            up.recycle()
+        }
+    }
+
+    @Test
+    fun `save and exit immediately navigating to debug settings never crashes under active render loop`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        SettingsManager.resolveSettingsFile(context).delete()
+        val engine = TessellateEngine(context)
+        run {
+            val deadline = System.currentTimeMillis() + 5000L
+            while (!engine.initialSettingsLoadJob.isCompleted && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        engine.onSurfaceChanged(1920, 1080)
+
+        val failure = AtomicReference<Throwable?>(null)
+        val stopGlThread = AtomicBoolean(false)
+
+        val glThread = Thread {
+            try {
+                while (!stopGlThread.get()) {
+                    engine.onDrawFrame()
+                }
+            } catch (t: Throwable) {
+                failure.compareAndSet(null, t)
+            }
+        }
+        glThread.start()
+
+        try {
+            repeat(6) { cycle ->
+                if (cycle % 2 == 0) {
+                    engine.onSurfaceChanged(1920, 1080)
+                } else {
+                    engine.onSurfaceChanged(1280, 720)
+                }
+                val now = SystemClock.uptimeMillis() + cycle * 1000L
+                engine.startWorldSession(
+                    WorldSession("DebugCrash_$cycle", GameMode.SURVIVAL, WorldType.DEFAULT, 500L + cycle)
+                )
+                engine.setPaused(true)
+                assertEquals(AppState.PLAYING, engine.currentAppState)
+                assertTrue(engine.isPaused)
+
+                // Tap Save and Quit from Pause overlay, then immediately race into Debug Settings
+                val saveQuitBtn = engine.uiRenderer.pauseScreen.saveAndQuitButton
+                tapScreenAt(engine, saveQuitBtn.rect.centerX(), saveQuitBtn.rect.centerY(), now)
+                assertEquals(AppState.WORLD_SELECT, engine.currentAppState)
+
+                val wsBackBtn = engine.uiRenderer.worldSelectScreen.backButton
+                tapScreenAt(engine, wsBackBtn.rect.centerX(), wsBackBtn.rect.centerY(), now + 20)
+                assertEquals(AppState.MENU, engine.currentAppState)
+
+                val menuSettingsBtn = engine.uiRenderer.settingsButton
+                tapScreenAt(engine, menuSettingsBtn.rect.centerX(), menuSettingsBtn.rect.centerY(), now + 40)
+                assertEquals(AppState.SETTINGS, engine.currentAppState)
+
+                val screen = engine.uiRenderer.settingsScreen
+                val generalTab = screen.getInteractiveButtons().first { it.actionKey == "cat:general" }
+                tapScreenAt(engine, generalTab.rect.centerX(), generalTab.rect.centerY(), now + 60)
+
+                if (!engine.currentSettings.enableDebugOptions) {
+                    val enableRow = screen.getVisibleRows().first { it.definition.id == "tessellate:enable_debug_options" }
+                    val toggleBtn = enableRow.actionButton!!
+                    tapScreenAt(engine, toggleBtn.rect.centerX(), toggleBtn.rect.centerY(), now + 80)
+                    assertTrue(engine.currentSettings.enableDebugOptions)
+                }
+
+                val openDebugRow = screen.getVisibleRows().first { it.definition.id == "tessellate:open_debug_options" }
+                val openDebugBtn = openDebugRow.actionButton!!
+                tapScreenAt(engine, openDebugBtn.rect.centerX(), openDebugBtn.rect.centerY(), now + 100)
+                assertEquals(AppState.DEBUG_OPTIONS, engine.currentAppState)
+
+                // Exercise Debug Options categories, toggles, confirmations, and back navigation
+                screen.selectCategory(VanillaSettingsRegistrar.CAT_DEBUG_RENDERING)
+                val hitboxBtn = screen.getVisibleRows()
+                    .first { it.definition.id == "tessellate:debug_hitboxes" }
+                    .actionButton!!
+                tapScreenAt(engine, hitboxBtn.rect.centerX(), hitboxBtn.rect.centerY(), now + 120)
+
+                screen.selectCategory(VanillaSettingsRegistrar.CAT_PLAYER_CHEATS)
+                val flyBtn = screen.getVisibleRows()
+                    .first { it.definition.id == "tessellate:debug_flight" }
+                    .actionButton!!
+                tapScreenAt(engine, flyBtn.rect.centerX(), flyBtn.rect.centerY(), now + 140)
+
+                screen.selectCategory(VanillaSettingsRegistrar.CAT_DEBUG_ACTIONS)
+                val dirtBtn = screen.getVisibleRows()
+                    .first { it.definition.id == "tessellate:debug_give_dirt" }
+                    .actionButton!!
+                tapScreenAt(engine, dirtBtn.rect.centerX(), dirtBtn.rect.centerY(), now + 160)
+
+                val vaporizeBtn = screen.getVisibleRows()
+                    .first { it.definition.id == "tessellate:debug_vaporize_chunk" }
+                    .actionButton!!
+                tapScreenAt(engine, vaporizeBtn.rect.centerX(), vaporizeBtn.rect.centerY(), now + 180)
+                val cancelBtn = screen.getInteractiveButtons().first { it.actionKey == "confirm_cancel" }
+                tapScreenAt(engine, cancelBtn.rect.centerX(), cancelBtn.rect.centerY(), now + 200)
+
+                val flushBtn = screen.getVisibleRows()
+                    .first { it.definition.id == "tessellate:debug_flush_gpu" }
+                    .actionButton!!
+                tapScreenAt(engine, flushBtn.rect.centerX(), flushBtn.rect.centerY(), now + 220)
+
+                // Navigate back to SETTINGS -> Video slider and drag it concurrently with GLThread rendering
+                val backToSettingsBtn = screen.backButton
+                tapScreenAt(engine, backToSettingsBtn.rect.centerX(), backToSettingsBtn.rect.centerY(), now + 230)
+                assertEquals(AppState.SETTINGS, engine.currentAppState)
+
+                val videoTab = screen.getInteractiveButtons().first { it.actionKey == "cat:video" }
+                tapScreenAt(engine, videoTab.rect.centerX(), videoTab.rect.centerY(), now + 245)
+
+                val fovRect = screen.fovSliderRect
+                val sDown = MotionEvent.obtain(now + 260, now + 260, MotionEvent.ACTION_DOWN, fovRect.left + 10f, fovRect.centerY(), 0)
+                val sMove = MotionEvent.obtain(now + 260, now + 276, MotionEvent.ACTION_MOVE, fovRect.right - 10f, fovRect.centerY(), 0)
+                val sUp = MotionEvent.obtain(now + 260, now + 292, MotionEvent.ACTION_UP, fovRect.right - 10f, fovRect.centerY(), 0)
+                try {
+                    engine.onTouchEvent(sDown)
+                    engine.onTouchEvent(sMove)
+                    engine.onTouchEvent(sUp)
+                } finally {
+                    sDown.recycle()
+                    sMove.recycle()
+                    sUp.recycle()
+                }
+            }
+        } finally {
+            stopGlThread.set(true)
+            glThread.join()
+            engine.settingsManager.lastSaveJob?.let { job ->
+                val deadline = System.currentTimeMillis() + 5000L
+                while (!job.isCompleted && System.currentTimeMillis() < deadline) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    Thread.sleep(5)
+                }
+            }
+            engine.worldScene.destroySession()
+            SettingsManager.resolveSettingsFile(context).delete()
+        }
+
+        assertNull("Save-and-exit immediately entering debug settings must not throw: ${failure.get()}", failure.get())
+    }
+
+    @Test
+    fun `stale touch up across state transition never triggers previous screen button`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = TessellateEngine(context)
+        engine.onSurfaceChanged(1920, 1080)
+
+        engine.setAppState(AppState.WORLD_SELECT)
+        val backBtn = engine.uiRenderer.worldSelectScreen.backButton
+        val t0 = SystemClock.uptimeMillis()
+
+        // Begin touch DOWN on WorldSelect Back button
+        val down = MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, backBtn.rect.centerX(), backBtn.rect.centerY(), 0)
+        val up = MotionEvent.obtain(t0, t0 + 32, MotionEvent.ACTION_UP, backBtn.rect.centerX(), backBtn.rect.centerY(), 0)
+        try {
+            engine.onTouchEvent(down)
+            // Transition screen mid-gesture before ACTION_UP
+            engine.setAppState(AppState.SETTINGS)
+            engine.onTouchEvent(up)
+            assertEquals("Stale ACTION_UP must not navigate away from SETTINGS", AppState.SETTINGS, engine.currentAppState)
+        } finally {
+            down.recycle()
+            up.recycle()
+            engine.worldScene.destroySession()
+        }
     }
 }

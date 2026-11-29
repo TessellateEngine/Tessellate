@@ -112,8 +112,10 @@ class TouchInputController {
     val holdMiningDelayMs: Long = 180L       // Hold duration before mining begins
 
     // Menu and settings button touch tracking
+    private val menuLock = Any()
     private var activeMenuPointerId: Int? = null
     private var pressedMenuButton: UiButton? = null
+    private var pressedMenuAppState: AppState? = null
     private var activeSliderPointerId: Int? = null
 
     fun onSurfaceChanged(width: Int, height: Int) {
@@ -337,25 +339,30 @@ class TouchInputController {
                 val x = event.getX(actionIndex)
                 val y = event.getY(actionIndex)
 
-                if (activeMenuPointerId == null && activeSliderPointerId == null) {
-                    // Check buttons first
-                    for (button in buttons) {
-                        if (button.rect.contains(x, y)) {
-                            if (button.enabled) {
-                                button.isHovered = true
-                                pressedMenuButton = button
-                                activeMenuPointerId = pointerId
+                val shouldTrySlider = synchronized(menuLock) {
+                    if (activeMenuPointerId == null && activeSliderPointerId == null) {
+                        for (button in buttons) {
+                            if (button.rect.contains(x, y)) {
+                                if (button.enabled) {
+                                    button.updateHovered(true)
+                                    pressedMenuButton = button
+                                    pressedMenuAppState = appState
+                                    activeMenuPointerId = pointerId
+                                }
+                                // Consume taps even on disabled buttons (e.g., Multiplayer) without crashing
+                                return true
                             }
-                            // Consume taps even on disabled buttons (e.g., Multiplayer) without crashing
-                            return true
                         }
+                        appState == AppState.SETTINGS || appState == AppState.DEBUG_OPTIONS
+                    } else {
+                        false
                     }
+                }
 
-                    // In SETTINGS or DEBUG_OPTIONS, allow slider/scroll interaction
-                    val isSettingsState = (appState == AppState.SETTINGS || appState == AppState.DEBUG_OPTIONS)
-                    if (isSettingsState && onSliderTouch != null && onSliderTouch(x, y, action)) {
+                // In SETTINGS or DEBUG_OPTIONS, invoke slider outside menuLock to keep strict lock ordering
+                if (shouldTrySlider && onSliderTouch != null && onSliderTouch(x, y, action)) {
+                    synchronized(menuLock) {
                         activeSliderPointerId = pointerId
-                        return true
                     }
                 }
                 return true
@@ -363,7 +370,7 @@ class TouchInputController {
 
             MotionEvent.ACTION_MOVE -> {
                 val isSettingsState = (appState == AppState.SETTINGS || appState == AppState.DEBUG_OPTIONS)
-                val sliderPid = activeSliderPointerId
+                val sliderPid = synchronized(menuLock) { activeSliderPointerId }
                 if (sliderPid != null && isSettingsState && onSliderTouch != null) {
                     val idx = event.findPointerIndex(sliderPid)
                     if (idx in 0 until event.pointerCount) {
@@ -372,15 +379,24 @@ class TouchInputController {
                     return true
                 }
 
-                val menuPid = activeMenuPointerId ?: return false
-                val pressed = pressedMenuButton ?: return false
-                val idx = event.findPointerIndex(menuPid)
-                if (idx in 0 until event.pointerCount) {
-                    val x = event.getX(idx)
-                    val y = event.getY(idx)
-                    pressed.isHovered = pressed.enabled && pressed.rect.contains(x, y)
+                return synchronized(menuLock) {
+                    val menuPid = activeMenuPointerId ?: return@synchronized false
+                    val pressed = pressedMenuButton ?: return@synchronized false
+                    if (pressedMenuAppState != appState) {
+                        pressed.updateHovered(false)
+                        pressedMenuButton = null
+                        pressedMenuAppState = null
+                        activeMenuPointerId = null
+                        return@synchronized false
+                    }
+                    val idx = event.findPointerIndex(menuPid)
+                    if (idx in 0 until event.pointerCount) {
+                        val x = event.getX(idx)
+                        val y = event.getY(idx)
+                        pressed.updateHovered(pressed.enabled && pressed.rect.contains(x, y))
+                    }
+                    true
                 }
-                return true
             }
 
             MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
@@ -389,36 +405,58 @@ class TouchInputController {
                 val x = event.getX(actionIndex)
                 val y = event.getY(actionIndex)
 
-                if (pointerId == activeSliderPointerId) {
-                    activeSliderPointerId = null
+                val wasSlider = synchronized(menuLock) {
+                    if (pointerId == activeSliderPointerId) {
+                        activeSliderPointerId = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (wasSlider) {
                     onSliderTouch?.invoke(x, y, action)
                     return true
                 }
 
-                if (pointerId == activeMenuPointerId) {
+                val clickedButton = synchronized(menuLock) {
+                    if (pointerId != activeMenuPointerId) {
+                        return@synchronized null
+                    }
                     val pressed = pressedMenuButton
-                    pressed?.isHovered = false
+                    val downState = pressedMenuAppState
+                    pressed?.updateHovered(false)
                     pressedMenuButton = null
+                    pressedMenuAppState = null
                     activeMenuPointerId = null
 
-                    if (pressed != null && pressed.enabled && pressed.rect.contains(x, y)) {
-                        if (pressed.id == MenuButtonId.SETTINGS_DYNAMIC && onUiButtonClick != null) {
-                            onUiButtonClick.invoke(pressed)
-                        } else {
-                            onButtonClick?.invoke(pressed.id)
-                        }
+                    if (pressed != null && downState == appState && pressed.enabled && pressed.rect.contains(x, y)) {
+                        pressed
+                    } else {
+                        null
                     }
-                    return true
+                }
+
+                if (clickedButton != null) {
+                    if (clickedButton.id == MenuButtonId.SETTINGS_DYNAMIC && onUiButtonClick != null) {
+                        onUiButtonClick.invoke(clickedButton)
+                    } else {
+                        onButtonClick?.invoke(clickedButton.id)
+                    }
                 }
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                pressedMenuButton?.isHovered = false
-                pressedMenuButton = null
-                activeMenuPointerId = null
-                if (activeSliderPointerId != null) {
+                val hadSlider = synchronized(menuLock) {
+                    pressedMenuButton?.updateHovered(false)
+                    pressedMenuButton = null
+                    pressedMenuAppState = null
+                    activeMenuPointerId = null
+                    val wasSlider = activeSliderPointerId != null
                     activeSliderPointerId = null
+                    wasSlider
+                }
+                if (hadSlider) {
                     onSliderTouch?.invoke(0f, 0f, MotionEvent.ACTION_CANCEL)
                 }
                 return true
@@ -613,9 +651,12 @@ class TouchInputController {
         isCrouchPressed = false
         moveForward = 0f
         moveStrafe = 0f
-        pressedMenuButton?.isHovered = false
-        pressedMenuButton = null
-        activeMenuPointerId = null
-        activeSliderPointerId = null
+        synchronized(menuLock) {
+            pressedMenuButton?.updateHovered(false)
+            pressedMenuButton = null
+            pressedMenuAppState = null
+            activeMenuPointerId = null
+            activeSliderPointerId = null
+        }
     }
 }

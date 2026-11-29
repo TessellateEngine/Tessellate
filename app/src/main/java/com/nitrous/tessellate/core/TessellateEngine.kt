@@ -98,6 +98,8 @@ class TessellateEngine(
     var onAppStateChanged: ((AppState) -> Unit)? = null
     var onPauseStateChanged: ((Boolean) -> Unit)? = null
     var onSurfaceLayoutChanged: ((Int, Int) -> Unit)? = null
+    var onFirstFrameRendered: (() -> Unit)? = null
+    var onStartupFailure: ((Throwable) -> Unit)? = null
     var quitHandler: () -> Unit = { System.exit(0) }
     var appFolderIntentLauncher: ((Intent) -> Boolean)? = null
 
@@ -252,6 +254,14 @@ class TessellateEngine(
 
     @Volatile
     var currentFrameIndex: Long = 0L
+        private set
+
+    @Volatile
+    var hasRenderedFirstFrame: Boolean = false
+        private set
+
+    @Volatile
+    var startupFailure: Throwable? = null
         private set
 
     // Touch interaction state for showcase mode
@@ -497,39 +507,50 @@ class TessellateEngine(
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         Log.i(TAG, "onSurfaceCreated: Initializing Tessellate Graphics Runtime")
-        backend.init()
+        try {
+            backend.init()
 
-        // Initialize texture pipeline on the active GL thread
-        texturePipeline.initGl()
+            // Initialize texture pipeline on the active GL thread
+            texturePipeline.initGl()
 
-        // Load prototype and controller textures from assets
-        for (id in TextureConstants.ALL_ASSET_IDS) {
-            val path = TextureConstants.getAssetPath(id)
-            val success = texturePipeline.loadTexture(id, path)
-            if (!success) {
-                Log.w(TAG, "Failed initial load for asset: $path")
+            // Load prototype and controller textures from assets
+            for (id in TextureConstants.ALL_ASSET_IDS) {
+                val path = TextureConstants.getAssetPath(id)
+                val success = texturePipeline.loadTexture(id, path)
+                if (!success) {
+                    Log.w(TAG, "Failed initial load for asset: $path")
+                }
+            }
+
+            // Build 64x64 texture atlas for world chunk single-draw-call rendering
+            texturePipeline.buildAtlas()
+
+            // Initialize World Scene with Player controller
+            worldScene.init(this)
+
+            // Initialize Preserved Diagnostic Showcase Scene
+            showcaseScene.init(this)
+
+            // Initialize 2D UI & HUD buffers & shaders on the active GL thread
+            uiRenderer.initGl()
+
+            // Default to First-Person World Mode
+            switchSceneMode(SceneMode.WORLD)
+
+            // Reset timer
+            lastFrameTimeNs = SystemClock.elapsedRealtimeNanos()
+            fpsTimerNs = lastFrameTimeNs
+            frameCount = 0
+        } catch (t: Throwable) {
+            startupFailure = t
+            Log.e(TAG, "Startup initialization failed on GL thread", t)
+            val failureListener = onStartupFailure
+            if (failureListener != null) {
+                failureListener.invoke(t)
+            } else {
+                throw t
             }
         }
-
-        // Build 64x64 texture atlas for world chunk single-draw-call rendering
-        texturePipeline.buildAtlas()
-
-        // Initialize World Scene with Player controller
-        worldScene.init(this)
-
-        // Initialize Preserved Diagnostic Showcase Scene
-        showcaseScene.init(this)
-
-        // Initialize 2D UI & HUD buffers & shaders on the active GL thread
-        uiRenderer.initGl()
-
-        // Default to First-Person World Mode
-        switchSceneMode(SceneMode.WORLD)
-
-        // Reset timer
-        lastFrameTimeNs = SystemClock.elapsedRealtimeNanos()
-        fpsTimerNs = lastFrameTimeNs
-        frameCount = 0
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -559,63 +580,81 @@ class TessellateEngine(
             fpsTimerNs = currentNs
         }
 
-        synchronized(modeLock) {
-            val activeFrameIndex = ++currentFrameIndex
-            worldScene.renderFrameIndex = activeFrameIndex
-            worldScene.worldRenderer.nativeBufferPool.floodGcTick(activeFrameIndex)
+        val hadFirstFrame = hasRenderedFirstFrame
+        try {
+            synchronized(modeLock) {
+                val activeFrameIndex = ++currentFrameIndex
+                worldScene.renderFrameIndex = activeFrameIndex
+                worldScene.worldRenderer.nativeBufferPool.floodGcTick(activeFrameIndex)
 
-            // Flush any UI-thread texture filter mode toggles or deferred GPU cleanup requests safely on the GL thread
-            texturePipeline.applyPendingFilterMode()
-            if (gl != null) {
-                worldScene.worldRenderer.processPendingGpuFlushIfSafe(texturePipeline, isGlThread = true)
-            }
-
-            val frameAppState = currentAppState
-            val frameMode = currentSceneMode
-            val framePaused = isPaused
-
-            when {
-                frameAppState == AppState.INVENTORY -> {
-                    // Pause 3D world physics/ticking while rendering the frozen 3D world behind the inventory overlay
-                    backend.clear(0.45f, 0.65f, 1.0f, 1.0f)
-                    when (frameMode) {
-                        SceneMode.WORLD -> worldScene.render(this)
-                        SceneMode.SHOWCASE -> showcaseScene.render(this)
-                    }
-                    uiRenderer.renderUi(this, frameMode, AppState.INVENTORY, isPaused = false)
+                // Flush any UI-thread texture filter mode toggles or deferred GPU cleanup requests safely on the GL thread
+                texturePipeline.applyPendingFilterMode()
+                if (gl != null) {
+                    worldScene.worldRenderer.processPendingGpuFlushIfSafe(texturePipeline, isGlThread = true)
                 }
-                frameAppState != AppState.PLAYING -> {
-                    // Pause 3D world physics/ticking and render 2D UI over a solid background color
-                    backend.clear(0.09f, 0.11f, 0.14f, 1.0f)
-                    uiRenderer.renderUi(this, frameMode, frameAppState, isPaused = false)
-                }
-                else -> {
-                    // Clear framebuffer to sky blue before rendering 3D world geometry
-                    backend.clear(0.45f, 0.65f, 1.0f, 1.0f)
 
-                    // Update and Render Active 3D Scene (pause updates when Pause Menu is open)
-                    when (frameMode) {
-                        SceneMode.WORLD -> {
-                            if (!framePaused) {
-                                worldScene.updatePlayer(deltaSec, touchController, camera)
-                                worldScene.update(deltaSec)
-                            }
-                            worldScene.render(this)
+                val frameAppState = currentAppState
+                val frameMode = currentSceneMode
+                val framePaused = isPaused
+
+                when {
+                    frameAppState == AppState.INVENTORY -> {
+                        // Pause 3D world physics/ticking while rendering the frozen 3D world behind the inventory overlay
+                        backend.clear(0.45f, 0.65f, 1.0f, 1.0f)
+                        when (frameMode) {
+                            SceneMode.WORLD -> worldScene.render(this)
+                            SceneMode.SHOWCASE -> showcaseScene.render(this)
                         }
-                        SceneMode.SHOWCASE -> {
-                            if (!framePaused) {
-                                showcaseScene.update(deltaSec)
-                            }
-                            showcaseScene.render(this)
-                        }
+                        uiRenderer.renderUi(this, frameMode, AppState.INVENTORY, isPaused = false)
                     }
+                    frameAppState != AppState.PLAYING -> {
+                        // Pause 3D world physics/ticking and render 2D UI over a solid background color
+                        backend.clear(0.09f, 0.11f, 0.14f, 1.0f)
+                        uiRenderer.renderUi(this, frameMode, frameAppState, isPaused = false)
+                    }
+                    else -> {
+                        // Clear framebuffer to sky blue before rendering 3D world geometry
+                        backend.clear(0.45f, 0.65f, 1.0f, 1.0f)
 
-                    // Render In-Game Textured UI, Multitouch D-Pad, and HUD (or Pause Menu overlay)
-                    uiRenderer.renderUi(this, frameMode, frameAppState, isPaused = framePaused)
+                        // Update and Render Active 3D Scene (pause updates when Pause Menu is open)
+                        when (frameMode) {
+                            SceneMode.WORLD -> {
+                                if (!framePaused) {
+                                    worldScene.updatePlayer(deltaSec, touchController, camera)
+                                    worldScene.update(deltaSec)
+                                }
+                                worldScene.render(this)
+                            }
+                            SceneMode.SHOWCASE -> {
+                                if (!framePaused) {
+                                    showcaseScene.update(deltaSec)
+                                }
+                                showcaseScene.render(this)
+                            }
+                        }
+
+                        // Render In-Game Textured UI, Multitouch D-Pad, and HUD (or Pause Menu overlay)
+                        uiRenderer.renderUi(this, frameMode, frameAppState, isPaused = framePaused)
+                    }
                 }
             }
+            if (!hadFirstFrame) {
+                hasRenderedFirstFrame = true
+                onFirstFrameRendered?.invoke()
+            }
+            applyFrameRateCap(gl, frameStartNs)
+        } catch (t: Throwable) {
+            if (!hadFirstFrame) {
+                startupFailure = t
+                Log.e(TAG, "First frame render failed on GL thread", t)
+                val failureListener = onStartupFailure
+                if (failureListener != null) {
+                    failureListener.invoke(t)
+                    return
+                }
+            }
+            throw t
         }
-        applyFrameRateCap(gl, frameStartNs)
     }
 
     private fun applyFrameRateCap(gl: GL10?, frameStartNs: Long) {
@@ -635,8 +674,12 @@ class TessellateEngine(
     }
 
     fun onTouchEvent(event: MotionEvent): Boolean {
-        val state = currentAppState
-        val paused = isPaused
+        val (state, paused, menuButtons) = synchronized(modeLock) {
+            val s = currentAppState
+            val p = isPaused
+            val btns = if (s != AppState.PLAYING || p) uiRenderer.getActiveMenuButtons(s, p) else emptyList()
+            Triple(s, p, btns)
+        }
 
         if (state == AppState.INVENTORY) {
             return uiRenderer.onInventoryTouchEvent(event)
@@ -650,7 +693,7 @@ class TessellateEngine(
                 isWorldMode = false,
                 worldScene = null,
                 appState = state,
-                menuButtons = uiRenderer.getActiveMenuButtons(state, paused),
+                menuButtons = menuButtons,
                 onButtonClick = { buttonId -> handleMenuButtonAction(buttonId) },
                 onMenuSliderTouch = { x, y, action -> uiRenderer.handleSettingsSliderTouch(x, y, action) },
                 isPausedOverlay = paused,

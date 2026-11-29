@@ -7,4 +7,10 @@
     <string name="console_close_cd">Close developer command console</string>
     <string name="create_world_name_hint">New World</string>
     <string name="create_world_seed_hint">Random</string>
+    <string name="watchdog_badge">LOADING WATCHDOG</string>
+    <string name="watchdog_title_froze">TESSELLATE FROZE</string>
+    <string name="watchdog_replace_label">Replace</string>
+    <string name="watchdog_replace_desc">Replace with repaired version or default settings</string>
+    <string name="watchdog_close_label">Close</string>
+    <string name="watchdog_close_desc">Closes app</string>
 </resources>

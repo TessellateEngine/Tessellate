@@ -11,6 +11,39 @@ import com.nitrous.tessellate.settings.SettingDefinition
 import com.nitrous.tessellate.settings.SettingScreenTarget
 import kotlin.math.roundToInt
 
+private data class SettingRowSnapshot(
+    val definition: SettingDefinition,
+    val rowRect: RectF,
+    val minusButton: UiButton? = null,
+    val plusButton: UiButton? = null,
+    val actionButton: UiButton? = null,
+    val sliderTrackRect: RectF = RectF(),
+    val sliderFraction: Float = 0f,
+    val sliderDisplayText: String = ""
+)
+
+private data class SettingsRenderSnapshot(
+    val activeScreenTarget: SettingScreenTarget,
+    val headerTitle: String,
+    val titleCenterX: Float,
+    val titleCenterY: Float,
+    val titleScale: Int,
+    val buttonFontScale: Int,
+    val categoryTabButtons: List<Pair<SettingCategory, UiButton>>,
+    val rows: List<SettingRowSnapshot>,
+    val scrollUpButton: UiButton?,
+    val scrollDownButton: UiButton?,
+    val confirmMessage: String?,
+    val confirmAcceptButton: UiButton?,
+    val confirmCancelButton: UiButton?,
+    val permSummary: String?,
+    val permApproveButton: UiButton?,
+    val permDenyButton: UiButton?,
+    val statusBannerText: String?,
+    val backButton: UiButton,
+    val interactiveButtons: List<UiButton>
+)
+
 /**
  * UI representation of a single data-driven row built from a [SettingDefinition].
  */
@@ -89,8 +122,7 @@ class SettingsScreen(
     private val scrollUpButton = UiButton(MenuButtonId.SETTINGS_DYNAMIC, "^", actionKey = "scroll_up")
     private val scrollDownButton = UiButton(MenuButtonId.SETTINGS_DYNAMIC, "v", actionKey = "scroll_down")
 
-    @Volatile
-    private var draggingSliderRow: SettingRowUi? = null
+    private var draggingSliderSettingId: String? = null
 
     @Volatile
     var titleCenterX: Float = 960f
@@ -105,6 +137,29 @@ class SettingsScreen(
     var buttonFontScale: Int = 2
         private set
 
+    @Volatile
+    private var renderSnapshot = SettingsRenderSnapshot(
+        activeScreenTarget = SettingScreenTarget.SETTINGS,
+        headerTitle = "SETTINGS",
+        titleCenterX = titleCenterX,
+        titleCenterY = titleCenterY,
+        titleScale = titleScale,
+        buttonFontScale = buttonFontScale,
+        categoryTabButtons = emptyList(),
+        rows = emptyList(),
+        scrollUpButton = null,
+        scrollDownButton = null,
+        confirmMessage = null,
+        confirmAcceptButton = null,
+        confirmCancelButton = null,
+        permSummary = null,
+        permApproveButton = null,
+        permDenyButton = null,
+        statusBannerText = null,
+        backButton = backButton.copyForSnapshot(),
+        interactiveButtons = listOf(backButton.copyForSnapshot())
+    )
+
     fun setScreenTarget(target: SettingScreenTarget) {
         synchronized(layoutLock) {
             if (activeScreenTarget != target) {
@@ -113,8 +168,10 @@ class SettingsScreen(
                 scrollOffsetRows = 0
                 pendingConfirmationSetting = null
                 statusBannerText = null
+                draggingSliderSettingId = null
             } else {
                 pendingConfirmationSetting = null
+                draggingSliderSettingId = null
             }
             rebuildLayoutLocked()
         }
@@ -125,6 +182,7 @@ class SettingsScreen(
             activeCategoryId = categoryId
             scrollOffsetRows = 0
             pendingConfirmationSetting = null
+            draggingSliderSettingId = null
             rebuildLayoutLocked()
         }
     }
@@ -133,7 +191,7 @@ class SettingsScreen(
         rebuildLayout()
     }
 
-    fun getInteractiveButtons(): List<UiButton> = interactiveButtons
+    fun getInteractiveButtons(): List<UiButton> = renderSnapshot.interactiveButtons
 
     fun getVisibleRows(): List<SettingRowUi> = rowItems
 
@@ -157,14 +215,21 @@ class SettingsScreen(
         val w = surfaceWidth.toFloat().coerceAtLeast(1f)
         val h = surfaceHeight.toFloat().coerceAtLeast(1f)
 
+        val currentTarget = activeScreenTarget
+        val headerTitle = if (currentTarget == SettingScreenTarget.DEBUG_OPTIONS) {
+            "DEBUG OPTIONS"
+        } else {
+            "SETTINGS"
+        }
+
         titleScale = if (h >= 800f && w >= 1200f) 4 else 3
-        buttonFontScale = if (h >= 800f && w >= 1200f) 2 else 2
+        buttonFontScale = 2
 
         titleCenterX = w * 0.5f
         titleCenterY = (h * 0.08f).coerceAtLeast(36f)
 
         val registry = engine.settingsRegistry
-        val categories = registry.getCategories(activeScreenTarget, includeEmpty = false)
+        val categories = registry.getCategories(currentTarget, includeEmpty = false)
 
         if (categories.isNotEmpty() && categories.none { it.id == activeCategoryId }) {
             activeCategoryId = categories.first().id
@@ -203,17 +268,19 @@ class SettingsScreen(
         val footerTop = h - footerHeight - 18f
         val backWidth = (w * 0.24f).coerceIn(200f, 340f)
         backButton.rect.set((w - backWidth) * 0.5f, footerTop, (w + backWidth) * 0.5f, footerTop + footerHeight)
+        val backBtnSnapshot = backButton.copyForSnapshot().apply { isHovered = false }
 
         // Content area bounds
         val pendingConfirm = pendingConfirmationSetting
-        val pendingPerm = if (activeScreenTarget == SettingScreenTarget.SETTINGS) {
+        val pendingPerm = if (currentTarget == SettingScreenTarget.SETTINGS) {
             engine.luaModRuntimeOrNull()?.permissionManager?.getPendingApprovalRecords()?.firstOrNull()
         } else null
+        val banner = statusBannerText
 
         val extraBannerSpace = when {
             pendingConfirm != null -> 88f
             pendingPerm != null -> 96f
-            statusBannerText != null -> 38f
+            banner != null -> 38f
             else -> 0f
         }
 
@@ -236,6 +303,7 @@ class SettingsScreen(
         val contentLeft = (w - contentWidth) * 0.5f
 
         val newRows = mutableListOf<SettingRowUi>()
+        val newRowSnapshots = mutableListOf<SettingRowSnapshot>()
         val newInteractive = mutableListOf<UiButton>()
         var hasVisibleFovRow = false
 
@@ -247,58 +315,73 @@ class SettingsScreen(
             val controlAreaWidth = (contentWidth * 0.48f).coerceIn(220f, 440f)
             val controlLeft = rowRect.right - controlAreaWidth
 
-            val rowUi = when (def.controlType) {
+            when (def.controlType) {
                 SettingControlType.SLIDER -> {
                     val stepSize = rowHeight.coerceAtLeast(48f)
                     val gap = 8f
                     val trackWidth = (controlAreaWidth - stepSize * 2f - gap * 2f).coerceAtLeast(96f)
                     val isFov = (def.id == "tessellate:fov")
                     if (isFov) hasVisibleFovRow = true
-                    val minusBtn = if (isFov) {
-                        fovMinusButton.apply {
-                            rect.set(controlLeft, rTop, controlLeft + stepSize, rBottom)
-                            actionKey = "slider_minus:${def.id}"
-                        }
-                    } else {
-                        UiButton(
-                            id = MenuButtonId.SETTINGS_DYNAMIC,
-                            label = "-",
-                            actionKey = "slider_minus:${def.id}"
-                        ).apply {
-                            rect.set(controlLeft, rTop, controlLeft + stepSize, rBottom)
-                        }
+
+                    val minusSnap = UiButton(
+                        id = if (isFov) MenuButtonId.SETTINGS_FOV_MINUS else MenuButtonId.SETTINGS_DYNAMIC,
+                        label = "-",
+                        actionKey = "slider_minus:${def.id}"
+                    ).apply {
+                        rect.set(controlLeft, rTop, controlLeft + stepSize, rBottom)
                     }
+                    if (isFov) {
+                        fovMinusButton.rect.set(minusSnap.rect)
+                        fovMinusButton.actionKey = minusSnap.actionKey
+                    }
+
                     val trackLeft = controlLeft + stepSize + gap
-                    val trackRect = if (isFov) {
-                        fovSliderRect.apply {
-                            set(trackLeft, rTop, trackLeft + trackWidth, rBottom)
-                        }
-                    } else {
-                        RectF(trackLeft, rTop, trackLeft + trackWidth, rBottom)
+                    val trackSnapRect = RectF(trackLeft, rTop, trackLeft + trackWidth, rBottom)
+                    if (isFov) {
+                        fovSliderRect.set(trackSnapRect)
                     }
-                    val plusLeft = trackRect.right + gap
-                    val plusBtn = if (isFov) {
-                        fovPlusButton.apply {
-                            rect.set(plusLeft, rTop, plusLeft + stepSize, rBottom)
-                            actionKey = "slider_plus:${def.id}"
-                        }
-                    } else {
-                        UiButton(
-                            id = MenuButtonId.SETTINGS_DYNAMIC,
-                            label = "+",
-                            actionKey = "slider_plus:${def.id}"
-                        ).apply {
-                            rect.set(plusLeft, rTop, plusLeft + stepSize, rBottom)
-                        }
+
+                    val plusLeft = trackSnapRect.right + gap
+                    val plusSnap = UiButton(
+                        id = if (isFov) MenuButtonId.SETTINGS_FOV_PLUS else MenuButtonId.SETTINGS_DYNAMIC,
+                        label = "+",
+                        actionKey = "slider_plus:${def.id}"
+                    ).apply {
+                        rect.set(plusLeft, rTop, plusLeft + stepSize, rBottom)
                     }
-                    newInteractive.add(minusBtn)
-                    newInteractive.add(plusBtn)
-                    SettingRowUi(
-                        definition = def,
-                        minusButton = minusBtn,
-                        plusButton = plusBtn,
-                        sliderTrackRect = trackRect,
-                        rowRect = rowRect
+                    if (isFov) {
+                        fovPlusButton.rect.set(plusSnap.rect)
+                        fovPlusButton.actionKey = plusSnap.actionKey
+                    }
+
+                    val min = def.min ?: 0.0
+                    val max = def.max ?: 100.0
+                    val current = (registry.getValue(def.id) as? Number)?.toDouble() ?: min
+                    val fraction = ((current - min) / (max - min).coerceAtLeast(1e-5)).toFloat().coerceIn(0f, 1f)
+                    val formatted = registry.formatValueDisplay(def.id)
+                    val sliderText = if (isFov) "FOV: $formatted" else formatted
+
+                    newInteractive.add(minusSnap)
+                    newInteractive.add(plusSnap)
+                    newRows.add(
+                        SettingRowUi(
+                            definition = def,
+                            minusButton = minusSnap,
+                            plusButton = plusSnap,
+                            sliderTrackRect = RectF(trackSnapRect),
+                            rowRect = RectF(rowRect)
+                        )
+                    )
+                    newRowSnapshots.add(
+                        SettingRowSnapshot(
+                            definition = def,
+                            rowRect = RectF(rowRect),
+                            minusButton = minusSnap,
+                            plusButton = plusSnap,
+                            sliderTrackRect = trackSnapRect,
+                            sliderFraction = fraction,
+                            sliderDisplayText = sliderText
+                        )
                     )
                 }
 
@@ -313,7 +396,14 @@ class SettingsScreen(
                         rect.set(controlLeft, rTop, rowRect.right, rBottom)
                     }
                     newInteractive.add(btn)
-                    SettingRowUi(definition = def, actionButton = btn, rowRect = rowRect)
+                    newRows.add(SettingRowUi(definition = def, actionButton = btn, rowRect = RectF(rowRect)))
+                    newRowSnapshots.add(
+                        SettingRowSnapshot(
+                            definition = def,
+                            rowRect = RectF(rowRect),
+                            actionButton = btn
+                        )
+                    )
                 }
 
                 SettingControlType.BUTTON -> {
@@ -327,10 +417,16 @@ class SettingsScreen(
                         rect.set(btnLeft, rTop, btnLeft + btnWidth, rBottom)
                     }
                     newInteractive.add(btn)
-                    SettingRowUi(definition = def, actionButton = btn, rowRect = rowRect)
+                    newRows.add(SettingRowUi(definition = def, actionButton = btn, rowRect = RectF(rowRect)))
+                    newRowSnapshots.add(
+                        SettingRowSnapshot(
+                            definition = def,
+                            rowRect = RectF(rowRect),
+                            actionButton = btn
+                        )
+                    )
                 }
             }
-            newRows.add(rowUi)
         }
 
         if (!hasVisibleFovRow) {
@@ -339,10 +435,12 @@ class SettingsScreen(
             fovSliderRect.setEmpty()
         }
 
-        // Add tabs & footer & scroll buttons
+        // Add tabs & footer & scroll buttons (isolated snapshot instances for GLThread!)
         for ((_, tabBtn) in newTabButtons) {
             newInteractive.add(tabBtn)
         }
+        var scrollUpSnap: UiButton? = null
+        var scrollDownSnap: UiButton? = null
         if (defs.size > maxVisibleRows) {
             val scrollSize = 48f
             val scrollLeft = (contentLeft + contentWidth + 14f).coerceAtMost(w - scrollSize - 10f)
@@ -350,48 +448,102 @@ class SettingsScreen(
             scrollUpButton.rect.set(scrollLeft, listTop, scrollLeft + scrollSize, listTop + scrollSize)
             scrollDownButton.enabled = scrollOffsetRows < maxScroll
             scrollDownButton.rect.set(scrollLeft, listBottom - scrollSize, scrollLeft + scrollSize, listBottom)
-            newInteractive.add(scrollUpButton)
-            newInteractive.add(scrollDownButton)
+            scrollUpSnap = scrollUpButton.copyForSnapshot().apply { isHovered = false }
+            scrollDownSnap = scrollDownButton.copyForSnapshot().apply { isHovered = false }
+            newInteractive.add(scrollUpSnap)
+            newInteractive.add(scrollDownSnap)
         } else {
             scrollUpButton.rect.setEmpty()
             scrollDownButton.rect.setEmpty()
         }
 
-        // Optional confirmation or permission prompt buttons
+        // Optional confirmation or permission prompt buttons (isolated snapshot instances!)
+        var confirmMessage: String? = null
+        var confirmAcceptSnap: UiButton? = null
+        var confirmCancelSnap: UiButton? = null
+        var permSummary: String? = null
+        var permApproveSnap: UiButton? = null
+        var permDenySnap: UiButton? = null
+
         if (pendingConfirm != null) {
             val bannerTop = footerTop - 68f
             val btnW = 160f
             val btnH = 48f
             confirmAcceptButton.rect.set(w * 0.5f - btnW - 12f, bannerTop, w * 0.5f - 12f, bannerTop + btnH)
             confirmCancelButton.rect.set(w * 0.5f + 12f, bannerTop, w * 0.5f + btnW + 12f, bannerTop + btnH)
-            newInteractive.add(confirmAcceptButton)
-            newInteractive.add(confirmCancelButton)
+            confirmMessage = pendingConfirm.confirmationMessage ?: "Confirm ${pendingConfirm.label}?"
+            confirmAcceptSnap = confirmAcceptButton.copyForSnapshot().apply { isHovered = false }
+            confirmCancelSnap = confirmCancelButton.copyForSnapshot().apply { isHovered = false }
+            newInteractive.add(confirmAcceptSnap)
+            newInteractive.add(confirmCancelSnap)
         } else if (pendingPerm != null) {
             val bannerTop = footerTop - 64f
             val btnW = 160f
             val btnH = 48f
             permApproveButton.rect.set(w * 0.5f - btnW - 12f, bannerTop, w * 0.5f - 12f, bannerTop + btnH)
             permDenyButton.rect.set(w * 0.5f + 12f, bannerTop, w * 0.5f + btnW + 12f, bannerTop + btnH)
-            newInteractive.add(permApproveButton)
-            newInteractive.add(permDenyButton)
+            permSummary = pendingPerm.userPromptSummary.take(64)
+            permApproveSnap = permApproveButton.copyForSnapshot().apply { isHovered = false }
+            permDenySnap = permDenyButton.copyForSnapshot().apply { isHovered = false }
+            newInteractive.add(permApproveSnap)
+            newInteractive.add(permDenySnap)
         }
 
-        newInteractive.add(backButton)
+        newInteractive.add(backBtnSnapshot)
 
-        // Atomically publish immutable snapshot lists for GLThread rendering & UI touch hit testing
-        categoryTabButtons = newTabButtons.toList()
+        val publishedInteractive = newInteractive.toList()
+        val publishedTabs = newTabButtons.toList()
+
+        // Atomically publish immutable snapshots for GLThread rendering & UI touch hit testing
+        categoryTabButtons = publishedTabs
         rowItems = newRows.toList()
-        interactiveButtons = newInteractive.toList()
+        interactiveButtons = publishedInteractive
+        renderSnapshot = SettingsRenderSnapshot(
+            activeScreenTarget = currentTarget,
+            headerTitle = headerTitle,
+            titleCenterX = titleCenterX,
+            titleCenterY = titleCenterY,
+            titleScale = titleScale,
+            buttonFontScale = buttonFontScale,
+            categoryTabButtons = publishedTabs,
+            rows = newRowSnapshots.toList(),
+            scrollUpButton = scrollUpSnap,
+            scrollDownButton = scrollDownSnap,
+            confirmMessage = confirmMessage,
+            confirmAcceptButton = confirmAcceptSnap,
+            confirmCancelButton = confirmCancelSnap,
+            permSummary = permSummary,
+            permApproveButton = permApproveSnap,
+            permDenyButton = permDenySnap,
+            statusBannerText = banner,
+            backButton = backBtnSnapshot,
+            interactiveButtons = publishedInteractive
+        )
     }
 
     fun clearHoverStates() {
-        interactiveButtons.forEach { it.isHovered = false }
-        draggingSliderRow = null
+        synchronized(layoutLock) {
+            renderSnapshot.interactiveButtons.forEach { it.isHovered = false }
+            backButton.isHovered = false
+            fovMinusButton.isHovered = false
+            fovPlusButton.isHovered = false
+            confirmAcceptButton.isHovered = false
+            confirmCancelButton.isHovered = false
+            permApproveButton.isHovered = false
+            permDenyButton.isHovered = false
+            scrollUpButton.isHovered = false
+            scrollDownButton.isHovered = false
+            draggingSliderSettingId = null
+        }
     }
 
     fun handleButtonClick(button: UiButton): Boolean {
         if (button.id == MenuButtonId.SETTINGS_BACK) {
-            pendingConfirmationSetting = null
+            synchronized(layoutLock) {
+                pendingConfirmationSetting = null
+                draggingSliderSettingId = null
+                rebuildLayoutLocked()
+            }
             engine.navigateBackFromSettings()
             return true
         }
@@ -411,7 +563,11 @@ class SettingsScreen(
             MenuButtonId.SETTINGS_FOV_MINUS -> handleDynamicActionKey("slider_minus:tessellate:fov")
             MenuButtonId.SETTINGS_FOV_PLUS -> handleDynamicActionKey("slider_plus:tessellate:fov")
             MenuButtonId.SETTINGS_BACK -> {
-                pendingConfirmationSetting = null
+                synchronized(layoutLock) {
+                    pendingConfirmationSetting = null
+                    draggingSliderSettingId = null
+                    rebuildLayoutLocked()
+                }
                 engine.navigateBackFromSettings()
                 true
             }
@@ -574,40 +730,47 @@ class SettingsScreen(
     fun handleSliderTouch(x: Float, y: Float, actionMasked: Int): Boolean {
         return when (actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                val hitRow = rowItems.firstOrNull {
-                    it.definition.controlType == SettingControlType.SLIDER &&
-                        !it.sliderTrackRect.isEmpty &&
-                        it.sliderTrackRect.contains(x, y)
+                val target = synchronized(layoutLock) {
+                    val hitRow = renderSnapshot.rows.firstOrNull {
+                        it.definition.controlType == SettingControlType.SLIDER &&
+                            !it.sliderTrackRect.isEmpty &&
+                            it.sliderTrackRect.contains(x, y)
+                    } ?: return@synchronized null
+                    draggingSliderSettingId = hitRow.definition.id
+                    hitRow.definition to RectF(hitRow.sliderTrackRect)
                 } ?: return false
-                draggingSliderRow = hitRow
-                updateSliderFromX(hitRow, x)
+                applySliderDragValue(target.first, target.second, x)
                 true
             }
             MotionEvent.ACTION_MOVE -> {
-                val active = draggingSliderRow ?: return false
-                updateSliderFromX(active, x)
+                val target = synchronized(layoutLock) {
+                    val activeId = draggingSliderSettingId ?: return@synchronized null
+                    val activeRow = renderSnapshot.rows.firstOrNull { it.definition.id == activeId }
+                        ?: return@synchronized null
+                    activeRow.definition to RectF(activeRow.sliderTrackRect)
+                } ?: return false
+                applySliderDragValue(target.first, target.second, x)
                 true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                val wasDragging = draggingSliderRow != null
-                draggingSliderRow = null
-                wasDragging
+                synchronized(layoutLock) {
+                    val wasDragging = draggingSliderSettingId != null
+                    draggingSliderSettingId = null
+                    wasDragging
+                }
             }
             else -> false
         }
     }
 
-    private fun updateSliderFromX(row: SettingRowUi, x: Float) {
-        val rect = row.sliderTrackRect
+    private fun applySliderDragValue(def: SettingDefinition, rect: RectF, x: Float) {
         if (rect.width() <= 0f) return
         val fraction = ((x - rect.left) / rect.width()).coerceIn(0f, 1f)
-        val def = row.definition
         val min = def.min ?: 0.0
         val max = def.max ?: 100.0
         val rawValue = min + fraction * (max - min)
         engine.settingsRegistry.setValue(def.id, rawValue, persist = true)
         rebuildLayout()
-        draggingSliderRow = rowItems.firstOrNull { it.definition.id == def.id }
     }
 
     fun render(
@@ -618,26 +781,19 @@ class SettingsScreen(
         drawButtonFn: (UiButton, Int) -> Unit,
         drawSliderTrackFn: (RectF, Float) -> Unit
     ) {
-        val headerTitle = if (activeScreenTarget == SettingScreenTarget.DEBUG_OPTIONS) {
-            "DEBUG OPTIONS"
-        } else {
-            "SETTINGS"
-        }
-        val tabSnapshot = categoryTabButtons
-        val rowSnapshot = rowItems
-        val tCenterX = titleCenterX
-        val tCenterY = titleCenterY
-        val tScale = titleScale
-        val bFontScale = buttonFontScale
+        val snap = renderSnapshot
+        val tCenterX = snap.titleCenterX
+        val tCenterY = snap.titleCenterY
+        val bFontScale = snap.buttonFontScale
 
         fontRenderer.drawTextCentered(
             shader = shader,
             orthoMatrix = orthoMatrix,
             quadVaoId = quadVaoId,
-            text = headerTitle,
+            text = snap.headerTitle,
             centerX = tCenterX,
             centerY = tCenterY,
-            scale = tScale,
+            scale = snap.titleScale,
             r = 0.95f,
             g = 0.96f,
             b = 0.98f,
@@ -645,13 +801,12 @@ class SettingsScreen(
         )
 
         // Category tabs
-        for ((_, tabBtn) in tabSnapshot) {
+        for ((_, tabBtn) in snap.categoryTabButtons) {
             drawButtonFn(tabBtn, bFontScale)
         }
 
         // Data-driven setting rows
-        val registry = engine.settingsRegistry
-        for (row in rowSnapshot) {
+        for (row in snap.rows) {
             val def = row.definition
             when (def.controlType) {
                 SettingControlType.SLIDER -> {
@@ -669,20 +824,13 @@ class SettingsScreen(
                         shadow = true
                     )
 
-                    val min = def.min ?: 0.0
-                    val max = def.max ?: 100.0
-                    val current = (registry.getValue(def.id) as? Number)?.toDouble() ?: min
-                    val fraction = ((current - min) / (max - min).coerceAtLeast(1e-5)).toFloat().coerceIn(0f, 1f)
-
                     row.minusButton?.let { drawButtonFn(it, bFontScale) }
-                    drawSliderTrackFn(row.sliderTrackRect, fraction)
-                    val formatted = registry.formatValueDisplay(def.id)
-                    val sliderText = if (def.id == "tessellate:fov") "FOV: $formatted" else formatted
+                    drawSliderTrackFn(row.sliderTrackRect, row.sliderFraction)
                     fontRenderer.drawTextCentered(
                         shader = shader,
                         orthoMatrix = orthoMatrix,
                         quadVaoId = quadVaoId,
-                        text = sliderText,
+                        text = row.sliderDisplayText,
                         centerX = row.sliderTrackRect.centerX(),
                         centerY = row.sliderTrackRect.centerY(),
                         scale = bFontScale,
@@ -716,46 +864,52 @@ class SettingsScreen(
         }
 
         // Scroll buttons if overflowing
-        if (!scrollUpButton.rect.isEmpty) {
-            drawButtonFn(scrollUpButton, bFontScale)
+        snap.scrollUpButton?.let { upBtn ->
+            if (!upBtn.rect.isEmpty) {
+                drawButtonFn(upBtn, bFontScale)
+            }
         }
-        if (!scrollDownButton.rect.isEmpty) {
-            drawButtonFn(scrollDownButton, bFontScale)
+        snap.scrollDownButton?.let { downBtn ->
+            if (!downBtn.rect.isEmpty) {
+                drawButtonFn(downBtn, bFontScale)
+            }
         }
 
         // Confirmation dialog or Mod Permission Prompt or Status banner
-        val pendingConfirm = pendingConfirmationSetting
-        val pendingPerm = if (activeScreenTarget == SettingScreenTarget.SETTINGS) {
-            engine.luaModRuntimeOrNull()?.permissionManager?.getPendingApprovalRecords()?.firstOrNull()
-        } else null
-        val banner = statusBannerText
+        val confirmMsg = snap.confirmMessage
+        val confirmAccept = snap.confirmAcceptButton
+        val confirmCancel = snap.confirmCancelButton
+        val permSummary = snap.permSummary
+        val permApprove = snap.permApproveButton
+        val permDeny = snap.permDenyButton
+        val banner = snap.statusBannerText
 
-        if (pendingConfirm != null) {
+        if (confirmMsg != null && confirmAccept != null && confirmCancel != null) {
             fontRenderer.drawTextCentered(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
-                text = pendingConfirm.confirmationMessage ?: "Confirm ${pendingConfirm.label}?",
+                text = confirmMsg,
                 centerX = tCenterX,
-                centerY = confirmAcceptButton.rect.top - 18f,
+                centerY = confirmAccept.rect.top - 18f,
                 scale = 2,
                 r = 1.0f, g = 0.78f, b = 0.35f, a = 1f
             )
-            drawButtonFn(confirmAcceptButton, bFontScale)
-            drawButtonFn(confirmCancelButton, bFontScale)
-        } else if (pendingPerm != null) {
+            drawButtonFn(confirmAccept, bFontScale)
+            drawButtonFn(confirmCancel, bFontScale)
+        } else if (permSummary != null && permApprove != null && permDeny != null) {
             fontRenderer.drawTextCentered(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
-                text = pendingPerm.userPromptSummary.take(64),
+                text = permSummary,
                 centerX = tCenterX,
-                centerY = permApproveButton.rect.top - 18f,
+                centerY = permApprove.rect.top - 18f,
                 scale = 2,
                 r = 0.98f, g = 0.88f, b = 0.45f, a = 1f
             )
-            drawButtonFn(permApproveButton, bFontScale)
-            drawButtonFn(permDenyButton, bFontScale)
+            drawButtonFn(permApprove, bFontScale)
+            drawButtonFn(permDeny, bFontScale)
         } else if (!banner.isNullOrBlank()) {
             fontRenderer.drawTextCentered(
                 shader = shader,
@@ -763,13 +917,13 @@ class SettingsScreen(
                 quadVaoId = quadVaoId,
                 text = banner.take(56),
                 centerX = tCenterX,
-                centerY = backButton.rect.top - 20f,
+                centerY = snap.backButton.rect.top - 20f,
                 scale = 2,
                 r = 0.58f, g = 0.94f, b = 0.68f, a = 1f
             )
         }
 
-        drawButtonFn(backButton, bFontScale)
+        drawButtonFn(snap.backButton, bFontScale)
     }
 
     companion object {

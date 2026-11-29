@@ -30,6 +30,9 @@ import androidx.core.content.res.ResourcesCompat
 import com.nitrous.tessellate.core.AppState
 import com.nitrous.tessellate.graphics.TessellateSurfaceView
 import com.nitrous.tessellate.ui.CreateWorldField
+import com.nitrous.tessellate.watchdog.StartupWatchdog
+import com.nitrous.tessellate.watchdog.WatchdogIssue
+import com.nitrous.tessellate.watchdog.WatchdogOverlayController
 
 /**
  * Application entry point hosting the OpenGL ES 3.0 rendering surface, Android lifecycle hooks,
@@ -56,6 +59,11 @@ class MainActivity : ComponentActivity() {
     lateinit var createWorldNameEditText: EditText
         private set
     lateinit var createWorldSeedEditText: EditText
+        private set
+
+    lateinit var watchdogOverlay: WatchdogOverlayController
+        private set
+    lateinit var startupWatchdog: StartupWatchdog
         private set
 
     private var isSyncingCreateWorldInputs: Boolean = false
@@ -90,7 +98,21 @@ class MainActivity : ComponentActivity() {
 
         buildCommandConsoleOverlay(rootContainer)
         buildCreateWorldInputsOverlay(rootContainer, glView)
+        watchdogOverlay = WatchdogOverlayController(
+            context = this,
+            rootContainer = rootContainer,
+            pixelTypeface = resolvePixelTypeface(),
+            pixelBoldTypeface = resolvePixelTypeface(Typeface.BOLD),
+            onReplaceClicked = { issue -> handleWatchdogReplace(issue) },
+            onCloseClicked = { closeAppFromWatchdog() }
+        )
         setContentView(rootContainer)
+
+        startupWatchdog = StartupWatchdog(
+            context = this,
+            engine = glView.engine,
+            onIssueDetected = { issue -> showWatchdogIssue(issue) }
+        )
 
         rootContainer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val w = right - left
@@ -121,6 +143,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        glView.engine.onFirstFrameRendered = {
+            runOnUiThread {
+                startupWatchdog.notifyFirstFrameRendered()
+            }
+        }
+        glView.engine.onStartupFailure = { error ->
+            runOnUiThread {
+                startupWatchdog.notifyStartupFailure(error)
+            }
+        }
         backPressedCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
                 handleBackNavigation(this)
@@ -128,6 +160,31 @@ class MainActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, backPressedCallback)
         updateUiOverlaysForState(glView.engine.currentAppState, glView.engine.isPaused)
+        startupWatchdog.start()
+    }
+
+    private fun showWatchdogIssue(issue: WatchdogIssue) {
+        if (isFinishing || isDestroyed) return
+        watchdogOverlay.show(issue)
+        refreshBackCallbackEnabled()
+    }
+
+    private fun handleWatchdogReplace(issue: WatchdogIssue) {
+        val nextIssue = startupWatchdog.replaceAndRecover(issue)
+        if (nextIssue != null) {
+            watchdogOverlay.show(nextIssue)
+        } else {
+            watchdogOverlay.hide()
+            surfaceView?.requestRender()
+        }
+        refreshBackCallbackEnabled()
+    }
+
+    private fun closeAppFromWatchdog() {
+        startupWatchdog.dispose()
+        watchdogOverlay.hide()
+        finishAndRemoveTask()
+        finishAffinity()
     }
 
     private fun updateUiOverlaysForState(state: AppState, isPaused: Boolean) {
@@ -529,11 +586,16 @@ class MainActivity : ComponentActivity() {
     private fun refreshBackCallbackEnabled() {
         if (!::backPressedCallback.isInitialized) return
         val engine = surfaceView?.engine
+        val watchdogOpen = ::watchdogOverlay.isInitialized && watchdogOverlay.isVisible
         val consoleOpen = ::consoleOverlayContainer.isInitialized && consoleOverlayContainer.visibility == View.VISIBLE
-        backPressedCallback.isEnabled = consoleOpen || (engine != null && engine.currentAppState != AppState.MENU)
+        backPressedCallback.isEnabled = watchdogOpen || consoleOpen || (engine != null && engine.currentAppState != AppState.MENU)
     }
 
     private fun handleBackNavigation(callback: OnBackPressedCallback) {
+        if (::watchdogOverlay.isInitialized && watchdogOverlay.isVisible) {
+            closeAppFromWatchdog()
+            return
+        }
         val engine = surfaceView?.engine
         if (consoleOverlayContainer.visibility == View.VISIBLE) {
             closeCommandConsole()
@@ -591,14 +653,23 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         surfaceView?.handleResume()
+        if (::startupWatchdog.isInitialized) {
+            startupWatchdog.onActivityResumed()
+        }
     }
 
     override fun onPause() {
+        if (::startupWatchdog.isInitialized) {
+            startupWatchdog.onActivityPaused()
+        }
         surfaceView?.handlePause()
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (::startupWatchdog.isInitialized) {
+            startupWatchdog.dispose()
+        }
         val engine = surfaceView?.engine
         if (engine != null) {
             if (engine.currentAppState == AppState.INVENTORY) {

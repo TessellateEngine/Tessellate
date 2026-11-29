@@ -15,6 +15,23 @@ enum class CreateWorldField {
     SEED
 }
 
+private data class CreateWorldRenderSnapshot(
+    val worldNameRect: RectF,
+    val seedRect: RectF,
+    val gamemodeButton: UiButton,
+    val worldTypeButton: UiButton,
+    val createButton: UiButton,
+    val cancelButton: UiButton,
+    val buttons: List<UiButton>,
+    val titleCenterX: Float,
+    val titleCenterY: Float,
+    val titleScale: Int,
+    val labelFontScale: Int,
+    val buttonFontScale: Int,
+    val labelColumnLeft: Float,
+    val rowYCenters: FloatArray
+)
+
 /**
  * Create New World screen configuring the 4 world creation settings:
  * 1. World Name (default: "New World")
@@ -26,6 +43,8 @@ enum class CreateWorldField {
 class CreateWorldScreen(
     private val engine: TessellateEngine
 ) {
+    private val stateLock = Any()
+
     @Volatile
     var worldName: String = WorldSession.DEFAULT_WORLD_NAME
 
@@ -83,117 +102,195 @@ class CreateWorldScreen(
         cancelButton
     )
 
+    @Volatile
     var titleCenterX: Float = 960f
         private set
+    @Volatile
     var titleCenterY: Float = 86f
         private set
+    @Volatile
     var titleScale: Int = 4
         private set
+    @Volatile
     var labelFontScale: Int = 2
         private set
+    @Volatile
     var buttonFontScale: Int = 2
         private set
 
     private var labelColumnLeft: Float = 200f
     private var rowYCenters = FloatArray(4)
 
+    @Volatile
+    private var renderSnapshot = CreateWorldRenderSnapshot(
+        worldNameRect = RectF(worldNameRect),
+        seedRect = RectF(seedRect),
+        gamemodeButton = gamemodeButton.copyForSnapshot(),
+        worldTypeButton = worldTypeButton.copyForSnapshot(),
+        createButton = createButton.copyForSnapshot(),
+        cancelButton = cancelButton.copyForSnapshot(),
+        buttons = emptyList(),
+        titleCenterX = titleCenterX,
+        titleCenterY = titleCenterY,
+        titleScale = titleScale,
+        labelFontScale = labelFontScale,
+        buttonFontScale = buttonFontScale,
+        labelColumnLeft = labelColumnLeft,
+        rowYCenters = rowYCenters.copyOf()
+    ).let { snap ->
+        snap.copy(buttons = listOf(snap.gamemodeButton, snap.worldTypeButton, snap.createButton, snap.cancelButton))
+    }
+
+    private fun publishSnapshotLocked() {
+        val gmCopy = gamemodeButton.copyForSnapshot()
+        val wtCopy = worldTypeButton.copyForSnapshot()
+        val createCopy = createButton.copyForSnapshot()
+        val cancelCopy = cancelButton.copyForSnapshot()
+        renderSnapshot = CreateWorldRenderSnapshot(
+            worldNameRect = RectF(worldNameRect),
+            seedRect = RectF(seedRect),
+            gamemodeButton = gmCopy,
+            worldTypeButton = wtCopy,
+            createButton = createCopy,
+            cancelButton = cancelCopy,
+            buttons = listOf(gmCopy, wtCopy, createCopy, cancelCopy),
+            titleCenterX = titleCenterX,
+            titleCenterY = titleCenterY,
+            titleScale = titleScale,
+            labelFontScale = labelFontScale,
+            buttonFontScale = buttonFontScale,
+            labelColumnLeft = labelColumnLeft,
+            rowYCenters = rowYCenters.copyOf()
+        )
+    }
+
+    fun getActiveButtons(): List<UiButton> = renderSnapshot.buttons
+
     fun resetDefaults() {
-        worldName = WorldSession.DEFAULT_WORLD_NAME
-        gamemode = GameMode.SURVIVAL
-        worldType = WorldType.DEFAULT
-        seedText = ""
-        focusedField = CreateWorldField.NONE
-        cursorIndex = 0
-        gamemodeButton.label = gamemode.displayName
-        worldTypeButton.label = worldType.displayName
-        clearHoverStates()
+        synchronized(stateLock) {
+            worldName = WorldSession.DEFAULT_WORLD_NAME
+            gamemode = GameMode.SURVIVAL
+            worldType = WorldType.DEFAULT
+            seedText = ""
+            focusedField = CreateWorldField.NONE
+            cursorIndex = 0
+            gamemodeButton.label = gamemode.displayName
+            worldTypeButton.label = worldType.displayName
+            buttons.forEach { it.isHovered = false }
+            publishSnapshotLocked()
+        }
     }
 
     fun setGamemode(mode: GameMode) {
-        gamemode = mode
-        gamemodeButton.label = mode.displayName
+        synchronized(stateLock) {
+            gamemode = mode
+            gamemodeButton.label = mode.displayName
+            publishSnapshotLocked()
+        }
     }
 
     fun toggleGamemode(): GameMode {
-        setGamemode(gamemode.next())
-        return gamemode
+        synchronized(stateLock) {
+            val next = gamemode.next()
+            gamemode = next
+            gamemodeButton.label = next.displayName
+            publishSnapshotLocked()
+            return next
+        }
     }
 
     fun setWorldType(type: WorldType) {
-        worldType = type
-        worldTypeButton.label = type.displayName
+        synchronized(stateLock) {
+            worldType = type
+            worldTypeButton.label = type.displayName
+            publishSnapshotLocked()
+        }
     }
 
     fun toggleWorldType(): WorldType {
-        setWorldType(worldType.next())
-        return worldType
+        synchronized(stateLock) {
+            val next = worldType.next()
+            worldType = next
+            worldTypeButton.label = next.displayName
+            publishSnapshotLocked()
+            return next
+        }
     }
 
     fun buildSession(randomProvider: () -> Long = { Random.nextLong() }): WorldSession {
-        val cleanName = worldName.trim().ifEmpty { WorldSession.DEFAULT_WORLD_NAME }
-        val resolvedSeed = WorldSession.parseSeed(seedText, randomProvider)
-        return WorldSession(
-            name = cleanName,
-            gamemode = gamemode,
-            worldType = worldType,
-            seed = resolvedSeed
-        )
+        return synchronized(stateLock) {
+            val cleanName = worldName.trim().ifEmpty { WorldSession.DEFAULT_WORLD_NAME }
+            val resolvedSeed = WorldSession.parseSeed(seedText, randomProvider)
+            WorldSession(
+                name = cleanName,
+                gamemode = gamemode,
+                worldType = worldType,
+                seed = resolvedSeed
+            )
+        }
     }
 
     fun onSurfaceChanged(width: Int, height: Int) {
-        val w = width.toFloat().coerceAtLeast(1f)
-        val h = height.toFloat().coerceAtLeast(1f)
+        synchronized(stateLock) {
+            val w = width.toFloat().coerceAtLeast(1f)
+            val h = height.toFloat().coerceAtLeast(1f)
 
-        titleScale = if (h >= 720f && w >= 1000f) 4 else 3
-        labelFontScale = if (h >= 760f && w >= 1100f) 3 else 2
-        buttonFontScale = if (h >= 760f && w >= 1100f) 3 else 2
+            titleScale = if (h >= 720f && w >= 1000f) 4 else 3
+            labelFontScale = if (h >= 760f && w >= 1100f) 3 else 2
+            buttonFontScale = if (h >= 760f && w >= 1100f) 3 else 2
 
-        titleCenterX = w * 0.5f
-        titleCenterY = (h * 0.105f).coerceAtLeast(38f)
+            titleCenterX = w * 0.5f
+            titleCenterY = (h * 0.105f).coerceAtLeast(38f)
 
-        val formWidth = (w * 0.68f).coerceIn(460f, 840f)
-        val formLeft = (w - formWidth) * 0.5f
-        val formRight = formLeft + formWidth
+            val formWidth = (w * 0.68f).coerceIn(460f, 840f)
+            val formLeft = (w - formWidth) * 0.5f
+            val formRight = formLeft + formWidth
 
-        labelColumnLeft = formLeft
-        val controlWidth = (formWidth * 0.62f).coerceAtLeast(240f)
-        val controlLeft = formRight - controlWidth
+            labelColumnLeft = formLeft
+            val controlWidth = (formWidth * 0.62f).coerceAtLeast(240f)
+            val controlLeft = formRight - controlWidth
 
-        val rowHeight = (h * 0.095f).coerceIn(48f, 68f)
-        val rowGap = (h * 0.022f).coerceIn(10f, 20f)
-        val actionGap = (h * 0.042f).coerceIn(18f, 36f)
+            val rowHeight = (h * 0.095f).coerceIn(48f, 68f)
+            val rowGap = (h * 0.022f).coerceIn(10f, 20f)
+            val actionGap = (h * 0.042f).coerceIn(18f, 36f)
 
-        val totalContentHeight = rowHeight * 5f + rowGap * 3f + actionGap
-        val minStartTop = titleCenterY + 38f
-        val startTop = ((h - totalContentHeight) * 0.54f).coerceIn(
-            minStartTop,
-            (h - totalContentHeight - 16f).coerceAtLeast(minStartTop)
-        )
+            val totalContentHeight = rowHeight * 5f + rowGap * 3f + actionGap
+            val minStartTop = titleCenterY + 38f
+            val startTop = ((h - totalContentHeight) * 0.54f).coerceIn(
+                minStartTop,
+                (h - totalContentHeight - 16f).coerceAtLeast(minStartTop)
+            )
 
-        val row0Top = startTop
-        val row1Top = row0Top + rowHeight + rowGap
-        val row2Top = row1Top + rowHeight + rowGap
-        val row3Top = row2Top + rowHeight + rowGap
-        val actionTop = row3Top + rowHeight + actionGap
+            val row0Top = startTop
+            val row1Top = row0Top + rowHeight + rowGap
+            val row2Top = row1Top + rowHeight + rowGap
+            val row3Top = row2Top + rowHeight + rowGap
+            val actionTop = row3Top + rowHeight + actionGap
 
-        worldNameRect.set(controlLeft, row0Top, formRight, row0Top + rowHeight)
-        gamemodeButton.rect.set(controlLeft, row1Top, formRight, row1Top + rowHeight)
-        worldTypeButton.rect.set(controlLeft, row2Top, formRight, row2Top + rowHeight)
-        seedRect.set(controlLeft, row3Top, formRight, row3Top + rowHeight)
+            worldNameRect.set(controlLeft, row0Top, formRight, row0Top + rowHeight)
+            gamemodeButton.rect.set(controlLeft, row1Top, formRight, row1Top + rowHeight)
+            worldTypeButton.rect.set(controlLeft, row2Top, formRight, row2Top + rowHeight)
+            seedRect.set(controlLeft, row3Top, formRight, row3Top + rowHeight)
 
-        rowYCenters[0] = worldNameRect.centerY()
-        rowYCenters[1] = gamemodeButton.rect.centerY()
-        rowYCenters[2] = worldTypeButton.rect.centerY()
-        rowYCenters[3] = seedRect.centerY()
+            rowYCenters[0] = worldNameRect.centerY()
+            rowYCenters[1] = gamemodeButton.rect.centerY()
+            rowYCenters[2] = worldTypeButton.rect.centerY()
+            rowYCenters[3] = seedRect.centerY()
 
-        val buttonGap = (w * 0.024f).coerceIn(16f, 32f)
-        val halfW = (formWidth - buttonGap) * 0.5f
-        createButton.rect.set(formLeft, actionTop, formLeft + halfW, actionTop + rowHeight)
-        cancelButton.rect.set(createButton.rect.right + buttonGap, actionTop, formRight, actionTop + rowHeight)
+            val buttonGap = (w * 0.024f).coerceIn(16f, 32f)
+            val halfW = (formWidth - buttonGap) * 0.5f
+            createButton.rect.set(formLeft, actionTop, formLeft + halfW, actionTop + rowHeight)
+            cancelButton.rect.set(createButton.rect.right + buttonGap, actionTop, formRight, actionTop + rowHeight)
+
+            publishSnapshotLocked()
+        }
     }
 
     fun clearHoverStates() {
-        buttons.forEach { it.isHovered = false }
+        synchronized(stateLock) {
+            buttons.forEach { it.isHovered = false }
+            renderSnapshot.buttons.forEach { it.isHovered = false }
+        }
     }
 
     fun handleButtonClick(id: MenuButtonId): Boolean {
@@ -227,14 +324,20 @@ class CreateWorldScreen(
         drawButtonFn: (UiButton, Int) -> Unit,
         drawInputBoxFn: (RectF, String, String, Boolean, Int) -> Unit
     ) {
+        val snap = renderSnapshot
+        val curName = worldName
+        val curSeed = seedText
+        val curFocus = focusedField
+        val curCursor = cursorIndex
+
         fontRenderer.drawTextCentered(
             shader = shader,
             orthoMatrix = orthoMatrix,
             quadVaoId = quadVaoId,
             text = "CREATE NEW WORLD",
-            centerX = titleCenterX,
-            centerY = titleCenterY,
-            scale = titleScale,
+            centerX = snap.titleCenterX,
+            centerY = snap.titleCenterY,
+            scale = snap.titleScale,
             r = 0.96f,
             g = 0.98f,
             b = 0.96f,
@@ -243,16 +346,16 @@ class CreateWorldScreen(
         )
 
         val rowLabels = arrayOf("World Name", "Gamemode", "World Type", "Seed")
-        val labelH = fontRenderer.measureHeight(labelFontScale)
+        val labelH = fontRenderer.measureHeight(snap.labelFontScale)
         for (i in rowLabels.indices) {
             fontRenderer.drawText(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
                 text = rowLabels[i],
-                x = labelColumnLeft,
-                y = rowYCenters[i] - labelH * 0.5f,
-                scale = labelFontScale,
+                x = snap.labelColumnLeft,
+                y = snap.rowYCenters[i] - labelH * 0.5f,
+                scale = snap.labelFontScale,
                 r = 0.90f,
                 g = 0.94f,
                 b = 0.91f,
@@ -263,30 +366,30 @@ class CreateWorldScreen(
 
         // Row 1: World Name input (rendered in BitmapFontRenderer app font)
         drawInputBoxFn(
-            worldNameRect,
-            worldName,
+            snap.worldNameRect,
+            curName,
             WorldSession.DEFAULT_WORLD_NAME,
-            focusedField == CreateWorldField.WORLD_NAME,
-            cursorIndex
+            curFocus == CreateWorldField.WORLD_NAME,
+            curCursor
         )
 
         // Row 2: Gamemode toggle button
-        drawButtonFn(gamemodeButton, buttonFontScale)
+        drawButtonFn(snap.gamemodeButton, snap.buttonFontScale)
 
         // Row 3: World Type toggle button
-        drawButtonFn(worldTypeButton, buttonFontScale)
+        drawButtonFn(snap.worldTypeButton, snap.buttonFontScale)
 
         // Row 4: Seed input (rendered in BitmapFontRenderer app font)
         drawInputBoxFn(
-            seedRect,
-            seedText,
+            snap.seedRect,
+            curSeed,
             "(Random)",
-            focusedField == CreateWorldField.SEED,
-            cursorIndex
+            curFocus == CreateWorldField.SEED,
+            curCursor
         )
 
         // Bottom actions
-        drawButtonFn(createButton, buttonFontScale)
-        drawButtonFn(cancelButton, buttonFontScale)
+        drawButtonFn(snap.createButton, snap.buttonFontScale)
+        drawButtonFn(snap.cancelButton, snap.buttonFontScale)
     }
 }

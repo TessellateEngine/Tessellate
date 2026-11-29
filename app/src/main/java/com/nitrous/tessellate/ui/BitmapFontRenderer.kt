@@ -674,6 +674,16 @@ class BitmapFontRenderer(
             }
         }
 
+        fun isValidFontConfigJson(json: String): Boolean {
+            if (json.isBlank()) return false
+            return try {
+                val parsed = configAdapter.fromJson(json)
+                parsed != null && parsed.pages.isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         private fun normalizeTexturePath(textureName: String): String {
             val trimmed = textureName.trim().removePrefix("/")
             return if (trimmed.startsWith("textures/")) trimmed else "textures/$trimmed"

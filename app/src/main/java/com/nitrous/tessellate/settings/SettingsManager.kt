@@ -149,6 +149,207 @@ class SettingsManager(
         return saveSettings(GameSettings(), onComplete)
     }
 
+    sealed class SettingsValidationResult {
+        data object Missing : SettingsValidationResult()
+        data class Valid(val settings: GameSettings) : SettingsValidationResult()
+        data class Malformed(
+            val reason: String,
+            val repairedSettings: GameSettings,
+            val usedFullDefaults: Boolean
+        ) : SettingsValidationResult()
+    }
+
+    /**
+     * Strictly inspects `files/settings.json` for empty contents, invalid JSON syntax,
+     * trailing corruption, or malformed field types/ranges, and builds a repaired fallback.
+     */
+    fun inspectSettingsFile(): SettingsValidationResult = synchronized(fileLock) {
+        if (!settingsFile.exists()) {
+            return@synchronized SettingsValidationResult.Missing
+        }
+        if (!settingsFile.isFile || settingsFile.length() == 0L) {
+            val backupValid = readStrictValidBackupLocked()
+            return@synchronized SettingsValidationResult.Malformed(
+                reason = "File is empty or unreadable",
+                repairedSettings = backupValid ?: GameSettings(),
+                usedFullDefaults = backupValid == null
+            )
+        }
+        val raw = try {
+            settingsFile.readText()
+        } catch (e: Exception) {
+            val backupValid = readStrictValidBackupLocked()
+            return@synchronized SettingsValidationResult.Malformed(
+                reason = e.message ?: "Unreadable file",
+                repairedSettings = backupValid ?: GameSettings(),
+                usedFullDefaults = backupValid == null
+            )
+        }
+        if (raw.isBlank()) {
+            val backupValid = readStrictValidBackupLocked()
+            return@synchronized SettingsValidationResult.Malformed(
+                reason = "File contains only whitespace",
+                repairedSettings = backupValid ?: GameSettings(),
+                usedFullDefaults = backupValid == null
+            )
+        }
+
+        val parsedObj = try {
+            val tokener = org.json.JSONTokener(raw)
+            val root = tokener.nextValue()
+            if (root !is JSONObject) {
+                val backupValid = readStrictValidBackupLocked()
+                return@synchronized SettingsValidationResult.Malformed(
+                    reason = "Root JSON value is not an object",
+                    repairedSettings = backupValid ?: GameSettings(),
+                    usedFullDefaults = backupValid == null
+                )
+            }
+            if (tokener.nextClean() != '\u0000') {
+                val backupValid = readStrictValidBackupLocked()
+                return@synchronized SettingsValidationResult.Malformed(
+                    reason = "Unexpected trailing characters after JSON object",
+                    repairedSettings = backupValid ?: parseLenientPerField(raw),
+                    usedFullDefaults = false
+                )
+            }
+            root
+        } catch (e: Exception) {
+            val backupValid = readStrictValidBackupLocked()
+            return@synchronized SettingsValidationResult.Malformed(
+                reason = e.message ?: "Invalid JSON syntax",
+                repairedSettings = backupValid ?: GameSettings(),
+                usedFullDefaults = backupValid == null
+            )
+        }
+
+        val schemaError = validateSchema(parsedObj)
+        if (schemaError != null) {
+            val repaired = parseLenientPerField(raw)
+            return@synchronized SettingsValidationResult.Malformed(
+                reason = schemaError,
+                repairedSettings = repaired,
+                usedFullDefaults = false
+            )
+        }
+
+        return@synchronized SettingsValidationResult.Valid(parseLenientPerField(raw))
+    }
+
+    /**
+     * Repairs and atomically persists [repairedSettings] to `files/settings.json` synchronously.
+     */
+    fun repairAndSaveBlocking(repairedSettings: GameSettings): Boolean {
+        val sanitized = sanitize(repairedSettings)
+        val ok = synchronized(fileLock) {
+            val wrote = writeSettingsToDisk(sanitized)
+            if (wrote) {
+                val bakFile = File(settingsFile.parentFile, "${settingsFile.name}.bak")
+                if (bakFile.exists()) bakFile.delete()
+                val tmpFile = File(settingsFile.parentFile, "${settingsFile.name}.tmp")
+                if (tmpFile.exists()) tmpFile.delete()
+            }
+            wrote
+        }
+        synchronized(stateLock) {
+            saveVersion++
+            if (ok && saveVersion > lastWrittenVersion) {
+                lastWrittenVersion = saveVersion
+            }
+            settings = sanitized
+            _settingsFlow.value = sanitized
+        }
+        return ok
+    }
+
+    private fun readStrictValidBackupLocked(): GameSettings? {
+        val backup = File(settingsFile.parentFile, "${settingsFile.name}.bak")
+        if (!backup.exists() || !backup.isFile || backup.length() == 0L) return null
+        return try {
+            val text = backup.readText()
+            if (text.isBlank()) return null
+            val tokener = org.json.JSONTokener(text)
+            val root = tokener.nextValue() as? JSONObject ?: return null
+            if (tokener.nextClean() != '\u0000') return null
+            if (validateSchema(root) != null) return null
+            parseLenientPerField(text)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun validateSchema(obj: JSONObject): String? {
+        fun checkIntRange(key: String, range: IntRange): String? {
+            if (!obj.has(key)) return null
+            if (obj.isNull(key)) return "'$key' is null"
+            val v = obj.opt(key)
+            if (v !is Number) return "'$key' is not a number"
+            val d = v.toDouble()
+            if (!d.isFinite() || d % 1.0 != 0.0 || d.toInt() !in range) {
+                return "'$key' out of valid range $range"
+            }
+            return null
+        }
+
+        fun checkFloatRange(key: String, min: Float, max: Float): String? {
+            if (!obj.has(key)) return null
+            if (obj.isNull(key)) return "'$key' is null"
+            val v = obj.opt(key)
+            if (v !is Number) return "'$key' is not a number"
+            val f = v.toFloat()
+            if (!f.isFinite() || f < min || f > max) {
+                return "'$key' out of valid range $min..$max"
+            }
+            return null
+        }
+
+        fun checkBool(key: String): String? {
+            if (!obj.has(key)) return null
+            if (obj.isNull(key)) return "'$key' is null"
+            if (obj.opt(key) !is Boolean) return "'$key' is not a boolean"
+            return null
+        }
+
+        checkIntRange("renderDistance", 1..16)?.let { return it }
+        checkFloatRange("sensitivity", 0.05f, 2.0f)?.let { return it }
+        checkFloatRange("fov", 30.0f, 110.0f)?.let { return it }
+        checkFloatRange("soundVolume", 0.0f, 1.0f)?.let { return it }
+        if (obj.has("maxFps")) {
+            if (obj.isNull("maxFps")) return "'maxFps' is null"
+            val v = obj.opt("maxFps")
+            if (v !is Number) return "'maxFps' is not a number"
+            val d = v.toDouble()
+            if (!d.isFinite() || d % 1.0 != 0.0 || d.toInt() !in GameSettings.VALID_MAX_FPS) {
+                return "'maxFps' is not an allowed frame cap"
+            }
+        }
+        checkFloatRange("uiScale", 0.75f, 1.25f)?.let { return it }
+
+        val boolKeys = listOf(
+            "viewBobbing",
+            "mipmapping",
+            "anisotropicFiltering",
+            "invertYAxis",
+            "autoJump",
+            "showCoordinates",
+            "enableDebugOptions",
+            "showDebugHud",
+            "showHitboxes",
+            "enableNanoTimeProfiler",
+            "useNativeMemoryPooling",
+            "parallelChunkMeshing",
+            "asyncMeshPrebuild"
+        )
+        for (k in boolKeys) {
+            checkBool(k)?.let { return it }
+        }
+
+        if (obj.has("modValues") && !obj.isNull("modValues") && obj.opt("modValues") !is JSONObject) {
+            return "'modValues' is not a JSON object"
+        }
+        return null
+    }
+
     private fun readSettingsFromDisk(): GameSettings = synchronized(fileLock) {
         val target = if (settingsFile.exists() && settingsFile.isFile && settingsFile.length() > 0L) {
             settingsFile

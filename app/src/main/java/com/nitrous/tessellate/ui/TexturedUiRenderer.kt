@@ -64,6 +64,16 @@ class TexturedUiRenderer(
     val pauseScreen = PauseScreen(engine)
     val inventoryScreen = InventoryScreen(engine)
 
+    private data class MainMenuSnapshot(
+        val buttons: List<UiButton>,
+        val titleCenterX: Float,
+        val titleCenterY: Float,
+        val titleScale: Int,
+        val buttonFontScale: Int
+    )
+
+    private val mainMenuLayoutLock = Any()
+
     // Main Menu title & vertical button stack
     val singleplayerButton = UiButton(MenuButtonId.SINGLEPLAYER, "Singleplayer", enabled = true)
     val multiplayerButton = UiButton(MenuButtonId.MULTIPLAYER, "Multiplayer", enabled = false)
@@ -77,14 +87,27 @@ class TexturedUiRenderer(
         quitButton
     )
 
+    @Volatile
     var menuTitleCenterX: Float = 960f
         private set
+    @Volatile
     var menuTitleCenterY: Float = 130f
         private set
+    @Volatile
     var menuTitleScale: Int = 4
         private set
+    @Volatile
     var menuButtonFontScale: Int = 2
         private set
+
+    @Volatile
+    private var mainMenuSnapshot = MainMenuSnapshot(
+        buttons = mainMenuButtons.map { it.copyForSnapshot() },
+        titleCenterX = menuTitleCenterX,
+        titleCenterY = menuTitleCenterY,
+        titleScale = menuTitleScale,
+        buttonFontScale = menuButtonFontScale
+    )
 
     // Dynamic HUD canvas & GL texture (compact landscape size)
     private var hudBitmap: Bitmap? = null
@@ -351,7 +374,10 @@ class TexturedUiRenderer(
 
     fun onAppStateChanged(newState: AppState) {
         clearInGamePointers()
-        mainMenuButtons.forEach { it.isHovered = false }
+        synchronized(mainMenuLayoutLock) {
+            mainMenuButtons.forEach { it.isHovered = false }
+            mainMenuSnapshot.buttons.forEach { it.isHovered = false }
+        }
         settingsScreen.clearHoverStates()
         worldSelectScreen.clearHoverStates()
         createWorldScreen.clearHoverStates()
@@ -395,11 +421,11 @@ class TexturedUiRenderer(
         isPaused: Boolean = engine.isPaused
     ): List<UiButton> {
         return when (appState) {
-            AppState.MENU -> mainMenuButtons
+            AppState.MENU -> mainMenuSnapshot.buttons
             AppState.WORLD_SELECT -> worldSelectScreen.buttons
-            AppState.CREATE_WORLD -> createWorldScreen.buttons
+            AppState.CREATE_WORLD -> createWorldScreen.getActiveButtons()
             AppState.SETTINGS, AppState.DEBUG_OPTIONS -> settingsScreen.getInteractiveButtons()
-            AppState.PLAYING -> if (isPaused) pauseScreen.buttons else emptyList()
+            AppState.PLAYING -> if (isPaused) pauseScreen.getActiveButtons() else emptyList()
             AppState.INVENTORY -> emptyList()
         }
     }
@@ -481,34 +507,43 @@ class TexturedUiRenderer(
     }
 
     private fun computeMainMenuLayout() {
-        val w = screenWidth.toFloat()
-        val h = screenHeight.toFloat()
+        synchronized(mainMenuLayoutLock) {
+            val w = screenWidth.toFloat()
+            val h = screenHeight.toFloat()
 
-        // Title "TESSELATE" at top center with integer scale 3x or 4x
-        menuTitleScale = if (h >= 720f && w >= 1000f) 4 else 3
-        menuTitleCenterX = w * 0.5f
-        menuTitleCenterY = (h * 0.14f).coerceAtLeast(48f)
+            // Title "TESSELATE" at top center with integer scale 3x or 4x
+            menuTitleScale = if (h >= 720f && w >= 1000f) 4 else 3
+            menuTitleCenterX = w * 0.5f
+            menuTitleCenterY = (h * 0.14f).coerceAtLeast(48f)
 
-        val titleH = bitmapFontRenderer.measureHeight(menuTitleScale)
-        val titleBottom = menuTitleCenterY + titleH * 0.5f
+            val titleH = bitmapFontRenderer.measureHeight(menuTitleScale)
+            val titleBottom = menuTitleCenterY + titleH * 0.5f
 
-        val btnH = (h * 0.095f).coerceIn(52f, 76f)
-        val btnW = (w * 0.34f).coerceIn(300f, 540f)
-        val gap = (h * 0.026f).coerceIn(12f, 24f)
+            val btnH = (h * 0.095f).coerceIn(52f, 76f)
+            val btnW = (w * 0.34f).coerceIn(300f, 540f)
+            val gap = (h * 0.026f).coerceIn(12f, 24f)
 
-        // Integer font scaling (2x or 3x)
-        menuButtonFontScale = if (btnW >= 420f && btnH >= 64f) 3 else 2
+            // Integer font scaling (2x or 3x)
+            menuButtonFontScale = if (btnW >= 420f && btnH >= 64f) 3 else 2
 
-        val stackCount = mainMenuButtons.size
-        val totalStackH = stackCount * btnH + (stackCount - 1) * gap
-        val availableTop = titleBottom + 24f
-        val centeredStartY = (h - totalStackH) * 0.56f
-        val startY = centeredStartY.coerceIn(availableTop, (h - totalStackH - 16f).coerceAtLeast(availableTop))
-        val left = (w - btnW) * 0.5f
+            val stackCount = mainMenuButtons.size
+            val totalStackH = stackCount * btnH + (stackCount - 1) * gap
+            val availableTop = titleBottom + 24f
+            val centeredStartY = (h - totalStackH) * 0.56f
+            val startY = centeredStartY.coerceIn(availableTop, (h - totalStackH - 16f).coerceAtLeast(availableTop))
+            val left = (w - btnW) * 0.5f
 
-        for (i in mainMenuButtons.indices) {
-            val top = startY + i * (btnH + gap)
-            mainMenuButtons[i].rect.set(left, top, left + btnW, top + btnH)
+            for (i in mainMenuButtons.indices) {
+                val top = startY + i * (btnH + gap)
+                mainMenuButtons[i].rect.set(left, top, left + btnW, top + btnH)
+            }
+            mainMenuSnapshot = MainMenuSnapshot(
+                buttons = mainMenuButtons.map { it.copyForSnapshot() },
+                titleCenterX = menuTitleCenterX,
+                titleCenterY = menuTitleCenterY,
+                titleScale = menuTitleScale,
+                buttonFontScale = menuButtonFontScale
+            )
         }
     }
 
@@ -598,15 +633,16 @@ class TexturedUiRenderer(
     }
 
     private fun renderMainMenu(shader: Shader, pipeline: com.nitrous.tessellate.core.ITexturePipeline) {
+        val snap = mainMenuSnapshot
         // Title: "TESSELATE" at top center using integer scale (3x or 4x)
         bitmapFontRenderer.drawTextCentered(
             shader = shader,
             orthoMatrix = orthoMatrix,
             quadVaoId = quadVaoId,
             text = "TESSELATE",
-            centerX = menuTitleCenterX,
-            centerY = menuTitleCenterY,
-            scale = menuTitleScale,
+            centerX = snap.titleCenterX,
+            centerY = snap.titleCenterY,
+            scale = snap.titleScale,
             r = 0.96f,
             g = 0.98f,
             b = 0.96f,
@@ -615,8 +651,8 @@ class TexturedUiRenderer(
         )
 
         // Centered vertical stack of UI_gui_widgets.png buttons
-        for (button in mainMenuButtons) {
-            drawWidgetButton(shader, pipeline, button, menuButtonFontScale)
+        for (button in snap.buttons) {
+            drawWidgetButton(shader, pipeline, button, snap.buttonFontScale)
         }
     }
 
@@ -1299,6 +1335,7 @@ class TexturedUiRenderer(
         sliceV: Float,
         borderPx: Float
     ) {
+        if (rect.width() <= 0f || rect.height() <= 0f) return
         val bx = borderPx.coerceAtMost(rect.width() * 0.45f)
         val by = borderPx.coerceAtMost(rect.height() * 0.45f)
         val su = sliceU.coerceAtMost((uv.u2 - uv.u1) * 0.45f)
