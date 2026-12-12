@@ -1,0 +1,7 @@
+{
+  "id": "tessellate:gold",
+  "hsl_shift": [48, 90, 5],
+  "mining_power": 2.0,
+  "mining_speed": 5.06,
+  "durability": 64
+}

@@ -84,15 +84,36 @@ class FrameProfiler(
     }
 
     fun formatCompactHudSummary(): String {
-        return "nanoTime: Gen=%.2f Ent=%.2f(%d/%d) L=%.2f M=%.2f R=%.2f ms".format(
-            chunkGenerationMs,
-            entityUpdatesMs,
-            tickedEntitiesCount,
-            sleepingEntitiesCount,
-            lightingUpdateMs,
-            meshBuildingMs,
-            renderingMs
-        )
+        val sb = StringBuilder(64)
+        appendCompactHudSummary(sb)
+        return sb.toString()
+    }
+
+    fun appendCompactHudSummary(sb: StringBuilder) {
+        sb.append("nanoTime: Gen=")
+        appendFixed2(sb, chunkGenerationMs)
+        sb.append(" Ent=")
+        appendFixed2(sb, entityUpdatesMs)
+        sb.append('(').append(tickedEntitiesCount).append('/').append(sleepingEntitiesCount).append(')')
+        sb.append(" L=")
+        appendFixed2(sb, lightingUpdateMs)
+        sb.append(" M=")
+        appendFixed2(sb, meshBuildingMs)
+        sb.append(" R=")
+        appendFixed2(sb, renderingMs)
+        sb.append(" ms")
+    }
+
+    private fun appendFixed2(sb: StringBuilder, value: Float) {
+        val safe = if (value.isFinite()) value else 0f
+        val scaled = kotlin.math.round(safe * 100f).toLong()
+        if (scaled < 0L) sb.append('-')
+        val absScaled = kotlin.math.abs(scaled)
+        val whole = absScaled / 100L
+        val frac = (absScaled % 100L).toInt()
+        sb.append(whole).append('.')
+        if (frac < 10) sb.append('0')
+        sb.append(frac)
     }
 
     fun maybeLog(nowMs: Long = System.currentTimeMillis()): Boolean {

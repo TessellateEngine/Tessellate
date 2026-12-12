@@ -1,0 +1,7 @@
+{
+  "id": "tessellate:iron",
+  "hsl_shift": [0, 0, 15],
+  "mining_power": 2.0,
+  "mining_speed": 4.28,
+  "durability": 250
+}

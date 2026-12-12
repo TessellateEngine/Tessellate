@@ -166,20 +166,20 @@ class CoreInteractionAndControlsTest {
     @Test
     fun `mining harder blocks requires proportionally more time`() {
         val scene = WorldScene()
-        val stonePos = BlockPos(12, 5, 12)
-        scene.world.setBlock(stonePos, BlockType.STONE) // hardness = 1.5f
-        val hit = RaycastHit(stonePos, BlockType.STONE, Direction.NORTH, 2.0f)
+        val logPos = BlockPos(12, 5, 12)
+        scene.world.setBlock(logPos, BlockType.OAK_LOG) // hardness = 2.0f, requiredPower = 0.0f
+        val hit = RaycastHit(logPos, BlockType.OAK_LOG, Direction.NORTH, 2.0f)
 
-        scene.startMining(stonePos)
-        // 0.5s mining on Stone (1.5s hardness) -> ~33% progress
+        scene.startMining(logPos)
+        // 0.5s mining on Oak Log (2.0s hardness with hand speed 1.0) -> 25% progress
         scene.updateMining(0.5f, hit)
-        assertEquals(0.5f / 1.5f, scene.miningProgress, 0.05f)
-        assertFalse(scene.world.getBlock(stonePos) == BlockType.AIR)
+        assertEquals(0.5f / 2.0f, scene.miningProgress, 0.05f)
+        assertFalse(scene.world.getBlock(logPos) == BlockType.AIR)
 
-        // Another 1.0s mining on Stone -> completes (1.5s total)
-        val broken = scene.updateMining(1.0f, hit)
+        // Another 1.5s mining on Oak Log -> completes (2.0s total)
+        val broken = scene.updateMining(1.5f, hit)
         assertTrue(broken)
-        assertEquals(BlockType.AIR, scene.world.getBlock(stonePos))
+        assertEquals(BlockType.AIR, scene.world.getBlock(logPos))
     }
 
     @Test

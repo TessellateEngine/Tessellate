@@ -19,6 +19,8 @@ import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
 import com.nitrous.tessellate.item.Inventory
 import com.nitrous.tessellate.item.ItemRegistry
+import com.nitrous.tessellate.item.ItemType
+import com.nitrous.tessellate.texture.HslColorUtil
 import com.nitrous.tessellate.texture.TextureConstants
 import com.nitrous.tessellate.texture.TexturePipeline
 import java.nio.ByteBuffer
@@ -115,12 +117,49 @@ class TexturedUiRenderer(
     private var hudTextureHandle: Int = 0
     private var hudTextureAllocated: Boolean = false
     private val hudWidth: Int = 600
-    private val hudHeight: Int = 200
-    private var lastHudUpdateMs: Long = 0
-    private val hudUpdateIntervalMs: Long = 100
+    private val hudHeight: Int = 232
+    private val hudUpdateIntervalMs: Long = HUD_REFRESH_INTERVAL_MS
 
     @Volatile
-    private var hudDirty: Boolean = true
+    private var telemetryDirty: Boolean = true
+    @Volatile
+    private var hudBitmapDirty: Boolean = true
+
+    private var lastTelemetryUpdateMs: Long = 0L
+    private var hudTickCounter: Int = 0
+
+    @Volatile
+    var hudTelemetryUpdateCount: Int = 0
+        private set
+    @Volatile
+    var cachedCoordText: String = "XYZ: 0.0, 0.0, 0.0"
+        private set
+    @Volatile
+    var cachedRamText: String = "RAM: 0/0 MB"
+        private set
+    @Volatile
+    var cachedProfilerText: String = ""
+        private set
+    @Volatile
+    var cachedDebugPosText: String = "Pos: 0.0, 0.0, 0.0 | STAND | AIRBORNE"
+        private set
+    @Volatile
+    var cachedDebugFpsText: String = "FPS: 60 (16.6 ms) | Slot: 1/9"
+        private set
+    @Volatile
+    var cachedDebugTargetText: String = "Target: None (Crosshair to aim)"
+        private set
+    @Volatile
+    var cachedDebugHandText: String = "Hand: Air"
+        private set
+
+    // Pre-allocated scratch buffers/caches to keep UI render loops allocation-free
+    private val telemetrySb = StringBuilder(128)
+    private val nineSliceXs = FloatArray(4)
+    private val nineSliceYs = FloatArray(4)
+    private val nineSliceUs = FloatArray(4)
+    private val nineSliceVs = FloatArray(4)
+    private val stackCountStrings = Array(65) { it.toString() }
 
     // Telemetry & HUD visibility flags
     @Volatile
@@ -129,6 +168,14 @@ class TexturedUiRenderer(
     var currentFrameTimeMs: Float = 16.6f
     @Volatile
     var showCoordinates: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateHud()
+            }
+        }
+    @Volatile
+    var showRamUsage: Boolean = false
         set(value) {
             if (field != value) {
                 field = value
@@ -305,8 +352,11 @@ class TexturedUiRenderer(
             uniform vec4 uColor;
             uniform int uUseTexture;
             uniform int uWhiteOverlay;
+            uniform vec3 uHslShift;
 
             out vec4 fragColor;
+
+            ${HslColorUtil.GLSL_HSL_FUNCTIONS}
 
             void main() {
                 if (uUseTexture == 1) {
@@ -315,7 +365,8 @@ class TexturedUiRenderer(
                         // Render texture alpha mask as white overlay with preserved transparency
                         fragColor = vec4(uColor.rgb, texColor.a * uColor.a);
                     } else {
-                        fragColor = texColor * uColor;
+                        vec3 shiftedRgb = tessApplyHslShift(texColor.rgb, uHslShift);
+                        fragColor = vec4(shiftedRgb, texColor.a) * uColor;
                     }
                 } else {
                     fragColor = uColor;
@@ -349,12 +400,139 @@ class TexturedUiRenderer(
             hudCanvas = Canvas(hudBitmap!!)
         }
         hudTextureAllocated = false
+        refreshThrottledHudTelemetry(force = true, sceneMode = engine.currentSceneMode)
+        hudBitmapDirty = false
         updateHudBitmap(engine.currentSceneMode)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
     }
 
     fun invalidateHud() {
-        hudDirty = true
+        telemetryDirty = true
+        hudBitmapDirty = true
+    }
+
+    /**
+     * Updates cached HUD telemetry strings (coordinates, RAM usage, FPS, profiler summary, target, hand)
+     * at most once every [HUD_REFRESH_TICKS] ticks (10 ticks) or [HUD_REFRESH_INTERVAL_MS] (0.5s)
+     * to prevent per-frame String formatting allocations.
+     */
+    fun refreshThrottledHudTelemetry(
+        force: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+        sceneMode: SceneMode = engine.currentSceneMode
+    ): Boolean {
+        hudTickCounter++
+        val elapsedMs = nowMs - lastTelemetryUpdateMs
+        val shouldUpdate = force ||
+            telemetryDirty ||
+            hudTelemetryUpdateCount == 0 ||
+            hudTickCounter >= HUD_REFRESH_TICKS ||
+            elapsedMs >= hudUpdateIntervalMs
+
+        if (!shouldUpdate) {
+            return false
+        }
+
+        hudTickCounter = 0
+        lastTelemetryUpdateMs = nowMs
+        telemetryDirty = false
+        hudTelemetryUpdateCount++
+
+        val sb = telemetrySb
+        val p = engine.worldScene.player
+
+        if (showCoordinates && sceneMode == SceneMode.WORLD) {
+            sb.setLength(0)
+            sb.append("XYZ: ")
+            appendFixed1(sb, p.posX)
+            sb.append(", ")
+            appendFixed1(sb, p.posY)
+            sb.append(", ")
+            appendFixed1(sb, p.posZ)
+            cachedCoordText = sb.toString()
+        }
+
+        if (showRamUsage) {
+            val rt = Runtime.getRuntime()
+            val usedMb = ((rt.totalMemory() - rt.freeMemory()) / BYTES_PER_MIB).coerceAtLeast(0L)
+            val maxMb = (rt.maxMemory() / BYTES_PER_MIB).coerceAtLeast(1L)
+            sb.setLength(0)
+            sb.append("RAM: ").append(usedMb).append('/').append(maxMb).append(" MB")
+            cachedRamText = sb.toString()
+        }
+
+        if (engine.worldScene.profiler.enabled && sceneMode == SceneMode.WORLD) {
+            sb.setLength(0)
+            engine.worldScene.profiler.appendCompactHudSummary(sb)
+            cachedProfilerText = sb.toString()
+        }
+
+        if (showDebugHud || force) {
+            if (sceneMode == SceneMode.WORLD) {
+                if (showCoordinates) {
+                    sb.setLength(0)
+                    sb.append("Pos: ")
+                    appendFixed1(sb, p.posX)
+                    sb.append(", ")
+                    appendFixed1(sb, p.posY)
+                    sb.append(", ")
+                    appendFixed1(sb, p.posZ)
+                    sb.append(" | ")
+                    sb.append(if (p.isCrouching) "CROUCH" else "STAND")
+                    sb.append(" | ")
+                    sb.append(if (p.isGrounded) "GROUNDED" else "AIRBORNE")
+                    cachedDebugPosText = sb.toString()
+                }
+
+                sb.setLength(0)
+                sb.append("FPS: ").append(currentFps).append(" (")
+                appendFixed1(sb, currentFrameTimeMs.toDouble())
+                sb.append(" ms) | Slot: ").append(p.inventory.selectedSlot + 1).append("/9")
+                cachedDebugFpsText = sb.toString()
+
+                val hit = engine.worldScene.currentTargetHit
+                cachedDebugTargetText = if (hit != null) {
+                    sb.setLength(0)
+                    sb.append("Target: [")
+                        .append(hit.blockPos.x).append(", ")
+                        .append(hit.blockPos.y).append(", ")
+                        .append(hit.blockPos.z).append("] on ")
+                        .append(hit.face)
+                    sb.toString()
+                } else {
+                    "Target: None (Crosshair to aim)"
+                }
+
+                val selStack = p.inventory.getSelectedStack()
+                sb.setLength(0)
+                sb.append("Hand: ")
+                if (selStack != null) {
+                    sb.append(ItemRegistry.get(selStack.itemId)?.displayName ?: selStack.itemId)
+                    sb.append(" x").append(selStack.count)
+                } else {
+                    sb.append(engine.worldScene.selectedItem.displayName)
+                }
+                if (engine.worldScene.isMining) {
+                    sb.append(" [MINING ").append((engine.worldScene.miningProgress * 100).toInt()).append("%]")
+                }
+                cachedDebugHandText = sb.toString()
+            } else {
+                sb.setLength(0)
+                sb.append("FPS: ").append(currentFps).append(" | Mode: ").append(engine.showcaseScene.renderMode)
+                cachedDebugFpsText = sb.toString()
+            }
+            hudBitmapDirty = true
+        }
+
+        return true
+    }
+
+    private fun appendFixed1(sb: StringBuilder, value: Double) {
+        val safe = if (value.isFinite()) value else 0.0
+        val scaled = kotlin.math.round(safe * 10.0).toLong()
+        if (scaled < 0L) sb.append('-')
+        val absScaled = kotlin.math.abs(scaled)
+        sb.append(absScaled / 10L).append('.').append((absScaled % 10L).toInt())
     }
 
     fun onSurfaceChanged(width: Int, height: Int) {
@@ -750,6 +928,9 @@ class TexturedUiRenderer(
                     whiteOverlay = false,
                     forceNearest = true
                 )
+            },
+            drawItemIconFn = { itemId, x, y, w, h ->
+                drawItemIcon(shader, pipeline, itemId, x, y, w, h)
             }
         )
     }
@@ -773,10 +954,13 @@ class TexturedUiRenderer(
         val safeScale = fontScale.coerceAtLeast(1)
         drawQuad(shader, rect.left, rect.top, rect.width(), rect.height(), 0.05f, 0.07f, 0.09f, 0.96f)
 
-        val (br, bg, bb) = if (isFocused) {
-            Triple(0.48f, 0.90f, 0.56f)
+        val br: Float
+        val bg: Float
+        val bb: Float
+        if (isFocused) {
+            br = 0.48f; bg = 0.90f; bb = 0.56f
         } else {
-            Triple(0.36f, 0.50f, 0.41f)
+            br = 0.36f; bg = 0.50f; bb = 0.41f
         }
         drawOutline(shader, rect.left, rect.top, rect.width(), rect.height(), 3f, br, bg, bb, 1f)
 
@@ -884,15 +1068,16 @@ class TexturedUiRenderer(
         // 4. Minimal Top-Right Utility Buttons (Menu & Regen)
         drawInGameButtons(shader, pipeline, sceneMode)
 
-        // 5. Diagnostic HUD / Coordinates / NanoTime overlay (Top Left)
+        // 5. Diagnostic HUD / Coordinates / RAM / NanoTime overlay (Top Left, throttled to 10 ticks or 0.5s)
+        refreshThrottledHudTelemetry(sceneMode = sceneMode)
         if (showDebugHud) {
-            drawDiagnosticHud(shader)
+            drawDiagnosticHud(shader, sceneMode)
         } else {
             var nextOverlayY = 16f
             if (showCoordinates && sceneMode == SceneMode.WORLD) {
-                val p = engine.worldScene.player
-                val coordText = "XYZ: %.1f, %.1f, %.1f".format(p.posX, p.posY, p.posZ)
-                drawQuad(shader, 16f, nextOverlayY, 290f, 36f, 0.05f, 0.07f, 0.10f, 0.72f)
+                val coordText = cachedCoordText
+                val boxW = (bitmapFontRenderer.measureWidth(coordText, 2) + 18f).coerceAtLeast(290f)
+                drawQuad(shader, 16f, nextOverlayY, boxW, 36f, 0.05f, 0.07f, 0.10f, 0.72f)
                 bitmapFontRenderer.drawText(
                     shader = shader,
                     orthoMatrix = orthoMatrix,
@@ -906,8 +1091,25 @@ class TexturedUiRenderer(
                 )
                 nextOverlayY += 42f
             }
+            if (showRamUsage) {
+                val ramText = cachedRamText
+                val boxW = (bitmapFontRenderer.measureWidth(ramText, 2) + 18f).coerceAtLeast(220f)
+                drawQuad(shader, 16f, nextOverlayY, boxW, 34f, 0.05f, 0.08f, 0.12f, 0.76f)
+                bitmapFontRenderer.drawText(
+                    shader = shader,
+                    orthoMatrix = orthoMatrix,
+                    quadVaoId = quadVaoId,
+                    text = ramText,
+                    x = 24f,
+                    y = nextOverlayY + 9f,
+                    scale = 2,
+                    r = 0.52f, g = 0.96f, b = 0.82f, a = 1f,
+                    shadow = true
+                )
+                nextOverlayY += 40f
+            }
             if (engine.worldScene.profiler.enabled && sceneMode == SceneMode.WORLD) {
-                val nanoText = engine.worldScene.profiler.formatCompactHudSummary()
+                val nanoText = cachedProfilerText
                 val boxW = (bitmapFontRenderer.measureWidth(nanoText, 2) + 18f).coerceAtLeast(300f)
                 drawQuad(shader, 16f, nextOverlayY, boxW, 34f, 0.05f, 0.08f, 0.12f, 0.78f)
                 bitmapFontRenderer.drawText(
@@ -952,10 +1154,13 @@ class TexturedUiRenderer(
                 borderPx = borderPx
             )
         } else {
-            val (r, g, b) = when (button.visualState) {
-                UiButtonState.DISABLED -> Triple(0.06f, 0.10f, 0.07f)
-                UiButtonState.HOVERED -> Triple(0.18f, 0.42f, 0.24f)
-                UiButtonState.NORMAL -> Triple(0.13f, 0.28f, 0.17f)
+            val r: Float
+            val g: Float
+            val b: Float
+            when (button.visualState) {
+                UiButtonState.DISABLED -> { r = 0.06f; g = 0.10f; b = 0.07f }
+                UiButtonState.HOVERED -> { r = 0.18f; g = 0.42f; b = 0.24f }
+                UiButtonState.NORMAL -> { r = 0.13f; g = 0.28f; b = 0.17f }
             }
             drawQuad(shader, button.rect.left, button.rect.top, button.rect.width(), button.rect.height(), r, g, b, 0.96f)
             drawOutline(shader, button.rect.left, button.rect.top, button.rect.width(), button.rect.height(), 2f, 0.4f, 0.7f, 0.45f, 1f)
@@ -965,10 +1170,13 @@ class TexturedUiRenderer(
             drawOutline(shader, button.rect.left, button.rect.top, button.rect.width(), button.rect.height(), 3f, 0.52f, 0.92f, 0.58f, 1f)
         }
 
-        val (tr, tg, tb) = when (button.visualState) {
-            UiButtonState.DISABLED -> Triple(0.55f, 0.58f, 0.55f)
-            UiButtonState.HOVERED -> Triple(0.95f, 1.0f, 0.90f)
-            UiButtonState.NORMAL -> Triple(1.0f, 1.0f, 1.0f)
+        val tr: Float
+        val tg: Float
+        val tb: Float
+        when (button.visualState) {
+            UiButtonState.DISABLED -> { tr = 0.55f; tg = 0.58f; tb = 0.55f }
+            UiButtonState.HOVERED -> { tr = 0.95f; tg = 1.0f; tb = 0.90f }
+            UiButtonState.NORMAL -> { tr = 1.0f; tg = 1.0f; tb = 1.0f }
         }
 
         bitmapFontRenderer.drawTextCentered(
@@ -1154,7 +1362,9 @@ class TexturedUiRenderer(
         val thickness = 3f
 
         val hasTarget = sceneMode == SceneMode.WORLD && engine.worldScene.currentTargetHit != null
-        val (r, g, b) = if (hasTarget) Triple(0.2f, 1.0f, 0.4f) else Triple(1.0f, 1.0f, 1.0f)
+        val r = if (hasTarget) 0.2f else 1.0f
+        val g = 1.0f
+        val b = if (hasTarget) 0.4f else 1.0f
 
         drawQuad(shader, cx - size, cy - thickness / 2f, size * 2f, thickness, r, g, b, 0.85f)
         drawQuad(shader, cx - thickness / 2f, cy - size, thickness, size * 2f, r, g, b, 0.85f)
@@ -1223,28 +1433,27 @@ class TexturedUiRenderer(
             if (stack.count <= 0) continue
 
             val slotRect = slots[i]
-            val texId = resolveItemTextureId(stack.itemId)
-            val texHandle = pipeline.getTextureHandle(texId)
-
-            drawTexturedSubQuad(
+            drawItemIcon(
                 shader = shader,
-                textureHandle = texHandle,
+                pipeline = pipeline,
+                itemId = stack.itemId,
                 x = slotRect.left + iconInset,
                 y = slotRect.top + iconInset,
                 width = (slotRect.width() - iconInset * 2f).coerceAtLeast(1f),
-                height = (slotRect.height() - iconInset * 2f).coerceAtLeast(1f),
-                u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
-                r = 1f, g = 1f, b = 1f, a = 1f,
-                whiteOverlay = false,
-                forceNearest = true
+                height = (slotRect.height() - iconInset * 2f).coerceAtLeast(1f)
             )
 
             if (stack.count > 1) {
+                val countStr = if (stack.count in stackCountStrings.indices) {
+                    stackCountStrings[stack.count]
+                } else {
+                    stack.count.toString()
+                }
                 bitmapFontRenderer.drawTextRightAligned(
                     shader = shader,
                     orthoMatrix = orthoMatrix,
                     quadVaoId = quadVaoId,
-                    text = stack.count.toString(),
+                    text = countStr,
                     rightX = slotRect.right - 2f * scale,
                     bottomY = slotRect.bottom - 1.5f * scale,
                     scale = digitScale,
@@ -1294,7 +1503,9 @@ class TexturedUiRenderer(
             drawQuad(shader, rect.left, rect.top, rect.width(), rect.height(), 0.12f, 0.15f, 0.22f, bgAlpha)
 
             val borderWidth = if (isSelected) 3.5f else 1.5f
-            val (r, g, b) = if (isSelected) Triple(1f, 0.84f, 0.1f) else Triple(0.35f, 0.45f, 0.65f)
+            val r = if (isSelected) 1f else 0.35f
+            val g = if (isSelected) 0.84f else 0.45f
+            val b = if (isSelected) 0.1f else 0.65f
             drawOutline(shader, rect.left, rect.top, rect.width(), rect.height(), borderWidth, r, g, b, 0.95f)
 
             val padding = 8f
@@ -1312,13 +1523,148 @@ class TexturedUiRenderer(
         }
     }
 
-    private fun resolveItemTextureId(itemId: String): String {
+    data class ItemIconLayer(
+        val textureId: String,
+        val hslShiftH: Float = 0f,
+        val hslShiftS: Float = 0f,
+        val hslShiftL: Float = 0f
+    )
+
+    internal fun resolveItemTextureId(itemId: String): String {
         val item = ItemRegistry.get(itemId)
+        if (item != null && item.itemType == ItemType.TOOL) {
+            val baseTex = item.textures?.base
+            return if (!baseTex.isNullOrEmpty()) baseTex else TextureConstants.TOOL_STICK
+        }
         val block = item?.associatedBlock
         return if (block != null && block.topTexture.isNotEmpty()) {
             block.topTexture
         } else {
             TextureConstants.PROTO_DEBUG_BUG
+        }
+    }
+
+    internal fun resolveItemIconLayers(itemId: String): List<ItemIconLayer> {
+        val item = ItemRegistry.get(itemId)
+        if (item != null && item.itemType == ItemType.TOOL) {
+            val baseTex = item.textures?.base?.takeIf { it.isNotEmpty() } ?: TextureConstants.TOOL_STICK
+            val headTex = item.textures?.head?.takeIf { it.isNotEmpty() } ?: TextureConstants.TOOL_PICKAXE_HEAD
+            val mat = item.material
+            val h = mat?.hueShift?.toFloat() ?: 0f
+            val s = mat?.saturationShift?.toFloat() ?: 0f
+            val l = mat?.lightnessShift?.toFloat() ?: 0f
+            return listOf(
+                ItemIconLayer(textureId = baseTex, hslShiftH = 0f, hslShiftS = 0f, hslShiftL = 0f),
+                ItemIconLayer(textureId = headTex, hslShiftH = h, hslShiftS = s, hslShiftL = l)
+            )
+        }
+        return listOf(ItemIconLayer(textureId = resolveItemTextureId(itemId)))
+    }
+
+    internal fun emitItemIconToBatcher(
+        batcher: UiBatchRenderer,
+        resolveHandle: (String) -> Int,
+        itemId: String,
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float
+    ) {
+        val item = ItemRegistry.get(itemId)
+        if (item != null && item.itemType == ItemType.TOOL) {
+            val baseTex = item.textures?.base?.takeIf { it.isNotEmpty() } ?: TextureConstants.TOOL_STICK
+            val headTex = item.textures?.head?.takeIf { it.isNotEmpty() } ?: TextureConstants.TOOL_PICKAXE_HEAD
+            val mat = item.material
+            val h = mat?.hueShift?.toFloat() ?: 0f
+            val s = mat?.saturationShift?.toFloat() ?: 0f
+            val l = mat?.lightnessShift?.toFloat() ?: 0f
+
+            batcher.pushTexturedQuad(
+                textureHandle = resolveHandle(baseTex),
+                x = x, y = y, width = width, height = height,
+                u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
+                r = 1f, g = 1f, b = 1f, a = 1f,
+                whiteOverlay = false, forceNearest = true,
+                hslShiftX = 0f, hslShiftY = 0f, hslShiftZ = 0f
+            )
+            batcher.pushTexturedQuad(
+                textureHandle = resolveHandle(headTex),
+                x = x, y = y, width = width, height = height,
+                u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
+                r = 1f, g = 1f, b = 1f, a = 1f,
+                whiteOverlay = false, forceNearest = true,
+                hslShiftX = h, hslShiftY = s, hslShiftZ = l
+            )
+        } else {
+            val block = item?.associatedBlock
+            val texId = if (block != null && block.topTexture.isNotEmpty()) {
+                block.topTexture
+            } else {
+                TextureConstants.PROTO_DEBUG_BUG
+            }
+            batcher.pushTexturedQuad(
+                textureHandle = resolveHandle(texId),
+                x = x, y = y, width = width, height = height,
+                u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
+                r = 1f, g = 1f, b = 1f, a = 1f,
+                whiteOverlay = false, forceNearest = true,
+                hslShiftX = 0f, hslShiftY = 0f, hslShiftZ = 0f
+            )
+        }
+    }
+
+    private fun drawItemIcon(
+        shader: Shader,
+        pipeline: com.nitrous.tessellate.core.ITexturePipeline,
+        itemId: String,
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float
+    ) {
+        val item = ItemRegistry.get(itemId)
+        if (item != null && item.itemType == ItemType.TOOL) {
+            val baseTex = item.textures?.base?.takeIf { it.isNotEmpty() } ?: TextureConstants.TOOL_STICK
+            val headTex = item.textures?.head?.takeIf { it.isNotEmpty() } ?: TextureConstants.TOOL_PICKAXE_HEAD
+            val mat = item.material
+            val h = mat?.hueShift?.toFloat() ?: 0f
+            val s = mat?.saturationShift?.toFloat() ?: 0f
+            val l = mat?.lightnessShift?.toFloat() ?: 0f
+
+            drawTexturedSubQuad(
+                shader = shader,
+                textureHandle = pipeline.getTextureHandle(baseTex),
+                x = x, y = y, width = width, height = height,
+                u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
+                r = 1f, g = 1f, b = 1f, a = 1f,
+                whiteOverlay = false, forceNearest = true,
+                hslShiftH = 0f, hslShiftS = 0f, hslShiftL = 0f
+            )
+            drawTexturedSubQuad(
+                shader = shader,
+                textureHandle = pipeline.getTextureHandle(headTex),
+                x = x, y = y, width = width, height = height,
+                u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
+                r = 1f, g = 1f, b = 1f, a = 1f,
+                whiteOverlay = false, forceNearest = true,
+                hslShiftH = h, hslShiftS = s, hslShiftL = l
+            )
+        } else {
+            val block = item?.associatedBlock
+            val texId = if (block != null && block.topTexture.isNotEmpty()) {
+                block.topTexture
+            } else {
+                TextureConstants.PROTO_DEBUG_BUG
+            }
+            drawTexturedSubQuad(
+                shader = shader,
+                textureHandle = pipeline.getTextureHandle(texId),
+                x = x, y = y, width = width, height = height,
+                u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
+                r = 1f, g = 1f, b = 1f, a = 1f,
+                whiteOverlay = false, forceNearest = true,
+                hslShiftH = 0f, hslShiftS = 0f, hslShiftL = 0f
+            )
         }
     }
 
@@ -1341,10 +1687,14 @@ class TexturedUiRenderer(
         val su = sliceU.coerceAtMost((uv.u2 - uv.u1) * 0.45f)
         val sv = sliceV.coerceAtMost((uv.v2 - uv.v1) * 0.45f)
 
-        val xs = floatArrayOf(rect.left, rect.left + bx, rect.right - bx, rect.right)
-        val ys = floatArrayOf(rect.top, rect.top + by, rect.bottom - by, rect.bottom)
-        val us = floatArrayOf(uv.u1, uv.u1 + su, uv.u2 - su, uv.u2)
-        val vs = floatArrayOf(uv.v1, uv.v1 + sv, uv.v2 - sv, uv.v2)
+        val xs = nineSliceXs
+        xs[0] = rect.left; xs[1] = rect.left + bx; xs[2] = rect.right - bx; xs[3] = rect.right
+        val ys = nineSliceYs
+        ys[0] = rect.top; ys[1] = rect.top + by; ys[2] = rect.bottom - by; ys[3] = rect.bottom
+        val us = nineSliceUs
+        us[0] = uv.u1; us[1] = uv.u1 + su; us[2] = uv.u2 - su; us[3] = uv.u2
+        val vs = nineSliceVs
+        vs[0] = uv.v1; vs[1] = uv.v1 + sv; vs[2] = uv.v2 - sv; vs[3] = uv.v2
 
         for (row in 0 until 3) {
             val h = ys[row + 1] - ys[row]
@@ -1371,12 +1721,10 @@ class TexturedUiRenderer(
         }
     }
 
-    private fun drawDiagnosticHud(shader: Shader) {
-        val now = System.currentTimeMillis()
-        if (hudDirty || now - lastHudUpdateMs > hudUpdateIntervalMs) {
-            lastHudUpdateMs = now
-            hudDirty = false
-            updateHudBitmap(engine.currentSceneMode)
+    private fun drawDiagnosticHud(shader: Shader, sceneMode: SceneMode) {
+        if (hudBitmapDirty) {
+            hudBitmapDirty = false
+            updateHudBitmap(sceneMode)
         }
 
         if (hudTextureHandle != 0) {
@@ -1432,48 +1780,45 @@ class TexturedUiRenderer(
             y += lineSpacing
 
             textPaint.color = Color.WHITE
-            val p = engine.worldScene.player
             if (showCoordinates) {
-                val crouchStr = if (p.isCrouching) "CROUCH" else "STAND"
-                val groundStr = if (p.isGrounded) "GROUNDED" else "AIRBORNE"
-                canvas.drawText("Pos: %.1f, %.1f, %.1f | %s | %s".format(p.posX, p.posY, p.posZ, crouchStr, groundStr), 16f, y, textPaint)
+                canvas.drawText(cachedDebugPosText, 16f, y, textPaint)
                 y += lineSpacing
             }
 
-            canvas.drawText("FPS: $currentFps (%.1f ms) | Slot: ${p.inventory.selectedSlot + 1}/9".format(currentFrameTimeMs), 16f, y, textPaint)
+            canvas.drawText(cachedDebugFpsText, 16f, y, textPaint)
             y += lineSpacing
 
             val hit = engine.worldScene.currentTargetHit
-            if (hit != null) {
-                textPaint.color = Color.rgb(255, 220, 80)
-                canvas.drawText("Target: [${hit.blockPos.x}, ${hit.blockPos.y}, ${hit.blockPos.z}] on ${hit.face}", 16f, y, textPaint)
-            } else {
-                textPaint.color = Color.rgb(160, 170, 190)
-                canvas.drawText("Target: None (Crosshair to aim)", 16f, y, textPaint)
-            }
+            textPaint.color = if (hit != null) Color.rgb(255, 220, 80) else Color.rgb(160, 170, 190)
+            canvas.drawText(cachedDebugTargetText, 16f, y, textPaint)
             y += lineSpacing
 
             textPaint.color = Color.rgb(100, 240, 160)
-            val selStack = p.inventory.getSelectedStack()
-            val selItemName = if (selStack != null) {
-                "${ItemRegistry.get(selStack.itemId)?.displayName ?: selStack.itemId} x${selStack.count}"
-            } else {
-                engine.worldScene.selectedItem.displayName
-            }
-            val miningStr = if (engine.worldScene.isMining) " [MINING ${(engine.worldScene.miningProgress * 100).toInt()}%]" else ""
-            canvas.drawText("Hand: $selItemName$miningStr", 16f, y, textPaint)
+            canvas.drawText(cachedDebugHandText, 16f, y, textPaint)
             y += lineSpacing
+
+            if (showRamUsage) {
+                textPaint.color = Color.rgb(130, 245, 210)
+                canvas.drawText(cachedRamText, 16f, y, textPaint)
+                y += lineSpacing
+            }
 
             if (engine.worldScene.profiler.enabled) {
                 textPaint.color = Color.rgb(120, 225, 255)
-                canvas.drawText(engine.worldScene.profiler.formatCompactHudSummary(), 16f, y, textPaint)
+                canvas.drawText(cachedProfilerText, 16f, y, textPaint)
             }
         } else {
             canvas.drawText("TESSELLATE // SHOWCASE", 16f, y, titlePaint)
             y += lineSpacing
 
             textPaint.color = Color.WHITE
-            canvas.drawText("FPS: $currentFps | Mode: ${engine.showcaseScene.renderMode}", 16f, y, textPaint)
+            canvas.drawText(cachedDebugFpsText, 16f, y, textPaint)
+            y += lineSpacing
+
+            if (showRamUsage) {
+                textPaint.color = Color.rgb(130, 245, 210)
+                canvas.drawText(cachedRamText, 16f, y, textPaint)
+            }
         }
 
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hudTextureHandle)
@@ -1506,6 +1851,7 @@ class TexturedUiRenderer(
         shader.setUniform4f("uColor", r, g, b, a)
         shader.setUniform1i("uUseTexture", 0)
         shader.setUniform1i("uWhiteOverlay", 0)
+        shader.setUniform3f("uHslShift", 0f, 0f, 0f)
 
         GLES30.glBindVertexArray(quadVaoId)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
@@ -1548,7 +1894,10 @@ class TexturedUiRenderer(
         u1: Float, v1: Float, u2: Float, v2: Float,
         r: Float, g: Float, b: Float, a: Float,
         whiteOverlay: Boolean,
-        forceNearest: Boolean = true
+        forceNearest: Boolean = true,
+        hslShiftH: Float = 0f,
+        hslShiftS: Float = 0f,
+        hslShiftL: Float = 0f
     ) {
         if (textureHandle == 0) return
         if (uiBatchRenderer.isGlInitialized) {
@@ -1558,7 +1907,10 @@ class TexturedUiRenderer(
                 u1 = u1, v1 = v1, u2 = u2, v2 = v2,
                 r = r, g = g, b = b, a = a,
                 whiteOverlay = whiteOverlay,
-                forceNearest = forceNearest
+                forceNearest = forceNearest,
+                hslShiftX = hslShiftH,
+                hslShiftY = hslShiftS,
+                hslShiftZ = hslShiftL
             )
             return
         }
@@ -1573,6 +1925,7 @@ class TexturedUiRenderer(
         shader.setUniform4f("uColor", r, g, b, a)
         shader.setUniform1i("uUseTexture", 1)
         shader.setUniform1i("uWhiteOverlay", if (whiteOverlay) 1 else 0)
+        shader.setUniform3f("uHslShift", hslShiftH, hslShiftS, hslShiftL)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureHandle)
@@ -1764,5 +2117,11 @@ class TexturedUiRenderer(
         hudCanvas = null
         hudBitmap?.let { if (!it.isRecycled) it.recycle() }
         hudBitmap = null
+    }
+
+    companion object {
+        const val HUD_REFRESH_TICKS = 10
+        const val HUD_REFRESH_INTERVAL_MS = 500L
+        private const val BYTES_PER_MIB = 1024L * 1024L
     }
 }

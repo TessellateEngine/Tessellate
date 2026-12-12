@@ -1,0 +1,7 @@
+{
+  "id": "tessellate:copper",
+  "hsl_shift": [30, 80, -10],
+  "mining_power": 1.5,
+  "mining_speed": 3.5,
+  "durability": 180
+}

@@ -94,6 +94,7 @@ object CborRegistryCache : RegistryCborCacheDelegate {
             putStr("magic", CACHE_MAGIC)
             putInt("version", snapshot.version)
             putStr("sourceHash", snapshot.sourceHash)
+            put("materials", encodeMaterials(snapshot.materials))
             put("blocks", encodeBlocks(snapshot.blocks))
             put("items", encodeItems(snapshot.items))
             put("recipes", encodeRecipes(snapshot.recipes))
@@ -119,6 +120,7 @@ object CborRegistryCache : RegistryCborCacheDelegate {
         val sourceHash = root.reqStr("sourceHash")
         if (sourceHash.isBlank()) return null
 
+        val materials = decodeMaterials(root.reqArray("materials"))
         val blocks = decodeBlocks(root.reqArray("blocks"))
         val itemEntries = decodeItems(root.reqArray("items"))
         val recipes = decodeRecipes(root.reqArray("recipes"))
@@ -129,6 +131,7 @@ object CborRegistryCache : RegistryCborCacheDelegate {
         return RegistryCacheSnapshot(
             version = version,
             sourceHash = sourceHash,
+            materials = materials,
             blocks = blocks,
             items = itemEntries,
             recipes = recipes,
@@ -138,12 +141,52 @@ object CborRegistryCache : RegistryCborCacheDelegate {
         )
     }
 
+    private fun encodeMaterials(materials: List<CachedToolMaterialEntry>): CborArray {
+        return CborArray().apply {
+            for (mat in materials) {
+                add(CborMap().apply {
+                    putStr("id", mat.id)
+                    put("hslShift", CborArray().apply {
+                        for (v in mat.hslShift) {
+                            add(if (v >= 0) UnsignedInteger(v.toLong()) else NegativeInteger(v.toLong()))
+                        }
+                    })
+                    putFloat("miningPower", mat.miningPower)
+                    putFloat("miningSpeed", mat.miningSpeed)
+                    putInt("durability", mat.durability)
+                })
+            }
+        }
+    }
+
+    private fun decodeMaterials(arr: CborArray): List<CachedToolMaterialEntry> {
+        return arr.dataItems.map { item ->
+            val m = item as? CborMap ?: error("Expected CBOR map for material entry")
+            val hsl = m.reqArray("hslShift").dataItems.map { elem ->
+                when (elem) {
+                    is UnsignedInteger -> elem.value.toInt()
+                    is NegativeInteger -> elem.value.toInt()
+                    is CborNumber -> elem.value.toInt()
+                    else -> error("Expected integer element in material hslShift")
+                }
+            }
+            CachedToolMaterialEntry(
+                id = m.reqStr("id"),
+                hslShift = hsl,
+                miningPower = m.reqFloat("miningPower"),
+                miningSpeed = m.reqFloat("miningSpeed"),
+                durability = m.reqInt("durability")
+            )
+        }
+    }
+
     private fun encodeBlocks(blocks: List<CachedBlockEntry>): CborArray {
         return CborArray().apply {
             for (b in blocks) {
                 add(CborMap().apply {
                     putStr("id", b.id)
                     putFloat("hardness", b.hardness)
+                    putFloat("requiredPower", b.requiredPower)
                     putBool("isOpaque", b.isOpaque)
                     putBool("isTransparent", b.isTransparent)
                     putBool("isSolid", b.isSolid)
@@ -164,6 +207,7 @@ object CborRegistryCache : RegistryCborCacheDelegate {
             CachedBlockEntry(
                 id = m.reqStr("id"),
                 hardness = m.reqFloat("hardness"),
+                requiredPower = m.reqFloat("requiredPower"),
                 isOpaque = m.reqBool("isOpaque"),
                 isTransparent = m.reqBool("isTransparent"),
                 isSolid = m.reqBool("isSolid"),
@@ -186,6 +230,10 @@ object CborRegistryCache : RegistryCborCacheDelegate {
                     putInt("maxStackSize", item.maxStackSize)
                     putStr("itemType", item.itemType)
                     putNullableStr("blockId", item.blockId)
+                    putNullableStr("toolType", item.toolType)
+                    putNullableStr("materialId", item.materialId)
+                    putNullableStr("textureBase", item.textureBase)
+                    putNullableStr("textureHead", item.textureHead)
                 })
             }
         }
@@ -199,7 +247,11 @@ object CborRegistryCache : RegistryCborCacheDelegate {
                 displayName = m.reqStr("displayName"),
                 maxStackSize = m.reqInt("maxStackSize"),
                 itemType = m.reqStr("itemType"),
-                blockId = m.optStr("blockId")
+                blockId = m.optStr("blockId"),
+                toolType = m.optStr("toolType"),
+                materialId = m.optStr("materialId"),
+                textureBase = m.optStr("textureBase"),
+                textureHead = m.optStr("textureHead")
             )
         }
     }

@@ -3,11 +3,23 @@ package com.nitrous.tessellate.registry
 import java.io.File
 
 /**
+ * Platform-independent representation of a cached tool material definition stored inside `data.cbor`.
+ */
+data class CachedToolMaterialEntry(
+    val id: String,
+    val hslShift: List<Int>,
+    val miningPower: Float,
+    val miningSpeed: Float,
+    val durability: Int
+)
+
+/**
  * Platform-independent representation of a cached block definition stored inside `data.cbor`.
  */
 data class CachedBlockEntry(
     val id: String,
     val hardness: Float,
+    val requiredPower: Float = 0.0f,
     val isOpaque: Boolean,
     val isTransparent: Boolean,
     val isSolid: Boolean,
@@ -27,7 +39,11 @@ data class CachedItemEntry(
     val displayName: String,
     val maxStackSize: Int,
     val itemType: String,
-    val blockId: String? = null
+    val blockId: String? = null,
+    val toolType: String? = null,
+    val materialId: String? = null,
+    val textureBase: String? = null,
+    val textureHead: String? = null
 )
 
 /**
@@ -56,6 +72,7 @@ data class CachedRecipeEntry(
 data class RegistryCacheSnapshot(
     val version: Int = CURRENT_VERSION,
     val sourceHash: String,
+    val materials: List<CachedToolMaterialEntry> = emptyList(),
     val blocks: List<CachedBlockEntry>,
     val items: List<CachedItemEntry>,
     val recipes: List<CachedRecipeEntry>,
@@ -64,7 +81,7 @@ data class RegistryCacheSnapshot(
     val structoids: List<StructoidDefinitionJson>
 ) {
     companion object {
-        const val CURRENT_VERSION = 1
+        const val CURRENT_VERSION = 2
     }
 }
 

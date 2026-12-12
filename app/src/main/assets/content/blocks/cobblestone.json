@@ -1,6 +1,7 @@
 {
   "id": "tessellate:cobblestone",
   "hardness": 2.0,
+  "required_power": 1.0,
   "is_opaque": true,
   "is_transparent": false,
   "is_solid": true,

@@ -485,10 +485,10 @@ class WorldScene : IGameScene {
      * with a cap of 5 candidate checks per entity per tick.
      */
     fun mergeNearbyItemDrops(minTickCount: Int = 0): Int {
-        val result = world.mergeNearbyItemDrops(minTickCount = minTickCount)
-        lastMergeCandidateChecks = result.candidateChecks
-        lastMergedDropsCount = result.mergedCount
-        return result.mergedCount
+        val merger = world.mergeNearbyItemDropsZeroAlloc(minTickCount = minTickCount)
+        lastMergeCandidateChecks = merger.lastCandidateChecks
+        lastMergedDropsCount = merger.lastMergedCount
+        return merger.lastMergedCount
     }
 
     /**
@@ -543,7 +543,8 @@ class WorldScene : IGameScene {
             dirX = camera.forwardX.toDouble(),
             dirY = camera.forwardY.toDouble(),
             dirZ = camera.forwardZ.toDouble(),
-            maxDistance = 6.0 // First-person reach distance
+            maxDistance = 6.0, // First-person reach distance
+            previousHit = currentTargetHit
         )
     }
 
@@ -638,8 +639,12 @@ class WorldScene : IGameScene {
     }
 
     /**
-     * Updates mining progress by delta time based on block hardness.
-     * Spawns an [ItemDropEntity] when the block breaks.
+     * Updates mining progress by delta time using the active tool's mining stats (or empty-hand
+     * fallback constants when the held item is not a tool) and the block's hardness/required power.
+     *
+     * When [miningProgress] reaches 1.0f, the block always breaks to air, while [spawnBlockDrop] is
+     * only invoked if `toolMiningPower >= block.requiredPower` or [Player.isInstaMine] is enabled.
+     *
      * Returns true if the block was broken during this tick.
      */
     fun updateMining(deltaTimeSeconds: Float, currentHit: RaycastHit?): Boolean {
@@ -658,15 +663,38 @@ class WorldScene : IGameScene {
             return false
         }
 
-        if (player.isInstaMine || block.hardness <= 0f) {
+        val toolMaterial = if (selectedItem.isTool) selectedItem.material else null
+        val toolMiningPower = toolMaterial?.miningPower ?: HAND_MINING_POWER
+        val toolMiningSpeed = toolMaterial?.miningSpeed ?: HAND_MINING_SPEED
+        val canHarvest = toolMiningPower >= block.requiredPower
+
+        if (player.isInstaMine) {
+            miningProgress = 1.0f
+        } else if (block.hardness <= 0f) {
             miningProgress = 1.0f
         } else {
-            miningProgress += deltaTimeSeconds / block.hardness
+            val effectiveSpeed = if (canHarvest) {
+                toolMiningSpeed
+            } else {
+                toolMiningSpeed * UNDERPOWERED_SPEED_MULTIPLIER
+            }
+            val breakDurationSeconds = if (effectiveSpeed <= 0f || !effectiveSpeed.isFinite()) {
+                SAFE_MAX_BREAK_DURATION_SECONDS
+            } else {
+                block.hardness / effectiveSpeed
+            }
+            if (deltaTimeSeconds > 0f) {
+                miningProgress += deltaTimeSeconds / breakDurationSeconds
+            }
         }
+
         if (miningProgress >= 1.0f) {
-            // Remove broken block and spawn an item drop entity at its center
+            // The block always breaks (turns to air)
             world.setBlock(targetPos, BlockType.AIR)
-            spawnBlockDrop(targetPos, block)
+            // Harvesting gate: only drop if tool meets required power or Creative insta-mine is active
+            if (player.isInstaMine || canHarvest) {
+                spawnBlockDrop(targetPos, block)
+            }
             cancelMining()
             return true
         }
@@ -879,6 +907,18 @@ class WorldScene : IGameScene {
     }
 
     companion object {
+        /** Fallback mining power when the held item is not a tool (empty hand, block, etc.). */
+        const val HAND_MINING_POWER: Float = Player.HAND_MINING_POWER
+
+        /** Fallback mining speed when the held item is not a tool (empty hand, block, etc.). */
+        const val HAND_MINING_SPEED: Float = Player.HAND_MINING_SPEED
+
+        /** Speed multiplier when the active tool's mining power is below the block's required power. */
+        const val UNDERPOWERED_SPEED_MULTIPLIER: Float = 0.1f
+
+        /** Safe fallback break duration (seconds) when effective speed <= 0f to prevent NaN/divide-by-zero. */
+        const val SAFE_MAX_BREAK_DURATION_SECONDS: Float = 9999f
+
         /** Periodic autosave interval in seconds (5 minutes). */
         const val AUTOSAVE_INTERVAL_SECONDS: Float = 300f
 

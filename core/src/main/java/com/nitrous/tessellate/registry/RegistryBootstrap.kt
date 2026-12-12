@@ -7,6 +7,9 @@ import com.nitrous.tessellate.item.ItemRegistry
 import com.nitrous.tessellate.item.ItemType
 import com.nitrous.tessellate.item.RecipeIngredient
 import com.nitrous.tessellate.item.RecipeRegistry
+import com.nitrous.tessellate.item.ToolMaterial
+import com.nitrous.tessellate.item.ToolMaterialRegistry
+import com.nitrous.tessellate.item.ToolTextures
 import com.nitrous.tessellate.world.BlockRegistry
 import com.nitrous.tessellate.world.BlockType
 import com.nitrous.tessellate.worldgen.DataDrivenWorldGenPass
@@ -20,7 +23,7 @@ import java.util.Locale
 /**
  * Executes the deterministic 5-step data-driven startup pipeline for Tessellate:
  * 1. Initialize registries
- * 2. Load JSON content definitions from `assets/content/` (blocks, items, commands, worldgen passes, structoids)
+ * 2. Load JSON content definitions from `assets/content/` (materials, blocks, items, recipes, commands, worldgen passes, structoids)
  * 3. Resolve relationships & register vanilla + mod worldgen passes
  * 4. Freeze registries
  * 5. Ready for World initialization
@@ -33,6 +36,7 @@ object RegistryBootstrap {
         INITIALIZED
     }
 
+    private const val ASSETS_MATERIALS_DIR = "content/materials"
     private const val ASSETS_BLOCKS_DIR = "content/blocks"
     private const val ASSETS_ITEMS_DIR = "content/items"
     private const val ASSETS_RECIPES_DIR = "content/recipes"
@@ -50,6 +54,7 @@ object RegistryBootstrap {
 
     private val moshi: Moshi = Moshi.Builder().build()
 
+    private val materialAdapter = moshi.adapter(ToolMaterialDefinitionJson::class.java)
     private val blockAdapter = moshi.adapter(BlockDefinitionJson::class.java)
     private val itemAdapter = moshi.adapter(ItemDefinitionJson::class.java)
     private val recipeAdapter = moshi.adapter(RecipeDefinitionJson::class.java)
@@ -119,6 +124,7 @@ object RegistryBootstrap {
                 initializeInternal(
                     assetSource = assetSource ?: defaultAssetSource,
                     modContentDirs = emptyList(),
+                    extraMaterialJsons = emptyList(),
                     extraBlockJsons = emptyList(),
                     extraItemJsons = emptyList(),
                     extraRecipeJsons = emptyList(),
@@ -142,6 +148,7 @@ object RegistryBootstrap {
     fun initialize(
         assetSource: ContentAssetSource? = defaultAssetSource,
         modContentDirs: List<File> = emptyList(),
+        extraMaterialJsons: List<String> = emptyList(),
         extraBlockJsons: List<String> = emptyList(),
         extraItemJsons: List<String> = emptyList(),
         extraRecipeJsons: List<String> = emptyList(),
@@ -160,16 +167,18 @@ object RegistryBootstrap {
             val modsChanged = effectiveSource != null && contextModSignature != lastLoadedModSignature
             val cacheMissing = cborCacheDelegate != null && (effectiveSource?.getCborCacheFile()?.isFile == false)
             if (state == State.INITIALIZED && !forceReinitialize && !modsChanged && !cacheMissing &&
-                modContentDirs.isEmpty() && extraBlockJsons.isEmpty() &&
-                extraItemJsons.isEmpty() && extraRecipeJsons.isEmpty() &&
-                extraCommandJsons.isEmpty() && extraWorldGenPassJsons.isEmpty() &&
-                extraStructoidJsons.isEmpty() && preFreezeHook == null
+                modContentDirs.isEmpty() && extraMaterialJsons.isEmpty() &&
+                extraBlockJsons.isEmpty() && extraItemJsons.isEmpty() &&
+                extraRecipeJsons.isEmpty() && extraCommandJsons.isEmpty() &&
+                extraWorldGenPassJsons.isEmpty() && extraStructoidJsons.isEmpty() &&
+                preFreezeHook == null
             ) {
                 return
             }
             initializeInternal(
                 assetSource = effectiveSource,
                 modContentDirs = modContentDirs,
+                extraMaterialJsons = extraMaterialJsons,
                 extraBlockJsons = extraBlockJsons,
                 extraItemJsons = extraItemJsons,
                 extraRecipeJsons = extraRecipeJsons,
@@ -222,6 +231,7 @@ object RegistryBootstrap {
                 initializeInternal(
                     assetSource = effectiveSource,
                     modContentDirs = modContentDirs,
+                    extraMaterialJsons = emptyList(),
                     extraBlockJsons = emptyList(),
                     extraItemJsons = emptyList(),
                     extraRecipeJsons = emptyList(),
@@ -265,6 +275,7 @@ object RegistryBootstrap {
         val userModDir = assetSource?.getUserModContentDir() ?: return ""
         if (!userModDir.isDirectory) return ""
         val subDirs = listOf(
+            "M" to File(userModDir, "materials"),
             "B" to File(userModDir, "blocks"),
             "I" to File(userModDir, "items"),
             "R" to File(userModDir, "recipes"),
@@ -295,6 +306,7 @@ object RegistryBootstrap {
     private fun initializeInternal(
         assetSource: ContentAssetSource?,
         modContentDirs: List<File>,
+        extraMaterialJsons: List<String>,
         extraBlockJsons: List<String>,
         extraItemJsons: List<String>,
         extraRecipeJsons: List<String>,
@@ -318,6 +330,7 @@ object RegistryBootstrap {
             }
 
             // Gather raw JSON sources (strings only; no JSON parsing yet)
+            val materialSources = collectJsonSources(assetSource, ASSETS_MATERIALS_DIR, effectiveModDirs, "materials", extraMaterialJsons)
             val blockSources = collectJsonSources(assetSource, ASSETS_BLOCKS_DIR, effectiveModDirs, "blocks", extraBlockJsons)
             val itemSources = collectJsonSources(assetSource, ASSETS_ITEMS_DIR, effectiveModDirs, "items", extraItemJsons)
             val recipeSources = collectJsonSources(assetSource, ASSETS_RECIPES_DIR, effectiveModDirs, "recipes", extraRecipeJsons)
@@ -338,6 +351,7 @@ object RegistryBootstrap {
             )
 
             val sourceHash = computeSourceSha256(
+                materialSources = materialSources,
                 blockSources = blockSources,
                 itemSources = itemSources,
                 recipeSources = recipeSources,
@@ -347,6 +361,7 @@ object RegistryBootstrap {
             )
 
             val isCacheEligible = preFreezeHook == null &&
+                extraMaterialJsons.isEmpty() &&
                 extraBlockJsons.isEmpty() &&
                 extraItemJsons.isEmpty() &&
                 extraRecipeJsons.isEmpty() &&
@@ -378,6 +393,10 @@ object RegistryBootstrap {
 
             // 1. Parse and validate all JSON content BEFORE mutating active registries
             var parsedCount = 0
+            val materialDefs = materialSources.map { (name, json) ->
+                parsedCount++
+                parseJson(name, json, materialAdapter, "tool material definition")
+            }
             if (blockSources.isEmpty()) {
                 throw ContentLoadException("No block JSON definitions found under $ASSETS_BLOCKS_DIR")
             }
@@ -410,19 +429,24 @@ object RegistryBootstrap {
             }
 
             val orderedBlocks = orderBlockDefinitions(blockDefs)
-            validateContentRelationships(orderedBlocks, itemDefs, recipeDefs, structoidDefs)
+            validateContentRelationships(materialDefs, orderedBlocks, itemDefs, recipeDefs, structoidDefs)
 
             // 2. Clear and populate registries now that inputs & links are validated
             state = State.INITIALIZING
             clearedActiveRegistries = true
             clearRegistriesForBootstrap()
 
+            val cachedMaterials = ArrayList<CachedToolMaterialEntry>(materialDefs.size)
+            for (def in materialDefs) {
+                cachedMaterials.add(registerMaterialDefinition(def))
+            }
+
             val cachedBlocks = ArrayList<CachedBlockEntry>(orderedBlocks.size)
             for (def in orderedBlocks) {
                 cachedBlocks.add(registerBlockDefinition(def))
             }
 
-            // 3. Resolve relationships (link items -> registered BlockType, recipes -> registered Items)
+            // 3. Resolve relationships (link tools -> ToolMaterial, items -> registered BlockType, recipes -> registered Items)
             val cachedItems = ArrayList<CachedItemEntry>(itemDefs.size)
             for (def in itemDefs) {
                 cachedItems.add(registerItemDefinition(def))
@@ -467,6 +491,7 @@ object RegistryBootstrap {
             val activeSnapshot = RegistryCacheSnapshot(
                 version = RegistryCacheSnapshot.CURRENT_VERSION,
                 sourceHash = sourceHash,
+                materials = cachedMaterials,
                 blocks = cachedBlocks,
                 items = cachedItems,
                 recipes = cachedRecipes,
@@ -503,11 +528,29 @@ object RegistryBootstrap {
     }
 
     private fun validateContentRelationships(
+        materialDefs: List<ToolMaterialDefinitionJson>,
         blockDefs: List<BlockDefinitionJson>,
         itemDefs: List<ItemDefinitionJson>,
         recipeDefs: List<RecipeDefinitionJson>,
         structoidDefs: List<StructoidDefinitionJson>
     ) {
+        val materialIds = HashSet<String>(materialDefs.size)
+        for (def in materialDefs) {
+            val id = Identifier.parse(def.id)
+            if (def.hslShift.size != 3) {
+                throw ContentLoadException("Material '${def.id}' hsl_shift must contain 3 integer values [H, S, L]")
+            }
+            if (!def.miningPower.isFinite() || def.miningPower < 0f) {
+                throw ContentLoadException("Material '${def.id}' mining_power must be finite and >= 0")
+            }
+            if (!def.miningSpeed.isFinite() || def.miningSpeed <= 0f) {
+                throw ContentLoadException("Material '${def.id}' mining_speed must be finite and > 0")
+            }
+            if (def.durability <= 0) {
+                throw ContentLoadException("Material '${def.id}' durability must be > 0")
+            }
+            materialIds.add(id.normalizedString)
+        }
         val blockIds = HashSet<String>(blockDefs.size)
         for (def in blockDefs) {
             blockIds.add(Identifier.parse(def.id).normalizedString)
@@ -522,7 +565,18 @@ object RegistryBootstrap {
                     throw ContentLoadException("Item '${def.id}' references unknown block '$resolvedBlockId'")
                 }
             }
-            parseItemType(def.itemType, resolvedBlockId != null)
+            val resolvedItemType = parseItemType(def.itemType, resolvedBlockId != null)
+            val rawMaterial = def.material?.takeIf { it.isNotBlank() }
+            if (resolvedItemType == ItemType.TOOL && rawMaterial == null) {
+                throw ContentLoadException("Tool item '${def.id}' must reference a valid material")
+            }
+            if (rawMaterial != null) {
+                val parsedMaterial = Identifier.parseOrNull(rawMaterial)
+                    ?: throw ContentLoadException("Item '${def.id}' has invalid material identifier '$rawMaterial'")
+                if (!materialIds.contains(parsedMaterial.normalizedString)) {
+                    throw ContentLoadException("Item '${def.id}' references unknown material '$rawMaterial'")
+                }
+            }
             itemIds.add(id.normalizedString)
         }
         for (def in recipeDefs) {
@@ -547,6 +601,7 @@ object RegistryBootstrap {
     }
 
     private fun clearRegistriesForBootstrap() {
+        ToolMaterialRegistry.clearForBootstrap()
         BlockRegistry.clearForBootstrap()
         ItemRegistry.clearForBootstrap()
         RecipeRegistry.clearForBootstrap()
@@ -555,6 +610,7 @@ object RegistryBootstrap {
     }
 
     private fun freezeAllRegistries() {
+        ToolMaterialRegistry.freeze()
         BlockRegistry.freeze()
         ItemRegistry.freeze()
         RecipeRegistry.freeze()
@@ -563,9 +619,22 @@ object RegistryBootstrap {
     }
 
     private fun tryRestoreFromCborSnapshot(snapshot: RegistryCacheSnapshot): Boolean {
-        if (snapshot.blocks.isEmpty() || snapshot.items.isEmpty()) return false
+        if (snapshot.materials.isEmpty() || snapshot.blocks.isEmpty() || snapshot.items.isEmpty()) return false
         return try {
             clearRegistriesForBootstrap()
+
+            for (mat in snapshot.materials) {
+                val identifier = Identifier.parse(mat.id)
+                ToolMaterialRegistry.register(
+                    ToolMaterial(
+                        identifier = identifier,
+                        hslShift = mat.hslShift.toList(),
+                        miningPower = mat.miningPower,
+                        miningSpeed = mat.miningSpeed,
+                        durability = mat.durability
+                    )
+                )
+            }
 
             for (block in snapshot.blocks) {
                 BlockRegistry.registerDynamic(
@@ -575,6 +644,7 @@ object RegistryBootstrap {
                     sideTexture = block.sideTexture,
                     bottomTexture = block.bottomTexture,
                     hardness = block.hardness,
+                    requiredPower = block.requiredPower,
                     isTransparent = block.isTransparent,
                     isSolid = block.isSolid,
                     isSimple = block.isSimple,
@@ -590,6 +660,21 @@ object RegistryBootstrap {
                         ?: throw ContentLoadException("Cached item '${itemEntry.id}' references missing block '$rawId'")
                 }
                 val resolvedType = parseItemType(itemEntry.itemType, resolvedBlock != null)
+                val resolvedMaterial = itemEntry.materialId?.takeIf { it.isNotBlank() }?.let { rawMatId ->
+                    ToolMaterialRegistry.get(rawMatId)
+                        ?: throw ContentLoadException("Cached item '${itemEntry.id}' references missing material '$rawMatId'")
+                }
+                if (resolvedType == ItemType.TOOL && resolvedMaterial == null) {
+                    throw ContentLoadException("Cached tool item '${itemEntry.id}' is missing material")
+                }
+                val resolvedTextures = if (itemEntry.textureBase != null || itemEntry.textureHead != null) {
+                    ToolTextures(
+                        base = itemEntry.textureBase.orEmpty(),
+                        head = itemEntry.textureHead.orEmpty()
+                    )
+                } else {
+                    null
+                }
                 val item = if (resolvedBlock != null && resolvedType == ItemType.BLOCK) {
                     BlockItem(
                         identifier = identifier,
@@ -603,7 +688,10 @@ object RegistryBootstrap {
                         displayName = itemEntry.displayName,
                         maxStackSize = itemEntry.maxStackSize.coerceAtLeast(1),
                         associatedBlock = resolvedBlock,
-                        itemType = resolvedType
+                        itemType = resolvedType,
+                        toolType = itemEntry.toolType,
+                        material = resolvedMaterial,
+                        textures = resolvedTextures
                     )
                 }
                 ItemRegistry.register(item)
@@ -662,6 +750,7 @@ object RegistryBootstrap {
     }
 
     private fun computeSourceSha256(
+        materialSources: List<Pair<String, String>>,
         blockSources: List<Pair<String, String>>,
         itemSources: List<Pair<String, String>>,
         recipeSources: List<Pair<String, String>>,
@@ -685,6 +774,7 @@ object RegistryBootstrap {
                 digest.update(0)
             }
         }
+        feedSection("materials", materialSources)
         feedSection("blocks", blockSources)
         feedSection("items", itemSources)
         feedSection("recipes", recipeSources)
@@ -808,6 +898,29 @@ object RegistryBootstrap {
         return airList + otherList
     }
 
+    private fun registerMaterialDefinition(def: ToolMaterialDefinitionJson): CachedToolMaterialEntry {
+        val identifier = Identifier.parse(def.id)
+        if (def.hslShift.size != 3) {
+            throw ContentLoadException("Material '${def.id}' hsl_shift must contain 3 integer values [H, S, L]")
+        }
+        val hslList = def.hslShift.toList()
+        val material = ToolMaterial(
+            identifier = identifier,
+            hslShift = hslList,
+            miningPower = def.miningPower,
+            miningSpeed = def.miningSpeed,
+            durability = def.durability
+        )
+        ToolMaterialRegistry.register(material)
+        return CachedToolMaterialEntry(
+            id = identifier.toCanonicalString(),
+            hslShift = hslList,
+            miningPower = def.miningPower,
+            miningSpeed = def.miningSpeed,
+            durability = def.durability
+        )
+    }
+
     private fun registerBlockDefinition(def: BlockDefinitionJson): CachedBlockEntry {
         val identifier = Identifier.parse(def.id)
         val isOpaque = def.resolveOpaque()
@@ -824,6 +937,7 @@ object RegistryBootstrap {
             sideTexture = side,
             bottomTexture = bottom,
             hardness = def.hardness,
+            requiredPower = def.requiredPower,
             isTransparent = def.isTransparent,
             isSolid = def.isSolid,
             isSimple = isSimple,
@@ -833,6 +947,7 @@ object RegistryBootstrap {
         return CachedBlockEntry(
             id = identifier.toCanonicalString(),
             hardness = def.hardness,
+            requiredPower = def.requiredPower,
             isOpaque = isOpaque,
             isTransparent = def.isTransparent,
             isSolid = def.isSolid,
@@ -853,7 +968,6 @@ object RegistryBootstrap {
                     if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
                 }
             }
-        val maxStack = def.maxStackSize.coerceAtLeast(1)
 
         val resolvedBlock: BlockType? = def.blockId?.takeIf { it.isNotBlank() }?.let { rawBlockId ->
             BlockRegistry.get(rawBlockId)
@@ -863,6 +977,26 @@ object RegistryBootstrap {
         }
 
         val resolvedType: ItemType = parseItemType(def.itemType, resolvedBlock != null)
+        val defaultStack = if (resolvedType == ItemType.TOOL) 1 else 64
+        val maxStack = (def.maxStackSize ?: defaultStack).coerceAtLeast(1)
+
+        val resolvedMaterial: ToolMaterial? = def.material?.takeIf { it.isNotBlank() }?.let { rawMaterialId ->
+            ToolMaterialRegistry.get(rawMaterialId)
+                ?: throw ContentLoadException(
+                    "Item '${def.id}' references unknown material '$rawMaterialId'"
+                )
+        }
+        if (resolvedType == ItemType.TOOL && resolvedMaterial == null) {
+            throw ContentLoadException("Tool item '${def.id}' must reference a valid material")
+        }
+
+        val resolvedToolType = def.toolType?.takeIf { it.isNotBlank() }
+        val resolvedTextures = def.textures?.let { tex ->
+            ToolTextures(
+                base = tex.base.orEmpty(),
+                head = tex.head.orEmpty()
+            )
+        }
 
         val item: Item = if (resolvedBlock != null && resolvedType == ItemType.BLOCK) {
             BlockItem(
@@ -877,7 +1011,10 @@ object RegistryBootstrap {
                 displayName = displayName,
                 maxStackSize = maxStack,
                 associatedBlock = resolvedBlock,
-                itemType = resolvedType
+                itemType = resolvedType,
+                toolType = resolvedToolType,
+                material = resolvedMaterial,
+                textures = resolvedTextures
             )
         }
 
@@ -887,7 +1024,11 @@ object RegistryBootstrap {
             displayName = displayName,
             maxStackSize = maxStack,
             itemType = resolvedType.name,
-            blockId = resolvedBlock?.identifier?.toCanonicalString()
+            blockId = resolvedBlock?.identifier?.toCanonicalString(),
+            toolType = resolvedToolType,
+            materialId = resolvedMaterial?.identifier?.toCanonicalString(),
+            textureBase = resolvedTextures?.base,
+            textureHead = resolvedTextures?.head
         )
     }
 

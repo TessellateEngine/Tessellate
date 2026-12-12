@@ -1,0 +1,7 @@
+{
+  "id": "tessellate:copper_ore",
+  "display_name": "Copper Ore",
+  "max_stack_size": 64,
+  "item_type": "BLOCK",
+  "block_id": "tessellate:copper_ore"
+}

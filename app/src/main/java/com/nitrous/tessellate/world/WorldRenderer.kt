@@ -56,6 +56,9 @@ class WorldRenderer(
     private val visibleChunkMeshes = mutableListOf<ChunkMesh>()
     private val renderVisibleScratch = mutableListOf<ChunkMesh>()
     private val pendingReleaseMeshes = mutableListOf<ChunkMesh>()
+    private val toReleaseScratch = ArrayList<ChunkMesh>()
+    private val loadedChunksScratch = ArrayList<Chunk>()
+    private val activePositionsScratch = HashSet<ChunkPos>()
     private val dirtyQueueScratch = mutableListOf<ChunkMesh>()
     private var syncedWorldRef: World? = null
     private var syncedTopologyVersion: Long = -1L
@@ -165,16 +168,20 @@ class WorldRenderer(
             return
         }
 
-        val loadedChunks = currentWorld.getAllChunks()
-        val activePositions = HashSet<ChunkPos>(loadedChunks.size)
+        currentWorld.copyAllChunksTo(loadedChunksScratch)
+        activePositionsScratch.clear()
 
         synchronized(meshSwapLock) {
-            if (world !== currentWorld) return
+            if (world !== currentWorld) {
+                loadedChunksScratch.clear()
+                return
+            }
             var changed = false
 
-            for (c in loadedChunks) {
+            for (i in 0 until loadedChunksScratch.size) {
+                val c = loadedChunksScratch[i]
                 val pos = ChunkPos(c.chunkX, c.chunkY, c.chunkZ)
-                activePositions.add(pos)
+                activePositionsScratch.add(pos)
                 val existing = chunkMeshMap[pos]
                 if (existing == null || existing.chunk !== c) {
                     existing?.let {
@@ -193,11 +200,12 @@ class WorldRenderer(
                     changed = true
                 }
             }
+            loadedChunksScratch.clear()
 
             val iterator = chunkMeshMap.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (!activePositions.contains(entry.key)) {
+                if (!activePositionsScratch.contains(entry.key)) {
                     if (initGlBuffers) {
                         entry.value.release()
                     } else {
@@ -207,6 +215,7 @@ class WorldRenderer(
                     changed = true
                 }
             }
+            activePositionsScratch.clear()
 
             if (changed) {
                 chunkMeshes.clear()
@@ -324,16 +333,19 @@ class WorldRenderer(
     ) {
         if (uploadToGpu) {
             processPendingGpuFlushIfSafe(texturePipeline, isGlThread = true)
-            val toRelease = synchronized(meshSwapLock) {
-                if (pendingReleaseMeshes.isEmpty()) {
-                    emptyList()
-                } else {
-                    pendingReleaseMeshes.toList().also { pendingReleaseMeshes.clear() }
+            toReleaseScratch.clear()
+            synchronized(meshSwapLock) {
+                if (pendingReleaseMeshes.isNotEmpty()) {
+                    for (i in 0 until pendingReleaseMeshes.size) {
+                        toReleaseScratch.add(pendingReleaseMeshes[i])
+                    }
+                    pendingReleaseMeshes.clear()
                 }
             }
-            for (mesh in toRelease) {
-                mesh.release()
+            for (i in 0 until toReleaseScratch.size) {
+                toReleaseScratch[i].release()
             }
+            toReleaseScratch.clear()
         }
 
         val currentWorld = world

@@ -20,6 +20,16 @@
 # Preserve source file and line numbers for readable release crash stack traces
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
+# Keep all Tesselate app and core classes
+-keep class com.nitrous.tessellate.** { *; }
+
+# Keep Moshi/Serialization/LuaJ
+-keep class com.squareup.moshi.** { *; }
+-keep class org.luaj.** { *; }
+-dontwarn javax.script.**
+-dontwarn org.apache.bcel.**
+-keep class kotlinx.serialization.** { *; }
+
 # Keep Moshi @JsonClass models, KSP-generated JsonAdapters, and serialized enums
 -keep @com.squareup.moshi.JsonClass class * { *; }
 -keep class **JsonAdapter { *; }
@@ -30,10 +40,6 @@
     **[] $VALUES;
     public *;
 }
--keep class com.nitrous.tessellate.settings.GameSettings { *; }
--keep class com.nitrous.tessellate.ui.UiLayoutConfig { *; }
--keep class com.nitrous.tessellate.ui.HotbarUiLayout { *; }
--keep class com.nitrous.tessellate.ui.UiUvRect { *; }
 
 # Keep lz4-java runtime implementations loaded via Class.forName in LZ4Factory.fastestInstance()
 -keep class net.jpountz.lz4.** { *; }

@@ -1,0 +1,7 @@
+{
+  "id": "tessellate:stone",
+  "hsl_shift": [0, 0, -5],
+  "mining_power": 1.25,
+  "mining_speed": 2.72,
+  "durability": 131
+}

@@ -1,0 +1,7 @@
+{
+  "id": "tessellate:sapphire_ore",
+  "display_name": "Sapphire Ore",
+  "max_stack_size": 64,
+  "item_type": "BLOCK",
+  "block_id": "tessellate:sapphire_ore"
+}

@@ -2,5 +2,11 @@
   "id": "tessellate:iron_pickaxe",
   "display_name": "Iron Pickaxe",
   "max_stack_size": 1,
-  "item_type": "TOOL"
+  "item_type": "TOOL",
+  "tool_type": "pickaxe",
+  "material": "tessellate:iron",
+  "textures": {
+    "base": "tool_stick",
+    "head": "tool_pickaxe_head"
+  }
 }

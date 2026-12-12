@@ -1,6 +1,7 @@
 {
   "id": "tessellate:dirt",
   "hardness": 0.5,
+  "required_power": 0.0,
   "is_opaque": true,
   "is_transparent": false,
   "is_solid": true,

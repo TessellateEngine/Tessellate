@@ -35,6 +35,10 @@ object TextureConstants {
     const val UI_GUI_INVENTORY = "UI_gui_inventory"
     const val UI_FONT_ASCII = "UI_font_ascii"
 
+    // Composite tool component textures (16x16, Nearest-Neighbor)
+    const val TOOL_STICK = "tool_stick"
+    const val TOOL_PICKAXE_HEAD = "tool_pickaxe_head"
+
     val ALL_PROTOTYPE_IDS = listOf(
         PROTO_GRASS,
         PROTO_GRASS_SIDE,
@@ -67,7 +71,12 @@ object TextureConstants {
         UI_FONT_ASCII
     )
 
-    val ALL_ASSET_IDS = ALL_PROTOTYPE_IDS + ALL_BLOCK_IDS + ALL_CONTROLLER_IDS + ALL_UI_IDS
+    val ALL_TOOL_IDS = listOf(
+        TOOL_STICK,
+        TOOL_PICKAXE_HEAD
+    )
+
+    val ALL_ASSET_IDS = ALL_PROTOTYPE_IDS + ALL_BLOCK_IDS + ALL_CONTROLLER_IDS + ALL_UI_IDS + ALL_TOOL_IDS
 
     fun getAssetPath(id: String): String {
         return "textures/$id.png"
@@ -91,6 +100,8 @@ object TextureConstants {
         UI_GUI_WIDGETS -> "UI widgets texture atlas"
         UI_GUI_INVENTORY -> "Inventory & crafting GUI texture atlas"
         UI_FONT_ASCII -> "Data-driven UI bitmap font atlas"
+        TOOL_STICK -> "Wooden tool handle base texture"
+        TOOL_PICKAXE_HEAD -> "Grayscale tintable pickaxe head texture"
         else -> "Custom / Unknown texture"
     }
 }

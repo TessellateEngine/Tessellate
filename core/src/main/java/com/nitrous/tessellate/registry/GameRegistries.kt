@@ -2,6 +2,8 @@ package com.nitrous.tessellate.registry
 
 import com.nitrous.tessellate.item.Item
 import com.nitrous.tessellate.item.ItemRegistry
+import com.nitrous.tessellate.item.ToolMaterial
+import com.nitrous.tessellate.item.ToolMaterialRegistry
 import com.nitrous.tessellate.world.BlockRegistry
 import com.nitrous.tessellate.world.BlockType
 
@@ -36,10 +38,15 @@ object GameRegistries {
     val RECIPES: IContentRegistry<com.nitrous.tessellate.item.CraftingRecipe>
         get() = com.nitrous.tessellate.item.RecipeRegistry.internalRegistry
 
+    /** Global Tool Material Registry delegating to [ToolMaterialRegistry] */
+    val TOOL_MATERIALS: IContentRegistry<ToolMaterial>
+        get() = ToolMaterialRegistry.internalRegistry
+
     /**
      * Freezes all core game registries.
      */
     fun freezeAll() {
+        ToolMaterialRegistry.freeze()
         BlockRegistry.freeze()
         ItemRegistry.internalRegistry.freeze()
         com.nitrous.tessellate.item.RecipeRegistry.freeze()
@@ -61,5 +68,13 @@ object GameRegistries {
     fun findItem(identifierOrString: String): Item? {
         val id = Identifier.parseOrNull(identifierOrString) ?: return null
         return ITEMS.get(id)
+    }
+
+    /**
+     * Resolves a tool material across known content registries.
+     */
+    fun findMaterial(identifierOrString: String): ToolMaterial? {
+        val id = Identifier.parseOrNull(identifierOrString) ?: return null
+        return TOOL_MATERIALS.get(id)
     }
 }

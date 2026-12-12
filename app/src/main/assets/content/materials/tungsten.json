@@ -1,0 +1,7 @@
+{
+  "id": "tessellate:tungsten",
+  "hsl_shift": [215, 20, -25],
+  "mining_power": 3.0,
+  "mining_speed": 6.62,
+  "durability": 2048
+}

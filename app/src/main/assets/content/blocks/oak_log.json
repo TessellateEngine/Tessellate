@@ -1,6 +1,7 @@
 {
   "id": "tessellate:oak_log",
   "hardness": 2.0,
+  "required_power": 0.0,
   "is_opaque": true,
   "is_transparent": false,
   "is_solid": true,

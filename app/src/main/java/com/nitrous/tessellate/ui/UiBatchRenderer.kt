@@ -3,6 +3,7 @@ package com.nitrous.tessellate.ui
 import android.opengl.GLES30
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
+import com.nitrous.tessellate.texture.HslColorUtil
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -10,11 +11,40 @@ import java.nio.FloatBuffer
 /**
  * Dynamic 2D quad batcher for OpenGL ES 3.0 UI and bitmap font rendering.
  *
- * Groups consecutive screen-space quads sharing the same `(useTexture, whiteOverlay, textureHandle)`
+ * Groups consecutive screen-space quads sharing the same `(useTexture, whiteOverlay, textureHandle, hslShift)`
  * state into a single dynamic VBO + shared static EBO `glDrawElements` call, collapsing dozens of
- * per-glyph, 9-slice, and outline draw calls down to minimal GPU state changes.
+ * per-glyph, 9-slice, and outline draw calls down to minimal GPU state changes while ensuring HSL
+ * tints flush cleanly and never bleed between tool layers.
  */
 class UiBatchRenderer {
+
+    data class BatchRecord(
+        var useTexture: Int = 0,
+        var whiteOverlay: Int = 0,
+        var textureHandle: Int = 0,
+        var quadCount: Int = 0,
+        var hslShiftX: Float = 0f,
+        var hslShiftY: Float = 0f,
+        var hslShiftZ: Float = 0f
+    ) {
+        fun set(
+            useTexture: Int,
+            whiteOverlay: Int,
+            textureHandle: Int,
+            quadCount: Int,
+            hslShiftX: Float,
+            hslShiftY: Float,
+            hslShiftZ: Float
+        ) {
+            this.useTexture = useTexture
+            this.whiteOverlay = whiteOverlay
+            this.textureHandle = textureHandle
+            this.quadCount = quadCount
+            this.hslShiftX = hslShiftX
+            this.hslShiftY = hslShiftY
+            this.hslShiftZ = hslShiftZ
+        }
+    }
 
     private var batchShader: Shader? = null
     private var vaoId: Int = 0
@@ -31,7 +61,15 @@ class UiBatchRenderer {
     private var batchWhiteOverlay: Int = -1
     private var batchTextureHandle: Int = -1
     private var batchForceNearest: Boolean = true
+    private var batchHslShiftX: Float = 0f
+    private var batchHslShiftY: Float = 0f
+    private var batchHslShiftZ: Float = 0f
     private var isInFrame: Boolean = false
+
+    private val batchPool = ArrayList<BatchRecord>(32)
+    private val recordedBatches = ArrayList<BatchRecord>(32)
+    val lastFrameBatches: List<BatchRecord>
+        get() = recordedBatches
 
     var lastFrameFlushCount: Int = 0
         private set
@@ -126,32 +164,7 @@ class UiBatchRenderer {
             }
         """.trimIndent()
 
-        val fs = """
-            #version 300 es
-            precision mediump float;
-
-            in vec2 vTexCoord;
-            in vec4 vColor;
-
-            uniform sampler2D uTexture;
-            uniform int uUseTexture;
-            uniform int uWhiteOverlay;
-
-            out vec4 fragColor;
-
-            void main() {
-                if (uUseTexture == 1) {
-                    vec4 texColor = texture(uTexture, vTexCoord);
-                    if (uWhiteOverlay == 1) {
-                        fragColor = vec4(vColor.rgb, texColor.a * vColor.a);
-                    } else {
-                        fragColor = texColor * vColor;
-                    }
-                } else {
-                    fragColor = vColor;
-                }
-            }
-        """.trimIndent()
+        val fs = createFragmentShaderSource()
 
         batchShader = Shader(vs, fs).apply {
             compile()
@@ -164,8 +177,12 @@ class UiBatchRenderer {
         batchUseTexture = -1
         batchWhiteOverlay = -1
         batchTextureHandle = -1
+        batchHslShiftX = 0f
+        batchHslShiftY = 0f
+        batchHslShiftZ = 0f
         currentFrameFlushCount = 0
         currentFrameQuadCount = 0
+        recordedBatches.clear()
         isInFrame = true
     }
 
@@ -178,6 +195,9 @@ class UiBatchRenderer {
             whiteOverlay = 0,
             textureHandle = 0,
             forceNearest = false,
+            hslShiftX = 0f,
+            hslShiftY = 0f,
+            hslShiftZ = 0f,
             x = x, y = y, width = width, height = height,
             u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
             r = r, g = g, b = b, a = a
@@ -190,7 +210,10 @@ class UiBatchRenderer {
         u1: Float, v1: Float, u2: Float, v2: Float,
         r: Float, g: Float, b: Float, a: Float,
         whiteOverlay: Boolean = false,
-        forceNearest: Boolean = true
+        forceNearest: Boolean = true,
+        hslShiftX: Float = 0f,
+        hslShiftY: Float = 0f,
+        hslShiftZ: Float = 0f
     ) {
         if (textureHandle == 0) return
         pushQuadInternal(
@@ -198,6 +221,9 @@ class UiBatchRenderer {
             whiteOverlay = if (whiteOverlay) 1 else 0,
             textureHandle = textureHandle,
             forceNearest = forceNearest,
+            hslShiftX = hslShiftX,
+            hslShiftY = hslShiftY,
+            hslShiftZ = hslShiftZ,
             x = x, y = y, width = width, height = height,
             u1 = u1, v1 = v1, u2 = u2, v2 = v2,
             r = r, g = g, b = b, a = a
@@ -209,6 +235,9 @@ class UiBatchRenderer {
         whiteOverlay: Int,
         textureHandle: Int,
         forceNearest: Boolean,
+        hslShiftX: Float,
+        hslShiftY: Float,
+        hslShiftZ: Float,
         x: Float, y: Float, width: Float, height: Float,
         u1: Float, v1: Float, u2: Float, v2: Float,
         r: Float, g: Float, b: Float, a: Float
@@ -219,7 +248,12 @@ class UiBatchRenderer {
             batchUseTexture != useTexture ||
                 batchWhiteOverlay != whiteOverlay ||
                 batchTextureHandle != textureHandle ||
-                (useTexture == 1 && batchForceNearest != forceNearest)
+                (useTexture == 1 && batchForceNearest != forceNearest) ||
+                (useTexture == 1 && (
+                    batchHslShiftX != hslShiftX ||
+                        batchHslShiftY != hslShiftY ||
+                        batchHslShiftZ != hslShiftZ
+                    ))
             )
 
         if (stateChanged || activeQuadCount >= MAX_QUADS) {
@@ -230,6 +264,9 @@ class UiBatchRenderer {
         batchWhiteOverlay = whiteOverlay
         batchTextureHandle = textureHandle
         batchForceNearest = forceNearest
+        batchHslShiftX = hslShiftX
+        batchHslShiftY = hslShiftY
+        batchHslShiftZ = hslShiftZ
 
         val x2 = x + width
         val y2 = y + height
@@ -270,6 +307,7 @@ class UiBatchRenderer {
             shader.setUniformMatrix4fv("uOrthoMatrix", activeOrtho)
             shader.setUniform1i("uUseTexture", batchUseTexture)
             shader.setUniform1i("uWhiteOverlay", batchWhiteOverlay)
+            shader.setUniform3f("uHslShift", batchHslShiftX, batchHslShiftY, batchHslShiftZ)
 
             if (batchUseTexture == 1 && batchTextureHandle != 0) {
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -295,6 +333,22 @@ class UiBatchRenderer {
             shader.unbind()
         }
 
+        val poolIdx = recordedBatches.size
+        val rec = if (poolIdx < batchPool.size) {
+            batchPool[poolIdx]
+        } else {
+            BatchRecord().also { batchPool.add(it) }
+        }
+        rec.set(
+            useTexture = batchUseTexture,
+            whiteOverlay = batchWhiteOverlay,
+            textureHandle = batchTextureHandle,
+            quadCount = activeQuadCount,
+            hslShiftX = batchHslShiftX,
+            hslShiftY = batchHslShiftY,
+            hslShiftZ = batchHslShiftZ
+        )
+        recordedBatches.add(rec)
         currentFrameFlushCount++
         activeQuadCount = 0
     }
@@ -330,5 +384,36 @@ class UiBatchRenderer {
         const val VERTEX_STRIDE_BYTES = FLOATS_PER_VERTEX * 4 // 32 bytes
         const val FLOATS_PER_QUAD = FLOATS_PER_VERTEX * 4
         const val INDICES_PER_QUAD = 6
+
+        fun createFragmentShaderSource(): String = """
+            #version 300 es
+            precision mediump float;
+
+            in vec2 vTexCoord;
+            in vec4 vColor;
+
+            uniform sampler2D uTexture;
+            uniform int uUseTexture;
+            uniform int uWhiteOverlay;
+            uniform vec3 uHslShift;
+
+            out vec4 fragColor;
+
+            ${HslColorUtil.GLSL_HSL_FUNCTIONS}
+
+            void main() {
+                if (uUseTexture == 1) {
+                    vec4 texColor = texture(uTexture, vTexCoord);
+                    if (uWhiteOverlay == 1) {
+                        fragColor = vec4(vColor.rgb, texColor.a * vColor.a);
+                    } else {
+                        vec3 shiftedRgb = tessApplyHslShift(texColor.rgb, uHslShift);
+                        fragColor = vec4(shiftedRgb, texColor.a) * vColor;
+                    }
+                } else {
+                    fragColor = vColor;
+                }
+            }
+        """.trimIndent()
     }
 }

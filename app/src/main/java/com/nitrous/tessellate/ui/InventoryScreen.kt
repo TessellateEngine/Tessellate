@@ -632,7 +632,8 @@ class InventoryScreen(
         resolveItemTexHandleFn: (String) -> Int,
         drawQuadFn: (Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
         drawOutlineFn: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
-        drawTexturedSubQuadFn: (Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit
+        drawTexturedSubQuadFn: (Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
+        drawItemIconFn: ((String, Float, Float, Float, Float) -> Unit)? = null
     ) {
         val snap = layoutSnapshot
 
@@ -767,7 +768,8 @@ class InventoryScreen(
                 quadVaoId = quadVaoId,
                 fontRenderer = fontRenderer,
                 resolveItemTexHandleFn = resolveItemTexHandleFn,
-                drawTexturedSubQuadFn = drawTexturedSubQuadFn
+                drawTexturedSubQuadFn = drawTexturedSubQuadFn,
+                drawItemIconFn = drawItemIconFn
             )
         }
 
@@ -783,7 +785,8 @@ class InventoryScreen(
                     quadVaoId = quadVaoId,
                     fontRenderer = fontRenderer,
                     resolveItemTexHandleFn = resolveItemTexHandleFn,
-                    drawTexturedSubQuadFn = drawTexturedSubQuadFn
+                    drawTexturedSubQuadFn = drawTexturedSubQuadFn,
+                    drawItemIconFn = drawItemIconFn
                 )
             }
         }
@@ -800,7 +803,8 @@ class InventoryScreen(
                 quadVaoId = quadVaoId,
                 fontRenderer = fontRenderer,
                 resolveItemTexHandleFn = resolveItemTexHandleFn,
-                drawTexturedSubQuadFn = drawTexturedSubQuadFn
+                drawTexturedSubQuadFn = drawTexturedSubQuadFn,
+                drawItemIconFn = drawItemIconFn
             )
         }
 
@@ -816,7 +820,8 @@ class InventoryScreen(
                 quadVaoId = quadVaoId,
                 fontRenderer = fontRenderer,
                 resolveItemTexHandleFn = resolveItemTexHandleFn,
-                drawTexturedSubQuadFn = drawTexturedSubQuadFn
+                drawTexturedSubQuadFn = drawTexturedSubQuadFn,
+                drawItemIconFn = drawItemIconFn
             )
         }
 
@@ -870,7 +875,8 @@ class InventoryScreen(
                 quadVaoId = quadVaoId,
                 fontRenderer = fontRenderer,
                 resolveItemTexHandleFn = resolveItemTexHandleFn,
-                drawTexturedSubQuadFn = drawTexturedSubQuadFn
+                drawTexturedSubQuadFn = drawTexturedSubQuadFn,
+                drawItemIconFn = drawItemIconFn
             )
         }
     }
@@ -885,23 +891,30 @@ class InventoryScreen(
         quadVaoId: Int,
         fontRenderer: BitmapFontRenderer,
         resolveItemTexHandleFn: (String) -> Int,
-        drawTexturedSubQuadFn: (Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit
+        drawTexturedSubQuadFn: (Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
+        drawItemIconFn: ((String, Float, Float, Float, Float) -> Unit)? = null
     ) {
         if (stack.count <= 0) return
         val inset = scale * 0.75f
         val iconW = (innerRect.width() - inset * 2f).coerceAtLeast(4f)
         val iconH = (innerRect.height() - inset * 2f).coerceAtLeast(4f)
-        val texHandle = resolveItemTexHandleFn(stack.itemId)
+        val iconX = innerRect.left + inset
+        val iconY = innerRect.top + inset
 
-        drawTexturedSubQuadFn(
-            texHandle,
-            innerRect.left + inset,
-            innerRect.top + inset,
-            iconW,
-            iconH,
-            0f, 0f, 1f, 1f,
-            1f, 1f, 1f, 1f
-        )
+        if (drawItemIconFn != null) {
+            drawItemIconFn(stack.itemId, iconX, iconY, iconW, iconH)
+        } else {
+            val texHandle = resolveItemTexHandleFn(stack.itemId)
+            drawTexturedSubQuadFn(
+                texHandle,
+                iconX,
+                iconY,
+                iconW,
+                iconH,
+                0f, 0f, 1f, 1f,
+                1f, 1f, 1f, 1f
+            )
+        }
 
         if (stack.count > 1) {
             fontRenderer.drawTextRightAligned(

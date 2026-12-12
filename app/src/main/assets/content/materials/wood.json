@@ -1,0 +1,7 @@
+{
+  "id": "tessellate:wood",
+  "hsl_shift": [30, 45, -18],
+  "mining_power": 1.0,
+  "mining_speed": 2.0,
+  "durability": 60
+}

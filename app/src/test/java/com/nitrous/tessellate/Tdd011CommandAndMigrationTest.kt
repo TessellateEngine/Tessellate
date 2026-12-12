@@ -197,11 +197,13 @@ class Tdd011CommandAndMigrationTest {
         assertEquals(BlockType.COBBLESTONE, scene.world.getBlock(targetPos))
         assertEquals(4, scene.player.inventory.getSlot(0)?.count)
 
-        // Acceptance Test 3: Break the cobblestone -> drops as entity -> walk over -> count goes back to 5
+        // Acceptance Test 3: Break the cobblestone with a pickaxe -> drops as entity -> walk over -> count goes back to 5
         val placedHit = RaycastHit(targetPos, BlockType.COBBLESTONE, Direction.SOUTH, 2.0f)
+        scene.selectedItem = ItemRegistry.COPPER_PICKAXE
         assertTrue(scene.startMining(targetPos))
         assertTrue(scene.updateMining(BlockType.COBBLESTONE.hardness + 0.1f, placedHit))
         assertEquals(BlockType.AIR, scene.world.getBlock(targetPos))
+        scene.selectHotbarSlot(0)
 
         val drops = scene.world.entities.filterIsInstance<ItemDropEntity>()
         assertEquals(1, drops.size)

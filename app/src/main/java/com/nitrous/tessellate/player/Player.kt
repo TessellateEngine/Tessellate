@@ -459,4 +459,9 @@ class Player(
         yaw = 45f
         updateBoundingBox()
     }
+
+    companion object {
+        const val HAND_MINING_POWER: Float = 0.0f
+        const val HAND_MINING_SPEED: Float = 1.0f
+    }
 }

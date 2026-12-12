@@ -22,6 +22,7 @@ data class GameSettings(
     var enableDebugOptions: Boolean = false,
     var showDebugHud: Boolean = true,
     var showHitboxes: Boolean = false,
+    var showRamUsage: Boolean = false,
     var enableNanoTimeProfiler: Boolean = false,
     var useNativeMemoryPooling: Boolean = false,
     var parallelChunkMeshing: Boolean = false,

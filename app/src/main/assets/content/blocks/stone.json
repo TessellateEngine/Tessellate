@@ -1,6 +1,7 @@
 {
   "id": "tessellate:stone",
   "hardness": 1.5,
+  "required_power": 1.0,
   "is_opaque": true,
   "is_transparent": false,
   "is_solid": true,

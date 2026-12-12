@@ -46,6 +46,7 @@ data class BlockType(
     val sideTexture: String,
     val bottomTexture: String,
     val hardness: Float = 1.0f,
+    val requiredPower: Float = 0.0f,
     val isTransparent: Boolean = false,
     val isSolid: Boolean = isOpaque,
     val isSimple: Boolean = isOpaque,
@@ -105,6 +106,11 @@ data class BlockType(
         val OAK_LOG: BlockType get() = BlockRegistry.OAK_LOG
         val LEAVES: BlockType get() = BlockRegistry.LEAVES
         val TORCH: BlockType get() = BlockRegistry.TORCH
+        val COAL_ORE: BlockType get() = BlockRegistry.COAL_ORE
+        val COPPER_ORE: BlockType get() = BlockRegistry.COPPER_ORE
+        val IRON_ORE: BlockType get() = BlockRegistry.IRON_ORE
+        val SAPPHIRE_ORE: BlockType get() = BlockRegistry.SAPPHIRE_ORE
+        val RUBIDIUM_ORE: BlockType get() = BlockRegistry.RUBIDIUM_ORE
 
         fun values(): Array<BlockType> = BlockRegistry.getAllBlocks().toTypedArray()
 

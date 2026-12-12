@@ -19,12 +19,34 @@ data class BlockTexturesJson(
 }
 
 /**
+ * JSON schema for data-driven tool material definitions (under `content/materials/`).
+ */
+@JsonClass(generateAdapter = true)
+data class ToolMaterialDefinitionJson(
+    val id: String,
+    @Json(name = "hsl_shift") val hslShift: List<Int> = listOf(0, 0, 0),
+    @Json(name = "mining_power") val miningPower: Float = 1.0f,
+    @Json(name = "mining_speed") val miningSpeed: Float = 1.0f,
+    val durability: Int = 64
+)
+
+/**
+ * JSON schema for layered tool texture references inside item definitions.
+ */
+@JsonClass(generateAdapter = true)
+data class ToolTexturesJson(
+    val base: String? = null,
+    val head: String? = null
+)
+
+/**
  * JSON schema for data-driven block definitions (under `content/blocks/`).
  */
 @JsonClass(generateAdapter = true)
 data class BlockDefinitionJson(
     val id: String,
     val hardness: Float = 1.0f,
+    @Json(name = "required_power") val requiredPower: Float = 0.0f,
     @Json(name = "is_opaque") val isOpaque: Boolean? = null,
     @Json(name = "is_transparent") val isTransparent: Boolean = false,
     @Json(name = "is_solid") val isSolid: Boolean = true,
@@ -46,9 +68,12 @@ data class BlockDefinitionJson(
 data class ItemDefinitionJson(
     val id: String,
     @Json(name = "display_name") val displayName: String? = null,
-    @Json(name = "max_stack_size") val maxStackSize: Int = 64,
+    @Json(name = "max_stack_size") val maxStackSize: Int? = null,
     @Json(name = "item_type") val itemType: String? = null,
-    @Json(name = "block_id") val blockId: String? = null
+    @Json(name = "block_id") val blockId: String? = null,
+    @Json(name = "tool_type") val toolType: String? = null,
+    val material: String? = null,
+    val textures: ToolTexturesJson? = null
 )
 
 /**

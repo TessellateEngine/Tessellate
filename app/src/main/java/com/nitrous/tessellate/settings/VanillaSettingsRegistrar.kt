@@ -204,6 +204,16 @@ object VanillaSettingsRegistrar {
         )
 
         refs.registerProperty(
+            id = "Hud.showRamUsage",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.showRamUsage },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(showRamUsage = v) }
+            }
+        )
+
+        refs.registerProperty(
             id = "Profiler.nanoTime",
             valueType = ReferenceValueType.BOOLEAN,
             getter = { engine.currentSettings.enableNanoTimeProfiler },
@@ -578,6 +588,20 @@ object VanillaSettingsRegistrar {
                 categoryId = CAT_DEBUG_RENDERING,
                 screen = SettingScreenTarget.DEBUG_OPTIONS,
                 order = 20
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_ram_usage",
+                label = "Show RAM Usage",
+                description = "Displays live heap memory telemetry on HUD",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Hud.showRamUsage",
+                defaultValue = defaults.showRamUsage,
+                categoryId = CAT_DEBUG_RENDERING,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 25
             )
         )
 

@@ -1,0 +1,12 @@
+{
+  "id": "tessellate:sapphire_ore",
+  "hardness": 4.0,
+  "required_power": 2.5,
+  "is_opaque": true,
+  "is_transparent": false,
+  "is_solid": true,
+  "is_simple": true,
+  "textures": {
+    "all": "block_sapphire_ore"
+  }
+}

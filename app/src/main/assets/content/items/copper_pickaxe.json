@@ -1,0 +1,11 @@
+{
+  "id": "tessellate:copper_pickaxe",
+  "display_name": "Copper Pickaxe",
+  "item_type": "TOOL",
+  "tool_type": "pickaxe",
+  "material": "tessellate:copper",
+  "textures": {
+    "base": "tool_stick",
+    "head": "tool_pickaxe_head"
+  }
+}

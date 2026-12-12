@@ -53,6 +53,11 @@ object BlockRegistry {
     val OAK_LOG: BlockType get() = getRequired("Tessellate:oak_log")
     val LEAVES: BlockType get() = getRequired("Tessellate:leaves")
     val TORCH: BlockType get() = getRequired("Tessellate:torch")
+    val COAL_ORE: BlockType get() = getRequired("Tessellate:coal_ore")
+    val COPPER_ORE: BlockType get() = getRequired("Tessellate:copper_ore")
+    val IRON_ORE: BlockType get() = getRequired("Tessellate:iron_ore")
+    val SAPPHIRE_ORE: BlockType get() = getRequired("Tessellate:sapphire_ore")
+    val RUBIDIUM_ORE: BlockType get() = getRequired("Tessellate:rubidium_ore")
 
     internal fun clearForBootstrap() {
         synchronized(registryLock) {
@@ -82,7 +87,8 @@ object BlockRegistry {
         isSolid: Boolean = isOpaque,
         isSimple: Boolean = isOpaque,
         model: String = BlockType.MODEL_CUBE,
-        lightEmission: Byte = 0
+        lightEmission: Byte = 0,
+        requiredPower: Float = 0.0f
     ): BlockType {
         synchronized(registryLock) {
             if (internalRegistry.isFrozen) {
@@ -105,6 +111,7 @@ object BlockRegistry {
                 sideTexture = sideTexture,
                 bottomTexture = bottomTexture,
                 hardness = hardness,
+                requiredPower = requiredPower,
                 isTransparent = isTransparent,
                 isSolid = isSolid,
                 isSimple = isSimple,
@@ -137,7 +144,8 @@ object BlockRegistry {
             isSolid = block.isSolid,
             isSimple = block.isSimple,
             model = block.model,
-            lightEmission = block.lightEmission
+            lightEmission = block.lightEmission,
+            requiredPower = block.requiredPower
         )
     }
 

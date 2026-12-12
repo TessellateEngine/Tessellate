@@ -44,6 +44,7 @@ object AndroidRegistryBootstrap {
     fun initialize(
         context: Context? = null,
         modContentDirs: List<File> = emptyList(),
+        extraMaterialJsons: List<String> = emptyList(),
         extraBlockJsons: List<String> = emptyList(),
         extraItemJsons: List<String> = emptyList(),
         extraRecipeJsons: List<String> = emptyList(),
@@ -59,6 +60,7 @@ object AndroidRegistryBootstrap {
         RegistryBootstrap.initialize(
             assetSource = source,
             modContentDirs = modContentDirs,
+            extraMaterialJsons = extraMaterialJsons,
             extraBlockJsons = extraBlockJsons,
             extraItemJsons = extraItemJsons,
             extraRecipeJsons = extraRecipeJsons,

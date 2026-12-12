@@ -139,9 +139,18 @@ class World private constructor(
     }
     private val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + streamExceptionHandler)
     private val streamControlLock = Any()
+    private val streamWindowScratchLock = Any()
     private var activeStreamJob: Job? = null
     private var lastStreamCenterCx: Long = Long.MIN_VALUE
     private var lastStreamCenterCz: Long = Long.MIN_VALUE
+
+    // Pre-allocated scratch buffers for zero-allocation chunk window scanning
+    private var missingColsCxScratch = LongArray(256)
+    private var missingColsCzScratch = LongArray(256)
+    private var missingColsDistSqScratch = DoubleArray(256)
+    private val unloadedPositionsScratch = ArrayList<ChunkPos>()
+    private val unloadedChunksListScratch = ArrayList<Chunk>()
+    private val unloadedPosSetScratch = HashSet<ChunkPos>()
 
     @Volatile
     private var isStreamWindowUpToDate: Boolean = false
@@ -206,6 +215,18 @@ class World private constructor(
 
     fun getAllChunks(): List<Chunk> = synchronized(chunkLock) {
         chunks.values.toList()
+    }
+
+    /**
+     * Copies all loaded chunks into [dest] under [chunkLock] without allocating a new List.
+     */
+    fun copyAllChunksTo(dest: MutableList<Chunk>) {
+        dest.clear()
+        synchronized(chunkLock) {
+            for (c in chunks.values) {
+                dest.add(c)
+            }
+        }
     }
 
     fun consumePrebuiltMesh(pos: ChunkPos): PrebuiltChunkMesh? {
@@ -607,118 +628,162 @@ class World private constructor(
             activeStreamJob = null
         }
 
-        // 1. Unload chunks outside render distance immediately to bound memory
-        val unloadedChunks = ArrayList<Pair<ChunkPos, Chunk>>()
-        synchronized(chunkLock) {
-            val iterator = chunks.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                val pos = entry.key
-                if (abs(pos.x - centerCx) > renderDistance || abs(pos.z - centerCz) > renderDistance) {
-                    unloadedChunks.add(pos to entry.value)
-                    if (canPackChunkKey(pos.x, pos.y, pos.z)) {
-                        fastChunks.remove(packChunkKey(pos.x, pos.y, pos.z))
-                    }
-                    iterator.remove()
-                    prebuiltMeshes.remove(pos)
-                }
-            }
-            if (unloadedChunks.isNotEmpty()) {
-                chunkTopologyVersion.incrementAndGet()
-            }
-        }
+        // 1 & 2. Unload out-of-range chunks and collect missing columns using reusable scratch buffers
+        val missingCount: Int
+        val pendingColsCx: LongArray
+        val pendingColsCz: LongArray
 
-        // Persist unloaded chunks and their active entities off the render thread
-        if (unloadedChunks.isNotEmpty() && saveStorage != null && !isDestroyed) {
-            val unloadedPositions = HashSet<ChunkPos>(unloadedChunks.size)
-            for ((pos, _) in unloadedChunks) {
-                unloadedPositions.add(pos)
-            }
-            val entitiesByChunk = HashMap<ChunkPos, MutableList<Entity>>()
-            synchronized(entityLock) {
-                val entIter = entities.iterator()
-                while (entIter.hasNext()) {
-                    val entity = entIter.next()
-                    if (entity.isRemoved) continue
-                    val ePos = chunkEntityPos(entity, chunksY)
-                    if (unloadedPositions.contains(ePos)) {
-                        entitiesByChunk.getOrPut(ePos) { mutableListOf() }.add(entity)
-                        if (!isTickingEntities) {
-                            entIter.remove()
+        synchronized(streamWindowScratchLock) {
+            unloadedPositionsScratch.clear()
+            unloadedChunksListScratch.clear()
+
+            synchronized(chunkLock) {
+                val iterator = chunks.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    val pos = entry.key
+                    if (abs(pos.x - centerCx) > renderDistance || abs(pos.z - centerCz) > renderDistance) {
+                        unloadedPositionsScratch.add(pos)
+                        unloadedChunksListScratch.add(entry.value)
+                        if (canPackChunkKey(pos.x, pos.y, pos.z)) {
+                            fastChunks.remove(packChunkKey(pos.x, pos.y, pos.z))
                         }
+                        iterator.remove()
+                        prebuiltMeshes.remove(pos)
                     }
                 }
-                val pendIter = pendingSpawnEntities.iterator()
-                while (pendIter.hasNext()) {
-                    val entity = pendIter.next()
-                    if (entity.isRemoved) continue
-                    val ePos = chunkEntityPos(entity, chunksY)
-                    if (unloadedPositions.contains(ePos)) {
-                        entitiesByChunk.getOrPut(ePos) { mutableListOf() }.add(entity)
-                        if (!isTickingEntities) {
-                            pendIter.remove()
-                        }
-                    }
+                if (unloadedPositionsScratch.isNotEmpty()) {
+                    chunkTopologyVersion.incrementAndGet()
                 }
             }
 
-            for ((pos, chunk) in unloadedChunks) {
-                val chunkEntities = entitiesByChunk[pos].orEmpty()
-                saveStorage.saveChunkAndEntitiesAsync(chunk, chunkEntities)
-                for (entity in chunkEntities) {
-                    entity.isRemoved = true
+            // Persist unloaded chunks and their active entities off the render thread
+            if (unloadedPositionsScratch.isNotEmpty() && saveStorage != null && !isDestroyed) {
+                unloadedPosSetScratch.clear()
+                for (i in 0 until unloadedPositionsScratch.size) {
+                    unloadedPosSetScratch.add(unloadedPositionsScratch[i])
                 }
-            }
-        }
-
-        // 2. Collect missing chunk columns sorted nearest-first to player
-        val missingColumns = mutableListOf<Pair<Long, Long>>()
-        synchronized(chunkLock) {
-            val hasVaporized = vaporizedChunks.isNotEmpty()
-            for (cx in (centerCx - renderDistance)..(centerCx + renderDistance)) {
-                for (cz in (centerCz - renderDistance)..(centerCz + renderDistance)) {
-                    var columnNeedsLoad = false
-                    for (cy in 0L until chunksY.toLong()) {
-                        val pos = ChunkPos(cx, cy, cz)
-                        val loaded = if (canPackChunkKey(cx, cy, cz)) {
-                            fastChunks.get(packChunkKey(cx, cy, cz)) != null
-                        } else {
-                            chunks[pos] != null
-                        }
-                        if (!loaded) {
-                            if (!hasVaporized || !vaporizedChunks.contains(pos)) {
-                                columnNeedsLoad = true
-                                break
+                val entitiesByChunk = HashMap<ChunkPos, MutableList<Entity>>()
+                synchronized(entityLock) {
+                    val entIter = entities.iterator()
+                    while (entIter.hasNext()) {
+                        val entity = entIter.next()
+                        if (entity.isRemoved) continue
+                        val ePos = chunkEntityPos(entity, chunksY)
+                        if (unloadedPosSetScratch.contains(ePos)) {
+                            entitiesByChunk.getOrPut(ePos) { ArrayList() }.add(entity)
+                            if (!isTickingEntities) {
+                                entIter.remove()
                             }
                         }
                     }
-                    if (columnNeedsLoad) {
-                        missingColumns.add(cx to cz)
+                    val pendIter = pendingSpawnEntities.iterator()
+                    while (pendIter.hasNext()) {
+                        val entity = pendIter.next()
+                        if (entity.isRemoved) continue
+                        val ePos = chunkEntityPos(entity, chunksY)
+                        if (unloadedPosSetScratch.contains(ePos)) {
+                            entitiesByChunk.getOrPut(ePos) { ArrayList() }.add(entity)
+                            if (!isTickingEntities) {
+                                pendIter.remove()
+                            }
+                        }
+                    }
+                }
+
+                for (i in 0 until unloadedPositionsScratch.size) {
+                    val pos = unloadedPositionsScratch[i]
+                    val chunk = unloadedChunksListScratch[i]
+                    val chunkEntities = entitiesByChunk[pos].orEmpty()
+                    saveStorage.saveChunkAndEntitiesAsync(chunk, chunkEntities)
+                    for (j in 0 until chunkEntities.size) {
+                        chunkEntities[j].isRemoved = true
+                    }
+                }
+                unloadedPosSetScratch.clear()
+            }
+            unloadedPositionsScratch.clear()
+            unloadedChunksListScratch.clear()
+
+            // 2. Collect missing chunk columns sorted nearest-first to player into reusable primitive arrays
+            val windowDiameter = renderDistance * 2 + 1
+            val maxCols = windowDiameter * windowDiameter
+            if (missingColsCxScratch.size < maxCols) {
+                missingColsCxScratch = LongArray(maxCols)
+                missingColsCzScratch = LongArray(maxCols)
+                missingColsDistSqScratch = DoubleArray(maxCols)
+            }
+
+            var foundMissing = 0
+            synchronized(chunkLock) {
+                val hasVaporized = vaporizedChunks.isNotEmpty()
+                for (cx in (centerCx - renderDistance)..(centerCx + renderDistance)) {
+                    for (cz in (centerCz - renderDistance)..(centerCz + renderDistance)) {
+                        var columnNeedsLoad = false
+                        for (cy in 0L until chunksY.toLong()) {
+                            val packed = canPackChunkKey(cx, cy, cz)
+                            val loaded = if (packed) {
+                                fastChunks.get(packChunkKey(cx, cy, cz)) != null
+                            } else {
+                                chunks[ChunkPos(cx, cy, cz)] != null
+                            }
+                            if (!loaded) {
+                                if (!hasVaporized || !vaporizedChunks.contains(ChunkPos(cx, cy, cz))) {
+                                    columnNeedsLoad = true
+                                    break
+                                }
+                            }
+                        }
+                        if (columnNeedsLoad) {
+                            val dx = (cx - centerCx).toDouble()
+                            val dz = (cz - centerCz).toDouble()
+                            missingColsCxScratch[foundMissing] = cx
+                            missingColsCzScratch[foundMissing] = cz
+                            missingColsDistSqScratch[foundMissing] = dx * dx + dz * dz
+                            foundMissing++
+                        }
                     }
                 }
             }
-        }
 
-        if (missingColumns.isEmpty()) {
-            synchronized(streamControlLock) {
-                if (streamEpoch.get() == currentEpoch) {
-                    activeStreamJob?.cancel()
-                    activeStreamJob = null
-                    isStreamWindowUpToDate = true
+            if (foundMissing == 0) {
+                synchronized(streamControlLock) {
+                    if (streamEpoch.get() == currentEpoch) {
+                        activeStreamJob?.cancel()
+                        activeStreamJob = null
+                        isStreamWindowUpToDate = true
+                    }
                 }
+                return null
             }
-            return null
-        }
 
-        missingColumns.sortBy { (cx, cz) ->
-            val dx = (cx - centerCx).toDouble()
-            val dz = (cz - centerCz).toDouble()
-            dx * dx + dz * dz
+            // In-place insertion sort on primitive arrays nearest-first (zero Pair/List boxing)
+            for (i in 1 until foundMissing) {
+                val keyCx = missingColsCxScratch[i]
+                val keyCz = missingColsCzScratch[i]
+                val keyDist = missingColsDistSqScratch[i]
+                var j = i - 1
+                while (j >= 0 && missingColsDistSqScratch[j] > keyDist) {
+                    missingColsCxScratch[j + 1] = missingColsCxScratch[j]
+                    missingColsCzScratch[j + 1] = missingColsCzScratch[j]
+                    missingColsDistSqScratch[j + 1] = missingColsDistSqScratch[j]
+                    j--
+                }
+                missingColsCxScratch[j + 1] = keyCx
+                missingColsCzScratch[j + 1] = keyCz
+                missingColsDistSqScratch[j + 1] = keyDist
+            }
+
+            missingCount = foundMissing
+            pendingColsCx = missingColsCxScratch.copyOf(missingCount)
+            pendingColsCz = missingColsCzScratch.copyOf(missingCount)
         }
 
         val job = streamScope.launch(ioDispatcher) {
             try {
-                for ((cx, cz) in missingColumns) {
+                for (colIdx in 0 until missingCount) {
+                    val cx = pendingColsCx[colIdx]
+                    val cz = pendingColsCz[colIdx]
                     if (!isActive || isDestroyed || streamEpoch.get() != currentEpoch) break
                     kotlinx.coroutines.yield()
                     val (activeCenterX, activeCenterZ) = synchronized(streamControlLock) {
@@ -903,7 +968,8 @@ class World private constructor(
     fun raycast(
         originX: Double, originY: Double, originZ: Double,
         dirX: Double, dirY: Double, dirZ: Double,
-        maxDistance: Double = 25.0
+        maxDistance: Double = 25.0,
+        previousHit: RaycastHit? = null
     ): RaycastHit? {
         if (dirX == 0.0 && dirY == 0.0 && dirZ == 0.0) return null
 
@@ -941,6 +1007,15 @@ class World private constructor(
         while (distance <= maxDistance) {
             val block = getBlock(x, y, z)
             if (block.isSolid || block.isTransparent) {
+                if (previousHit != null &&
+                    previousHit.blockPos.x == x &&
+                    previousHit.blockPos.y == y &&
+                    previousHit.blockPos.z == z &&
+                    previousHit.blockType == block &&
+                    previousHit.face == hitFace
+                ) {
+                    return previousHit
+                }
                 return RaycastHit(
                     blockPos = BlockPos(x, y, z),
                     blockType = block,
@@ -1018,6 +1093,35 @@ class World private constructor(
                 dest.add(entities[i])
             }
         }
+    }
+
+    /**
+     * Appends active non-removed entities within [radius] of `(centerX, centerY, centerZ)` into
+     * caller-provided [dest] (clearing [dest] first) with zero list allocations.
+     */
+    fun getEntitiesInRadius(
+        centerX: Double,
+        centerY: Double,
+        centerZ: Double,
+        radius: Double,
+        dest: MutableList<Entity>
+    ): MutableList<Entity> {
+        dest.clear()
+        if (radius < 0.0 || !radius.isFinite()) return dest
+        val radiusSq = radius * radius
+        synchronized(entityLock) {
+            for (i in 0 until entities.size) {
+                val entity = entities[i]
+                if (entity.isRemoved) continue
+                val dx = entity.position.x - centerX
+                val dy = entity.position.y - centerY
+                val dz = entity.position.z - centerZ
+                if ((dx * dx + dy * dy + dz * dz) <= radiusSq) {
+                    dest.add(entity)
+                }
+            }
+        }
+        return dest
     }
 
     /**
@@ -1120,6 +1224,15 @@ class World private constructor(
      */
     fun mergeNearbyItemDrops(minTickCount: Int = 0): ItemDropMerger.MergePassResult {
         return itemDropMerger.mergeNearby(this, minTickCount)
+    }
+
+    /**
+     * Zero-allocation variant of [mergeNearbyItemDrops] for the per-tick simulation loop;
+     * exposes counts via [ItemDropMerger.lastMergedCount] and [ItemDropMerger.lastCandidateChecks].
+     */
+    fun mergeNearbyItemDropsZeroAlloc(minTickCount: Int = 0): ItemDropMerger {
+        itemDropMerger.mergeNearbyCounts(this, minTickCount)
+        return itemDropMerger
     }
 
     companion object {

@@ -197,6 +197,7 @@ class TessellateEngine(
 
             uiRenderer.showCoordinates = sanitized.showCoordinates
             uiRenderer.showDebugHud = sanitized.showDebugHud
+            uiRenderer.showRamUsage = sanitized.showRamUsage
             val prevScale = uiRenderer.uiScale
             uiRenderer.uiScale = sanitized.uiScale
             if (prevScale == uiRenderer.uiScale) {

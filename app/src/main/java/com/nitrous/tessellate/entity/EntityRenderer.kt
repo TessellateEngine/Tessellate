@@ -9,6 +9,7 @@ import com.nitrous.tessellate.item.Item
 import com.nitrous.tessellate.item.ItemRegistry
 import com.nitrous.tessellate.math.Matrix4
 import com.nitrous.tessellate.scene.VoxelMesh
+import com.nitrous.tessellate.texture.HslColorUtil
 import com.nitrous.tessellate.texture.TextureConstants
 import com.nitrous.tessellate.texture.TexturePipeline
 import com.nitrous.tessellate.world.Chunk
@@ -16,6 +17,7 @@ import com.nitrous.tessellate.world.World
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.nio.ShortBuffer
 import kotlin.math.floor
 
 /**
@@ -33,9 +35,30 @@ import kotlin.math.floor
  */
 class EntityRenderer {
 
+    enum class FirstPersonHandMode {
+        TOOL,
+        BLOCK,
+        EMPTY_HAND
+    }
+
+    data class FirstPersonHandSpec(
+        val mode: FirstPersonHandMode,
+        val baseTextureId: String,
+        val headTextureId: String? = null,
+        val hslShiftH: Float = 0f,
+        val hslShiftS: Float = 0f,
+        val hslShiftL: Float = 0f,
+        val tintR: Float = 1f,
+        val tintG: Float = 1f,
+        val tintB: Float = 1f
+    )
+
     private var entityShader: Shader? = null
     private var instancedShader: Shader? = null
     private var cubeMesh: VoxelMesh? = null
+    private var toolPlaneVaoId: Int = 0
+    private var toolPlaneVboId: Int = 0
+    private var toolPlaneEboId: Int = 0
 
     private val modelMatrix = Matrix4.create()
     private val mvpMatrix = Matrix4.create()
@@ -49,6 +72,9 @@ class EntityRenderer {
     private val visibleTexIdsScratch = ArrayList<String>()
     private val dropRenderStateScratch = ItemDropRenderState()
     private val layerPosRotScratch = FloatArray(4)
+    private var hasCachedHandSpec = false
+    private var cachedHandItem: Item? = null
+    private var cachedHandSpec: FirstPersonHandSpec? = null
 
     private var instanceStagingArray = FloatArray(INITIAL_INSTANCE_CAPACITY * VoxelMesh.FLOATS_PER_INSTANCE)
     private var instanceStagingByteBuf: ByteBuffer = ByteBuffer
@@ -89,28 +115,7 @@ class EntityRenderer {
             }
         """.trimIndent()
 
-        val fragmentSource = """
-            #version 300 es
-            precision mediump float;
-
-            in vec2 vTexCoord;
-            in float vNormalShade;
-
-            uniform sampler2D uTexture;
-            uniform float uLightLevel;
-            uniform vec3 uTint;
-
-            out vec4 fragColor;
-
-            void main() {
-                vec4 texColor = texture(uTexture, vTexCoord);
-                if (texColor.a < 0.01) {
-                    discard;
-                }
-                vec3 litRgb = texColor.rgb * uTint * vNormalShade * uLightLevel;
-                fragColor = vec4(litRgb, texColor.a);
-            }
-        """.trimIndent()
+        val fragmentSource = createEntityFragmentShaderSource()
 
         val instancedVs = """
             #version 300 es
@@ -180,6 +185,61 @@ class EntityRenderer {
             compile()
         }
         cubeMesh = VoxelMesh()
+        initToolPlaneMesh()
+    }
+
+    private fun initToolPlaneMesh() {
+        val vao = IntArray(1)
+        val bufs = IntArray(2)
+        GLES30.glGenVertexArrays(1, vao, 0)
+        GLES30.glGenBuffers(2, bufs, 0)
+        toolPlaneVaoId = vao[0]
+        toolPlaneVboId = bufs[0]
+        toolPlaneEboId = bufs[1]
+
+        // Double-sided unit quad in XY plane (Pos vec3, Normal vec3, UV vec2)
+        val vertices = floatArrayOf(
+            // Front (+Z)
+            -0.5f, -0.5f,  0.0f,   0f, 0f, 1f,   0f, 1f,
+             0.5f, -0.5f,  0.0f,   0f, 0f, 1f,   1f, 1f,
+             0.5f,  0.5f,  0.0f,   0f, 0f, 1f,   1f, 0f,
+            -0.5f,  0.5f,  0.0f,   0f, 0f, 1f,   0f, 0f,
+            // Back (-Z)
+             0.5f, -0.5f, -0.002f, 0f, 0f, -1f,  1f, 1f,
+            -0.5f, -0.5f, -0.002f, 0f, 0f, -1f,  0f, 1f,
+            -0.5f,  0.5f, -0.002f, 0f, 0f, -1f,  0f, 0f,
+             0.5f,  0.5f, -0.002f, 0f, 0f, -1f,  1f, 0f
+        )
+        val indices = shortArrayOf(
+            0, 1, 2, 0, 2, 3,
+            4, 5, 6, 4, 6, 7
+        )
+
+        val vBuf: FloatBuffer = ByteBuffer.allocateDirect(vertices.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply { put(vertices); position(0) }
+        val iBuf: ShortBuffer = ByteBuffer.allocateDirect(indices.size * 2)
+            .order(ByteOrder.nativeOrder())
+            .asShortBuffer()
+            .apply { put(indices); position(0) }
+
+        val strideBytes = 8 * 4
+        GLES30.glBindVertexArray(toolPlaneVaoId)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, toolPlaneVboId)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.size * 4, vBuf, GLES30.GL_STATIC_DRAW)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, toolPlaneEboId)
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 2, iBuf, GLES30.GL_STATIC_DRAW)
+
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, strideBytes, 0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, strideBytes, 3 * 4)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, strideBytes, 6 * 4)
+
+        GLES30.glBindVertexArray(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
 
     /**
@@ -485,8 +545,8 @@ class EntityRenderer {
     }
 
     /**
-     * Renders the player's first-person hand / held block in view space, shaded by `world.getIntendedLight`
-     * at the camera eye voxel position (TDD-019 Entity & Player Interaction).
+     * Renders the player's first-person hand, held block, or composite HSL-tinted tool in view space,
+     * shaded by `world.getIntendedLight` at the camera eye voxel position.
      */
     fun renderFirstPersonHand(
         camera: Camera3D,
@@ -496,7 +556,6 @@ class EntityRenderer {
     ) {
         val shader = entityShader ?: return
         if (shader.programId == 0) return
-        val mesh = cubeMesh ?: return
 
         val eyeX = floor(camera.eyeX).toLong()
         val eyeY = floor(camera.eyeY).toLong()
@@ -506,7 +565,15 @@ class EntityRenderer {
         lastHandLightLevel = lightMul
 
         camera.copyProjectionMatrix(projScratch)
-        val block = selectedItem?.associatedBlock
+        val spec = if (hasCachedHandSpec && cachedHandItem === selectedItem && cachedHandSpec != null) {
+            cachedHandSpec!!
+        } else {
+            val resolved = resolveFirstPersonHandSpec(selectedItem)
+            cachedHandItem = selectedItem
+            cachedHandSpec = resolved
+            hasCachedHandSpec = true
+            resolved
+        }
 
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
@@ -514,40 +581,90 @@ class EntityRenderer {
         GLES30.glFrontFace(GLES30.GL_CCW)
         GLES30.glCullFace(GLES30.GL_BACK)
 
-        Matrix4.setIdentity(modelMatrix)
-        if (block != null && !block.isAir) {
-            Matrix4.translate(modelMatrix, 0.54f, -0.44f, -0.95f)
-            Matrix4.rotate(modelMatrix, -28f, 0f, 1f, 0f)
-            Matrix4.rotate(modelMatrix, 14f, 1f, 0f, 0f)
-            Matrix4.scale(modelMatrix, 0.34f, 0.34f, 0.34f)
-        } else {
-            Matrix4.translate(modelMatrix, 0.56f, -0.50f, -0.88f)
-            Matrix4.rotate(modelMatrix, -22f, 0f, 1f, 0f)
-            Matrix4.rotate(modelMatrix, 26f, 1f, 0f, 0f)
-            Matrix4.scale(modelMatrix, 0.20f, 0.44f, 0.20f)
-        }
-        Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
-
-        val texId = if (block != null && !block.isAir && block.topTexture.isNotEmpty()) {
-            block.topTexture
-        } else {
-            TextureConstants.PROTO_DIRT
-        }
-        val handle = texturePipeline.getTextureHandle(texId)
-
         shader.bind()
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
         shader.setUniform1i("uTexture", 0)
-        shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
         shader.setUniform1f("uLightLevel", lightMul)
-        if (block != null && !block.isAir) {
-            shader.setUniform3f("uTint", 1f, 1f, 1f)
-        } else {
-            shader.setUniform3f("uTint", 0.92f, 0.72f, 0.58f)
+        shader.setUniform3f("uTint", spec.tintR, spec.tintG, spec.tintB)
+
+        when (spec.mode) {
+            FirstPersonHandMode.TOOL -> {
+                if (toolPlaneVaoId == 0) {
+                    shader.unbind()
+                    return
+                }
+
+                // 1. Untinted base stick plane
+                Matrix4.setIdentity(modelMatrix)
+                Matrix4.translate(modelMatrix, 0.52f, -0.36f, -0.86f)
+                Matrix4.rotate(modelMatrix, -62f, 0f, 1f, 0f)
+                Matrix4.rotate(modelMatrix, 10f, 0f, 0f, 1f)
+                Matrix4.scale(modelMatrix, 0.52f, 0.52f, 1f)
+                Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
+
+                val baseHandle = texturePipeline.getTextureHandle(spec.baseTextureId)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, baseHandle)
+                shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
+                shader.setUniform3f("uHslShift", 0f, 0f, 0f)
+                GLES30.glBindVertexArray(toolPlaneVaoId)
+                GLES30.glDrawElements(GLES30.GL_TRIANGLES, 12, GLES30.GL_UNSIGNED_SHORT, 0)
+
+                // 2. HSL-tinted tool head plane slightly closer to camera to prevent z-fighting
+                val headTexId = spec.headTextureId
+                if (!headTexId.isNullOrEmpty()) {
+                    Matrix4.setIdentity(modelMatrix)
+                    Matrix4.translate(modelMatrix, 0.52f, -0.36f, -0.856f)
+                    Matrix4.rotate(modelMatrix, -62f, 0f, 1f, 0f)
+                    Matrix4.rotate(modelMatrix, 10f, 0f, 0f, 1f)
+                    Matrix4.scale(modelMatrix, 0.52f, 0.52f, 1f)
+                    Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
+
+                    val headHandle = texturePipeline.getTextureHandle(headTexId)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, headHandle)
+                    shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
+                    shader.setUniform3f("uHslShift", spec.hslShiftH, spec.hslShiftS, spec.hslShiftL)
+                    GLES30.glDrawElements(GLES30.GL_TRIANGLES, 12, GLES30.GL_UNSIGNED_SHORT, 0)
+                }
+                GLES30.glBindVertexArray(0)
+            }
+
+            FirstPersonHandMode.BLOCK -> {
+                val mesh = cubeMesh
+                if (mesh != null) {
+                    Matrix4.setIdentity(modelMatrix)
+                    Matrix4.translate(modelMatrix, 0.54f, -0.44f, -0.95f)
+                    Matrix4.rotate(modelMatrix, -28f, 0f, 1f, 0f)
+                    Matrix4.rotate(modelMatrix, 14f, 1f, 0f, 0f)
+                    Matrix4.scale(modelMatrix, 0.34f, 0.34f, 0.34f)
+                    Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
+
+                    val handle = texturePipeline.getTextureHandle(spec.baseTextureId)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
+                    shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
+                    shader.setUniform3f("uHslShift", 0f, 0f, 0f)
+                    mesh.drawUniformBlock(texturePipeline, shader, spec.baseTextureId, bindTexture = false)
+                }
+            }
+
+            FirstPersonHandMode.EMPTY_HAND -> {
+                val mesh = cubeMesh
+                if (mesh != null) {
+                    Matrix4.setIdentity(modelMatrix)
+                    Matrix4.translate(modelMatrix, 0.56f, -0.50f, -0.88f)
+                    Matrix4.rotate(modelMatrix, -22f, 0f, 1f, 0f)
+                    Matrix4.rotate(modelMatrix, 26f, 1f, 0f, 0f)
+                    Matrix4.scale(modelMatrix, 0.20f, 0.44f, 0.20f)
+                    Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
+
+                    val handle = texturePipeline.getTextureHandle(spec.baseTextureId)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
+                    shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
+                    shader.setUniform3f("uHslShift", 0f, 0f, 0f)
+                    mesh.drawUniformBlock(texturePipeline, shader, spec.baseTextureId, bindTexture = false)
+                }
+            }
         }
 
-        mesh.drawUniformBlock(texturePipeline, shader, texId, bindTexture = false)
         shader.unbind()
     }
 
@@ -566,10 +683,81 @@ class EntityRenderer {
         instancedShader = null
         cubeMesh?.release()
         cubeMesh = null
+        if (toolPlaneVaoId != 0) {
+            GLES30.glDeleteVertexArrays(1, intArrayOf(toolPlaneVaoId), 0)
+            toolPlaneVaoId = 0
+        }
+        if (toolPlaneVboId != 0 || toolPlaneEboId != 0) {
+            GLES30.glDeleteBuffers(2, intArrayOf(toolPlaneVboId, toolPlaneEboId), 0)
+            toolPlaneVboId = 0
+            toolPlaneEboId = 0
+        }
     }
 
     companion object {
         private const val INITIAL_INSTANCE_CAPACITY = 256
+
+        fun resolveFirstPersonHandSpec(selectedItem: Item?): FirstPersonHandSpec {
+            if (selectedItem != null && selectedItem.isTool) {
+                val baseTex = selectedItem.textures?.base?.takeIf { it.isNotEmpty() }
+                    ?: TextureConstants.TOOL_STICK
+                val headTex = selectedItem.textures?.head?.takeIf { it.isNotEmpty() }
+                    ?: TextureConstants.TOOL_PICKAXE_HEAD
+                val mat = selectedItem.material
+                return FirstPersonHandSpec(
+                    mode = FirstPersonHandMode.TOOL,
+                    baseTextureId = baseTex,
+                    headTextureId = headTex,
+                    hslShiftH = mat?.hueShift?.toFloat() ?: 0f,
+                    hslShiftS = mat?.saturationShift?.toFloat() ?: 0f,
+                    hslShiftL = mat?.lightnessShift?.toFloat() ?: 0f
+                )
+            }
+
+            val block = selectedItem?.associatedBlock
+            if (block != null && !block.isAir) {
+                val texId = block.topTexture.ifEmpty { TextureConstants.PROTO_DIRT }
+                return FirstPersonHandSpec(
+                    mode = FirstPersonHandMode.BLOCK,
+                    baseTextureId = texId
+                )
+            }
+
+            return FirstPersonHandSpec(
+                mode = FirstPersonHandMode.EMPTY_HAND,
+                baseTextureId = TextureConstants.PROTO_DIRT,
+                tintR = 0.92f,
+                tintG = 0.72f,
+                tintB = 0.58f
+            )
+        }
+
+        fun createEntityFragmentShaderSource(): String = """
+            #version 300 es
+            precision mediump float;
+
+            in vec2 vTexCoord;
+            in float vNormalShade;
+
+            uniform sampler2D uTexture;
+            uniform float uLightLevel;
+            uniform vec3 uTint;
+            uniform vec3 uHslShift;
+
+            out vec4 fragColor;
+
+            ${HslColorUtil.GLSL_HSL_FUNCTIONS}
+
+            void main() {
+                vec4 texColor = texture(uTexture, vTexCoord);
+                if (texColor.a < 0.01) {
+                    discard;
+                }
+                vec3 shiftedRgb = tessApplyHslShift(texColor.rgb, uHslShift);
+                vec3 litRgb = shiftedRgb * uTint * vNormalShade * uLightLevel;
+                fragColor = vec4(litRgb, texColor.a);
+            }
+        """.trimIndent()
 
         /** Maps signed TDD-019 `[-16..+16]` light byte to `[0.0..1.0]` linear brightness. */
         fun lightToMultiplier(lightLevel: Byte): Float {

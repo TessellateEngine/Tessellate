@@ -15,8 +15,16 @@ enum class ItemType {
 }
 
 /**
+ * Texture keys for composite/layered tool rendering.
+ */
+data class ToolTextures(
+    val base: String = "",
+    val head: String = ""
+)
+
+/**
  * Registrable item definition mapping a namespaced identifier to display metadata, stack limits,
- * and an optional placeable voxel block.
+ * an optional placeable voxel block, and optional tool metadata.
  *
  * Encapsulates:
  * - Namespaced identifier ("namespace:path")
@@ -24,13 +32,17 @@ enum class ItemType {
  * - Maximum stack size (default 64)
  * - Optional associated voxel block for placeable items
  * - Item behavior category
+ * - Optional tool type, resolved [ToolMaterial], and layered [ToolTextures]
  */
 open class Item(
     val identifier: Identifier,
     val displayName: String,
     val maxStackSize: Int = 64,
     val associatedBlock: BlockType? = null,
-    val itemType: ItemType = if (associatedBlock != null) ItemType.BLOCK else ItemType.STANDARD
+    val itemType: ItemType = if (associatedBlock != null) ItemType.BLOCK else ItemType.STANDARD,
+    val toolType: String? = null,
+    val material: ToolMaterial? = null,
+    val textures: ToolTextures? = null
 ) {
     /** True if this item can be placed in the world as a voxel block */
     val isPlaceable: Boolean
@@ -39,6 +51,10 @@ open class Item(
     /** True if this item represents a voxel block */
     val isBlock: Boolean
         get() = associatedBlock != null
+
+    /** True if this item is a harvesting tool */
+    val isTool: Boolean
+        get() = itemType == ItemType.TOOL
 
     override fun toString(): String = identifier.toCanonicalString()
 

@@ -67,8 +67,8 @@ class Tdd012_7DataDrivenRegistryTest {
         assertEquals(0.toByte(), BlockType.AIR.id)
         assertEquals(BlockType.STONE, BlockType.REGISTRY.get("tessellate:stone"))
         assertEquals(BlockType.STONE, BlockType.REGISTRY.getByNumericId(BlockType.STONE.id.toInt()))
-        assertEquals(14, BlockRegistry.size)
-        assertEquals(18, ItemRegistry.size)
+        assertEquals(19, BlockRegistry.size)
+        assertEquals(24, ItemRegistry.size)
     }
 
     @Test

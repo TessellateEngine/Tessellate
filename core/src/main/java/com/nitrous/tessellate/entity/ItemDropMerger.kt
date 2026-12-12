@@ -24,6 +24,15 @@ class ItemDropMerger {
         private set
 
     fun mergeNearby(world: World, minTickCount: Int = 0): MergePassResult {
+        mergeNearbyCounts(world, minTickCount)
+        return MergePassResult(mergedCount = lastMergedCount, candidateChecks = lastCandidateChecks)
+    }
+
+    /**
+     * Runs the horizontal spatial sweep merge pass with zero per-tick object allocations,
+     * publishing results in [lastMergedCount] and [lastCandidateChecks].
+     */
+    fun mergeNearbyCounts(world: World, minTickCount: Int = 0) {
         world.copyEntitiesTo(entitiesScratch)
         dropsScratch.clear()
         for (i in 0 until entitiesScratch.size) {
@@ -37,7 +46,7 @@ class ItemDropMerger {
         if (count < 2) {
             lastMergedCount = 0
             lastCandidateChecks = 0
-            return MergePassResult(mergedCount = 0, candidateChecks = 0)
+            return
         }
 
         // In-place insertion sort ascending by X so horizontal neighbors are contiguous
@@ -85,7 +94,6 @@ class ItemDropMerger {
 
         lastMergedCount = mergedTotal
         lastCandidateChecks = checksTotal
-        return MergePassResult(mergedCount = mergedTotal, candidateChecks = checksTotal)
     }
 
     companion object {

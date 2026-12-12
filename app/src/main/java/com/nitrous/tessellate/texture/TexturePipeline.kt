@@ -225,7 +225,9 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
     }
 
     private fun isUiTextureId(id: String): Boolean {
-        return TextureConstants.ALL_UI_IDS.contains(id) || TextureConstants.ALL_CONTROLLER_IDS.contains(id)
+        return TextureConstants.ALL_UI_IDS.contains(id) ||
+            TextureConstants.ALL_CONTROLLER_IDS.contains(id) ||
+            TextureConstants.ALL_TOOL_IDS.contains(id)
     }
 
     /**
@@ -347,6 +349,79 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
                     else -> Color.rgb(128, 128, 128)
                 }
                 bitmap.setPixel(x, y, color)
+            }
+        }
+        return bitmap
+    }
+
+    /**
+     * Generates crisp 16x16 procedural ARGB_8888 textures for composite tool layers:
+     * - `tool_stick`: untinted diagonal wooden handle
+     * - `tool_pickaxe_head`: neutral grayscale (`R == G == B`) head designed for HSL tinting
+     */
+    fun createProceduralToolBitmap(id: String): Bitmap {
+        val size = ATLAS_TILE_SIZE
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.TRANSPARENT)
+
+        when (id) {
+            TextureConstants.TOOL_STICK -> {
+                val woodDark = Color.rgb(104, 70, 34)
+                val woodMid = Color.rgb(142, 96, 48)
+                val woodLight = Color.rgb(178, 128, 72)
+
+                // Diagonal shaft from bottom-left (2, 13) to top-right (12, 3)
+                for (x in 2..12) {
+                    val y = 15 - x
+                    bitmap.setPixel(x, y, woodLight)
+                    if (x - 1 >= 1) bitmap.setPixel(x - 1, y, woodDark)
+                    if (y + 1 <= 14) bitmap.setPixel(x, y + 1, woodMid)
+                }
+                // Handle pommel cap
+                bitmap.setPixel(1, 14, woodDark)
+                bitmap.setPixel(2, 14, woodDark)
+            }
+
+            TextureConstants.TOOL_PICKAXE_HEAD -> {
+                val shade = Color.rgb(116, 116, 116)
+                val body = Color.rgb(172, 172, 172)
+                val edge = Color.rgb(222, 222, 222)
+
+                // Top horizontal blade tapering left
+                bitmap.setPixel(3, 2, edge)
+                bitmap.setPixel(4, 1, edge)
+                bitmap.setPixel(4, 2, body)
+                for (x in 5..10) {
+                    bitmap.setPixel(x, 1, edge)
+                    bitmap.setPixel(x, 2, body)
+                    bitmap.setPixel(x, 3, shade)
+                }
+
+                // Corner collar/socket joining handle at (11..13, 2..4)
+                bitmap.setPixel(11, 1, edge)
+                bitmap.setPixel(11, 2, edge)
+                bitmap.setPixel(11, 3, body)
+                bitmap.setPixel(11, 4, shade)
+                bitmap.setPixel(12, 2, edge)
+                bitmap.setPixel(12, 3, edge)
+                bitmap.setPixel(12, 4, body)
+                bitmap.setPixel(13, 2, body)
+                bitmap.setPixel(13, 3, edge)
+                bitmap.setPixel(13, 4, body)
+
+                // Right vertical blade tapering down
+                for (y in 5..10) {
+                    bitmap.setPixel(12, y, shade)
+                    bitmap.setPixel(13, y, body)
+                    bitmap.setPixel(14, y, edge)
+                }
+                bitmap.setPixel(13, 11, body)
+                bitmap.setPixel(14, 11, edge)
+                bitmap.setPixel(13, 12, edge)
+            }
+
+            else -> {
+                bitmap.eraseColor(Color.rgb(160, 160, 160))
             }
         }
         return bitmap
@@ -517,6 +592,24 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
                         isSuccess = true,
                         isFallback = false,
                         message = "Generated procedural 16x16 UI tile for $id"
+                    )
+                }
+            }
+        }
+
+        // Upload standalone procedural tool component textures (tool_stick, tool_pickaxe_head)
+        for (id in TextureConstants.ALL_TOOL_IDS) {
+            if (!textureHandles.containsKey(id)) {
+                val toolBitmap = createProceduralToolBitmap(id)
+                val handle = uploadUiBitmapToGl(toolBitmap)
+                toolBitmap.recycle()
+                if (handle != 0) {
+                    textureHandles[id] = handle
+                    diagnostics[id] = TextureDiagnostic(
+                        textureId = id,
+                        isSuccess = true,
+                        isFallback = false,
+                        message = "Generated procedural 16x16 tool component texture for $id"
                     )
                 }
             }

@@ -1,0 +1,12 @@
+{
+  "id": "tessellate:copper_ore",
+  "hardness": 3.0,
+  "required_power": 1.5,
+  "is_opaque": true,
+  "is_transparent": false,
+  "is_solid": true,
+  "is_simple": true,
+  "textures": {
+    "all": "block_copper_ore"
+  }
+}
