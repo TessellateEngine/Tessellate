@@ -12,7 +12,10 @@ import com.nitrous.tessellate.command.CommandResult
 import com.nitrous.tessellate.graphics.Camera3D
 import com.nitrous.tessellate.graphics.OpenGlEs3Backend
 import com.nitrous.tessellate.input.TouchInputController
+import com.nitrous.tessellate.logging.TessellateLogcatReader
+import com.nitrous.tessellate.modding.LoadedMod
 import com.nitrous.tessellate.modding.LuaModRuntime
+import com.nitrous.tessellate.modding.ModRegistry
 import com.nitrous.tessellate.registry.AndroidRegistryBootstrap
 import com.nitrous.tessellate.save.WorldSaveData
 import com.nitrous.tessellate.save.WorldSaveManager
@@ -102,7 +105,12 @@ class TessellateEngine(
     var onStartupFailure: ((Throwable) -> Unit)? = null
     var quitHandler: () -> Unit = { System.exit(0) }
     var appFolderIntentLauncher: ((Intent) -> Boolean)? = null
+    var modsFolderIntentLauncher: ((Intent) -> Boolean)? = null
+    var shareLogsIntentLauncher: ((Intent) -> Boolean)? = null
+    var modLinkLauncher: ((Intent) -> Boolean)? = null
+    var onModConfigInputFocusChanged: ((String?) -> Unit)? = null
 
+    val logcatReader = TessellateLogcatReader()
     val uiRenderer: TexturedUiRenderer
 
     private var _luaModRuntime: LuaModRuntime? = null
@@ -111,12 +119,19 @@ class TessellateEngine(
 
     fun luaModRuntimeOrNull(): LuaModRuntime? = _luaModRuntime
 
+    val modRegistry: ModRegistry
+
     val initialSettingsLoadJob: Job
 
     init {
         VanillaSettingsRegistrar.registerAll(this, settingsRegistry)
-        uiRenderer = TexturedUiRenderer(context, this)
         _luaModRuntime = LuaModRuntime(this, settingsRegistry)
+        modRegistry = ModRegistry(context, _luaModRuntime)
+        uiRenderer = TexturedUiRenderer(context, this)
+        modRegistry.onRestartStateChanged = {
+            uiRenderer.settingsScreen.refreshDynamicState()
+            uiRenderer.modsScreen.refreshMods()
+        }
 
         settingsRegistry.onPersistSetting = { def, sanitizedValue ->
             if (def.isModSetting) {
@@ -140,7 +155,8 @@ class TessellateEngine(
         }
 
         applySettings(currentSettings)
-        _luaModRuntime?.loadModsFromDisk()
+        logcatReader.start()
+        modRegistry.initializeAndLoadAll()
 
         initialSettingsLoadJob = settingsManager.loadSettings { loaded ->
             applySettings(loaded)
@@ -151,6 +167,10 @@ class TessellateEngine(
             }
             uiRenderer.settingsScreen.rebuildLayout()
         }
+    }
+
+    fun toggleMod(id: String, enabled: Boolean): Boolean {
+        return modRegistry.toggleMod(id, enabled)
     }
 
     fun applySettings(settings: GameSettings) {
@@ -198,6 +218,14 @@ class TessellateEngine(
             uiRenderer.showCoordinates = sanitized.showCoordinates
             uiRenderer.showDebugHud = sanitized.showDebugHud
             uiRenderer.showRamUsage = sanitized.showRamUsage
+
+            val verboseChanged = logcatReader.verboseLoggingEnabled != sanitized.enableVerboseLogging
+            logcatReader.bufferCapacity = sanitized.logcatBufferSize
+            logcatReader.verboseLoggingEnabled = sanitized.enableVerboseLogging
+            if (verboseChanged && sanitized.enableVerboseLogging) {
+                Log.v(TAG, "Verbose logging enabled (buffer=${sanitized.logcatBufferSize})")
+            }
+
             val prevScale = uiRenderer.uiScale
             uiRenderer.uiScale = sanitized.uiScale
             if (prevScale == uiRenderer.uiScale) {
@@ -223,6 +251,18 @@ class TessellateEngine(
 
     fun openAppFolder(): ReferenceActionResult {
         return SystemSettingsActions.openAppFolder(context, appFolderIntentLauncher)
+    }
+
+    fun openModsFolder(): ReferenceActionResult {
+        return SystemSettingsActions.openModsFolder(context, modsFolderIntentLauncher)
+    }
+
+    fun shareLogs(): ReferenceActionResult {
+        return SystemSettingsActions.shareLogs(context, logcatReader, shareLogsIntentLauncher)
+    }
+
+    fun openModExternalLink(url: String): ReferenceActionResult {
+        return SystemSettingsActions.openExternalLink(context, url, modLinkLauncher)
     }
 
     fun clearCache(): CacheClearResult {
@@ -394,6 +434,21 @@ class TessellateEngine(
         setAppState(AppState.CREATE_WORLD)
     }
 
+    fun openModsScreen() {
+        uiRenderer.modsScreen.onOpened()
+        setAppState(AppState.MODS)
+    }
+
+    fun openModConfigScreen(mod: LoadedMod) {
+        uiRenderer.modConfigScreen.openForMod(mod)
+        setAppState(AppState.MOD_CONFIG)
+    }
+
+    fun navigateBackFromModConfig() {
+        uiRenderer.modsScreen.refreshMods()
+        setAppState(AppState.MODS)
+    }
+
     /**
      * Initializes a new [World] from [session], provisions its save folder in `files/saves/`,
      * starts chunk streaming, and transitions to [AppState.PLAYING].
@@ -483,6 +538,14 @@ class TessellateEngine(
             MenuButtonId.PAUSE_RESUME,
             MenuButtonId.PAUSE_SETTINGS,
             MenuButtonId.PAUSE_SAVE_AND_QUIT -> uiRenderer.pauseScreen.handleButtonClick(buttonId)
+            MenuButtonId.MODS -> openModsScreen()
+            MenuButtonId.MODS_BACK,
+            MenuButtonId.MODS_OPEN_FOLDER,
+            MenuButtonId.MODS_SHARE_LOGS -> uiRenderer.modsScreen.handleButtonClick(buttonId)
+            MenuButtonId.MODS_DYNAMIC -> Unit
+            MenuButtonId.MOD_CONFIG_BACK,
+            MenuButtonId.MOD_CONFIG_SAVE -> uiRenderer.modConfigScreen.handleButtonClick(buttonId)
+            MenuButtonId.MOD_CONFIG_DYNAMIC -> Unit
         }
     }
 
@@ -696,9 +759,21 @@ class TessellateEngine(
                 appState = state,
                 menuButtons = menuButtons,
                 onButtonClick = { buttonId -> handleMenuButtonAction(buttonId) },
-                onMenuSliderTouch = { x, y, action -> uiRenderer.handleSettingsSliderTouch(x, y, action) },
+                onMenuSliderTouch = { x, y, action ->
+                    if (state == AppState.MOD_CONFIG) {
+                        uiRenderer.handleModConfigSliderTouch(x, y, action)
+                    } else {
+                        uiRenderer.handleSettingsSliderTouch(x, y, action)
+                    }
+                },
                 isPausedOverlay = paused,
-                onUiButtonClick = { button -> uiRenderer.settingsScreen.handleButtonClick(button) }
+                onUiButtonClick = { button ->
+                    when (state) {
+                        AppState.MODS -> uiRenderer.modsScreen.handleButtonClick(button)
+                        AppState.MOD_CONFIG -> uiRenderer.modConfigScreen.handleButtonClick(button)
+                        else -> uiRenderer.settingsScreen.handleButtonClick(button)
+                    }
+                }
             )
         }
 
@@ -800,6 +875,7 @@ class TessellateEngine(
             uiRenderer.release()
             texturePipeline.release()
             backend.release()
+            logcatReader.stop()
         }
     }
 

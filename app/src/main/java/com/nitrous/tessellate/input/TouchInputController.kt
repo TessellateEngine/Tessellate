@@ -353,13 +353,15 @@ class TouchInputController {
                                 return true
                             }
                         }
-                        appState == AppState.SETTINGS || appState == AppState.DEBUG_OPTIONS
+                        appState == AppState.SETTINGS ||
+                            appState == AppState.DEBUG_OPTIONS ||
+                            appState == AppState.MOD_CONFIG
                     } else {
                         false
                     }
                 }
 
-                // In SETTINGS or DEBUG_OPTIONS, invoke slider outside menuLock to keep strict lock ordering
+                // In SETTINGS, DEBUG_OPTIONS, or MOD_CONFIG, invoke slider outside menuLock to keep strict lock ordering
                 if (shouldTrySlider && onSliderTouch != null && onSliderTouch(x, y, action)) {
                     synchronized(menuLock) {
                         activeSliderPointerId = pointerId
@@ -369,9 +371,13 @@ class TouchInputController {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                val isSettingsState = (appState == AppState.SETTINGS || appState == AppState.DEBUG_OPTIONS)
+                val isSliderState = (
+                    appState == AppState.SETTINGS ||
+                        appState == AppState.DEBUG_OPTIONS ||
+                        appState == AppState.MOD_CONFIG
+                    )
                 val sliderPid = synchronized(menuLock) { activeSliderPointerId }
-                if (sliderPid != null && isSettingsState && onSliderTouch != null) {
+                if (sliderPid != null && isSliderState && onSliderTouch != null) {
                     val idx = event.findPointerIndex(sliderPid)
                     if (idx in 0 until event.pointerCount) {
                         onSliderTouch(event.getX(idx), event.getY(idx), MotionEvent.ACTION_MOVE)
@@ -437,7 +443,13 @@ class TouchInputController {
                 }
 
                 if (clickedButton != null) {
-                    if (clickedButton.id == MenuButtonId.SETTINGS_DYNAMIC && onUiButtonClick != null) {
+                    if (
+                        (
+                            clickedButton.id == MenuButtonId.SETTINGS_DYNAMIC ||
+                                clickedButton.id == MenuButtonId.MODS_DYNAMIC ||
+                                clickedButton.id == MenuButtonId.MOD_CONFIG_DYNAMIC
+                            ) && onUiButtonClick != null
+                    ) {
                         onUiButtonClick.invoke(clickedButton)
                     } else {
                         onButtonClick?.invoke(clickedButton.id)

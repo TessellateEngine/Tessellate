@@ -3,6 +3,7 @@ package com.nitrous.tessellate.settings
 import com.nitrous.tessellate.core.AppState
 import com.nitrous.tessellate.core.TessellateEngine
 import com.nitrous.tessellate.item.ItemRegistry
+import com.nitrous.tessellate.logging.TessellateLogcatReader
 import kotlin.math.roundToInt
 
 /**
@@ -17,6 +18,7 @@ object VanillaSettingsRegistrar {
     const val CAT_DEBUG_RENDERING = "debug_rendering"
     const val CAT_PLAYER_CHEATS = "player_cheats"
     const val CAT_DEBUG_ACTIONS = "debug_actions"
+    const val CAT_DEBUG_LOGGING = "debug_logging"
 
     fun registerAll(engine: TessellateEngine, registry: SettingsRegistry) {
         val refs = registry.references
@@ -29,6 +31,7 @@ object VanillaSettingsRegistrar {
         registry.registerCategory(SettingCategory(CAT_DEBUG_RENDERING, "Debug Rendering", screen = SettingScreenTarget.DEBUG_OPTIONS, order = 10))
         registry.registerCategory(SettingCategory(CAT_PLAYER_CHEATS, "Player Cheats", screen = SettingScreenTarget.DEBUG_OPTIONS, order = 20))
         registry.registerCategory(SettingCategory(CAT_DEBUG_ACTIONS, "Debug Actions", screen = SettingScreenTarget.DEBUG_OPTIONS, order = 30))
+        registry.registerCategory(SettingCategory(CAT_DEBUG_LOGGING, "Logging", screen = SettingScreenTarget.DEBUG_OPTIONS, order = 40))
 
         // 2. Register Explicit Non-Reflection References
         refs.registerProperty(
@@ -250,6 +253,29 @@ object VanillaSettingsRegistrar {
             setter = { raw ->
                 val v = raw as Boolean
                 engine.updateAndPersistSettings { it.copy(asyncMeshPrebuild = v) }
+            }
+        )
+
+        refs.registerProperty(
+            id = "Logcat.bufferSize",
+            valueType = ReferenceValueType.NUMBER,
+            getter = { engine.currentSettings.logcatBufferSize.toDouble() },
+            setter = { raw ->
+                val v = (raw as Number).toDouble().roundToInt().coerceIn(
+                    TessellateLogcatReader.MIN_BUFFER_SIZE,
+                    TessellateLogcatReader.MAX_BUFFER_SIZE
+                )
+                engine.updateAndPersistSettings { it.copy(logcatBufferSize = v) }
+            }
+        )
+
+        refs.registerProperty(
+            id = "Logcat.verboseLogging",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.enableVerboseLogging },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(enableVerboseLogging = v) }
             }
         )
 
@@ -729,6 +755,39 @@ object VanillaSettingsRegistrar {
                 persist = false,
                 screen = SettingScreenTarget.DEBUG_OPTIONS,
                 order = 30
+            )
+        )
+
+        // --- Debug Options: Logging ---
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_logcat_buffer_size",
+                label = "Logcat Buffer Size",
+                description = "Maximum filtered log lines retained in memory for Share Logs",
+                controlType = SettingControlType.SLIDER,
+                referenceId = "Logcat.bufferSize",
+                defaultValue = defaults.logcatBufferSize.toDouble(),
+                categoryId = CAT_DEBUG_LOGGING,
+                min = TessellateLogcatReader.MIN_BUFFER_SIZE.toDouble(),
+                max = TessellateLogcatReader.MAX_BUFFER_SIZE.toDouble(),
+                step = 100.0,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 10,
+                valueFormatter = { v -> "${(v as? Number)?.toDouble()?.roundToInt() ?: defaults.logcatBufferSize} lines" }
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_verbose_logging",
+                label = "Enable Verbose Logging",
+                description = "Captures verbose diagnostic log lines in the logcat ring buffer",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Logcat.verboseLogging",
+                defaultValue = defaults.enableVerboseLogging,
+                categoryId = CAT_DEBUG_LOGGING,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 20
             )
         )
     }

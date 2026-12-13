@@ -27,6 +27,8 @@ data class GameSettings(
     var useNativeMemoryPooling: Boolean = false,
     var parallelChunkMeshing: Boolean = false,
     var asyncMeshPrebuild: Boolean = false,
+    var logcatBufferSize: Int = 500,
+    var enableVerboseLogging: Boolean = false,
     var modValues: Map<String, String> = emptyMap()
 ) {
     companion object {

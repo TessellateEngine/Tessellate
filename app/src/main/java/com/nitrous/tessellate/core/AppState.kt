@@ -10,5 +10,7 @@ enum class AppState {
     PLAYING,
     INVENTORY,
     SETTINGS,
-    DEBUG_OPTIONS
+    DEBUG_OPTIONS,
+    MODS,
+    MOD_CONFIG
 }

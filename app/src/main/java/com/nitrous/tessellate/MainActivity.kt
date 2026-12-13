@@ -60,6 +60,10 @@ class MainActivity : ComponentActivity() {
         private set
     lateinit var createWorldSeedEditText: EditText
         private set
+    lateinit var modsSearchEditText: EditText
+        private set
+    lateinit var modConfigEditText: EditText
+        private set
 
     lateinit var watchdogOverlay: WatchdogOverlayController
         private set
@@ -67,6 +71,8 @@ class MainActivity : ComponentActivity() {
         private set
 
     private var isSyncingCreateWorldInputs: Boolean = false
+    private var isSyncingModsSearchInput: Boolean = false
+    private var isSyncingModConfigInput: Boolean = false
     private var lastObservedState: AppState? = null
     private lateinit var backPressedCallback: OnBackPressedCallback
 
@@ -98,6 +104,7 @@ class MainActivity : ComponentActivity() {
 
         buildCommandConsoleOverlay(rootContainer)
         buildCreateWorldInputsOverlay(rootContainer, glView)
+        buildModsInputsOverlay(rootContainer, glView)
         watchdogOverlay = WatchdogOverlayController(
             context = this,
             rootContainer = rootContainer,
@@ -120,8 +127,11 @@ class MainActivity : ComponentActivity() {
             val oldW = oldRight - oldLeft
             val oldH = oldBottom - oldTop
             if (w > 0 && h > 0 && (w != oldW || h != oldH)) {
-                if (glView.engine.currentAppState == AppState.CREATE_WORLD) {
-                    positionCreateWorldInputs()
+                when (glView.engine.currentAppState) {
+                    AppState.CREATE_WORLD -> positionCreateWorldInputs()
+                    AppState.MODS -> positionModsSearchInput()
+                    AppState.MOD_CONFIG -> positionModConfigInput()
+                    else -> Unit
                 }
             }
         }
@@ -138,9 +148,17 @@ class MainActivity : ComponentActivity() {
         }
         glView.engine.onSurfaceLayoutChanged = { _, _ ->
             runOnUiThread {
-                if (glView.engine.currentAppState == AppState.CREATE_WORLD) {
-                    positionCreateWorldInputs()
+                when (glView.engine.currentAppState) {
+                    AppState.CREATE_WORLD -> positionCreateWorldInputs()
+                    AppState.MODS -> positionModsSearchInput()
+                    AppState.MOD_CONFIG -> positionModConfigInput()
+                    else -> Unit
                 }
+            }
+        }
+        glView.engine.onModConfigInputFocusChanged = { focusedKey ->
+            runOnUiThread {
+                syncFocusedModConfigInput(focusedKey)
             }
         }
         glView.engine.onFirstFrameRendered = {
@@ -225,6 +243,40 @@ class MainActivity : ComponentActivity() {
             }
             createWorldNameEditText.visibility = View.GONE
             createWorldSeedEditText.visibility = View.GONE
+        }
+
+        if (state == AppState.MODS && engine != null) {
+            val modsScreen = engine.uiRenderer.modsScreen
+            if (lastObservedState != AppState.MODS) {
+                isSyncingModsSearchInput = true
+                modsSearchEditText.setText(modsScreen.searchQuery)
+                modsSearchEditText.setSelection(modsSearchEditText.text?.length ?: 0)
+                isSyncingModsSearchInput = false
+            }
+            positionModsSearchInput()
+            modsSearchEditText.visibility = View.VISIBLE
+        } else {
+            if (modsSearchEditText.visibility == View.VISIBLE) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(modsSearchEditText.windowToken, 0)
+                modsSearchEditText.clearFocus()
+                engine?.uiRenderer?.modsScreen?.isSearchFocused = false
+                enableImmersiveMode()
+            }
+            modsSearchEditText.visibility = View.GONE
+        }
+
+        if (state == AppState.MOD_CONFIG && engine != null) {
+            syncFocusedModConfigInput(engine.uiRenderer.modConfigScreen.activeInputKey)
+        } else {
+            if (modConfigEditText.visibility == View.VISIBLE) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(modConfigEditText.windowToken, 0)
+                modConfigEditText.clearFocus()
+                engine?.uiRenderer?.modConfigScreen?.clearFocusedInput()
+                enableImmersiveMode()
+            }
+            modConfigEditText.visibility = View.GONE
         }
 
         lastObservedState = state
@@ -385,6 +437,186 @@ class MainActivity : ComponentActivity() {
                 topMargin = seedRect.top.toInt()
             }
         }
+    }
+
+    private fun buildModsInputsOverlay(rootContainer: FrameLayout, glView: TessellateSurfaceView) {
+        val density = resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density + 0.5f).toInt()
+        val pixelTypeface = resolvePixelTypeface()
+        val modsScreen = glView.engine.uiRenderer.modsScreen
+        val modConfigScreen = glView.engine.uiRenderer.modConfigScreen
+        modsScreen.useNativeTextInputs = true
+        modConfigScreen.useNativeTextInputs = true
+
+        fun styleTransparentBridge(editText: EditText, hintRes: Int, tagValue: String) {
+            editText.apply {
+                hint = getString(hintRes)
+                contentDescription = getString(hintRes)
+                tag = tagValue
+                visibility = View.GONE
+                background = null
+                setTextColor(Color.TRANSPARENT)
+                setHintTextColor(Color.TRANSPARENT)
+                highlightColor = Color.TRANSPARENT
+                isCursorVisible = false
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = pixelTypeface
+                isSingleLine = true
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                imeOptions = EditorInfo.IME_ACTION_DONE
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                minHeight = dp(48)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+            }
+        }
+
+        modsSearchEditText = BridgeEditText(this).apply {
+            onSelectionMoved = { pos ->
+                if (!isSyncingModsSearchInput && modsScreen.isSearchFocused) {
+                    modsScreen.setSearchQuery(modsScreen.searchQuery, pos)
+                }
+            }
+        }
+        styleTransparentBridge(modsSearchEditText, R.string.mods_search_hint, "mods_search_input")
+        modsSearchEditText.setOnFocusChangeListener { _, hasFocus ->
+            modsScreen.isSearchFocused = hasFocus
+            modsScreen.refreshMods()
+        }
+        modsSearchEditText.setOnClickListener {
+            modsScreen.isSearchFocused = true
+            modsScreen.setSearchQuery(modsScreen.searchQuery, modsSearchEditText.selectionStart.coerceAtLeast(0))
+        }
+        modsSearchEditText.setOnEditorActionListener { v, actionId, event ->
+            val isEnter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_DONE || isEnter) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(v.windowToken, 0)
+                v.clearFocus()
+                modsScreen.isSearchFocused = false
+                modsScreen.refreshMods()
+                enableImmersiveMode()
+                true
+            } else {
+                false
+            }
+        }
+        modsSearchEditText.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!isSyncingModsSearchInput) {
+                    modsScreen.setSearchQuery(
+                        s?.toString().orEmpty(),
+                        modsSearchEditText.selectionStart.coerceAtLeast(0)
+                    )
+                }
+            }
+        })
+
+        modConfigEditText = BridgeEditText(this).apply {
+            onSelectionMoved = { pos ->
+                val activeKey = modConfigScreen.activeInputKey
+                if (!isSyncingModConfigInput && activeKey != null) {
+                    modConfigScreen.activeCursorIndex = pos
+                }
+            }
+        }
+        styleTransparentBridge(modConfigEditText, R.string.mod_config_input_hint, "mod_config_input")
+        modConfigEditText.setOnEditorActionListener { v, actionId, event ->
+            val isEnter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_DONE || isEnter) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(v.windowToken, 0)
+                v.clearFocus()
+                modConfigScreen.clearFocusedInput()
+                enableImmersiveMode()
+                true
+            } else {
+                false
+            }
+        }
+        modConfigEditText.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val key = modConfigScreen.activeInputKey
+                if (!isSyncingModConfigInput && key != null) {
+                    modConfigScreen.setTextFieldValue(
+                        key = key,
+                        newText = s?.toString().orEmpty(),
+                        cursorPos = modConfigEditText.selectionStart.coerceAtLeast(0)
+                    )
+                }
+            }
+        })
+
+        rootContainer.addView(
+            modsSearchEditText,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+        )
+        rootContainer.addView(
+            modConfigEditText,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    private fun positionModsSearchInput() {
+        val engine = surfaceView?.engine ?: return
+        val rect = engine.uiRenderer.modsScreen.searchBarRect
+        if (!rect.isEmpty) {
+            modsSearchEditText.layoutParams = FrameLayout.LayoutParams(
+                rect.width().toInt().coerceAtLeast(120),
+                rect.height().toInt().coerceAtLeast(48)
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                leftMargin = rect.left.toInt()
+                topMargin = rect.top.toInt()
+            }
+        }
+    }
+
+    private fun positionModConfigInput() {
+        val engine = surfaceView?.engine ?: return
+        val rect = engine.uiRenderer.modConfigScreen.currentSnapshot.activeInputRect
+        if (!rect.isEmpty) {
+            modConfigEditText.layoutParams = FrameLayout.LayoutParams(
+                rect.width().toInt().coerceAtLeast(120),
+                rect.height().toInt().coerceAtLeast(48)
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                leftMargin = rect.left.toInt()
+                topMargin = rect.top.toInt()
+            }
+        }
+    }
+
+    private fun syncFocusedModConfigInput(focusedKey: String?) {
+        val engine = surfaceView?.engine ?: return
+        if (engine.currentAppState != AppState.MOD_CONFIG || focusedKey == null) {
+            if (modConfigEditText.visibility == View.VISIBLE) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(modConfigEditText.windowToken, 0)
+                modConfigEditText.clearFocus()
+                modConfigEditText.visibility = View.GONE
+                enableImmersiveMode()
+            }
+            return
+        }
+        val snap = engine.uiRenderer.modConfigScreen.currentSnapshot
+        isSyncingModConfigInput = true
+        modConfigEditText.inputType = if (snap.activeInputIsNumeric) {
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+        } else {
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        modConfigEditText.setText(snap.activeInputText)
+        modConfigEditText.setSelection(modConfigEditText.text?.length ?: 0)
+        isSyncingModConfigInput = false
+        positionModConfigInput()
+        modConfigEditText.visibility = View.VISIBLE
+        modConfigEditText.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(modConfigEditText, InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun buildCommandConsoleOverlay(rootContainer: FrameLayout) {
@@ -605,6 +837,14 @@ class MainActivity : ComponentActivity() {
             when (engine.currentAppState) {
                 AppState.SETTINGS, AppState.DEBUG_OPTIONS -> {
                     engine.navigateBackFromSettings()
+                    return
+                }
+                AppState.MOD_CONFIG -> {
+                    engine.navigateBackFromModConfig()
+                    return
+                }
+                AppState.MODS -> {
+                    engine.setAppState(AppState.MENU)
                     return
                 }
                 AppState.CREATE_WORLD -> {

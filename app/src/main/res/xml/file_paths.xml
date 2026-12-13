@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="tessellate_external_logs"
+        path="logs/" />
+    <files-path
+        name="tessellate_internal_logs"
+        path="logs/" />
+</paths>

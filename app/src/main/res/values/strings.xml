@@ -7,6 +7,8 @@
     <string name="console_close_cd">Close developer command console</string>
     <string name="create_world_name_hint">New World</string>
     <string name="create_world_seed_hint">Random</string>
+    <string name="mods_search_hint">Search mods…</string>
+    <string name="mod_config_input_hint">Enter value</string>
     <string name="watchdog_badge">LOADING WATCHDOG</string>
     <string name="watchdog_title_froze">TESSELLATE FROZE</string>
     <string name="watchdog_replace_label">Replace</string>

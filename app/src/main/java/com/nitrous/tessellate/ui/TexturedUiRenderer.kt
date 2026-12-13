@@ -60,11 +60,16 @@ class TexturedUiRenderer(
     // Settings screen UI & persistence wiring
     val settingsScreen = SettingsScreen(engine)
 
-    // World Select, Create World, Pause, & Inventory screens
+    // World Select, Create World, Pause, Inventory, Mods & Mod Config screens
     val worldSelectScreen = WorldSelectScreen(context, engine)
     val createWorldScreen = CreateWorldScreen(engine)
     val pauseScreen = PauseScreen(engine)
     val inventoryScreen = InventoryScreen(engine)
+    val modsScreen = ModsScreen(context, engine)
+    val modConfigScreen = ModConfigScreen(context, engine)
+
+    private val modIconTextureHandles = HashMap<String, Int>()
+    private val modIconFailedIds = HashSet<String>()
 
     private data class MainMenuSnapshot(
         val buttons: List<UiButton>,
@@ -81,6 +86,7 @@ class TexturedUiRenderer(
     val multiplayerButton = UiButton(MenuButtonId.MULTIPLAYER, "Multiplayer", enabled = false)
     val settingsButton = UiButton(MenuButtonId.SETTINGS, "Settings", enabled = true)
     val quitButton = UiButton(MenuButtonId.QUIT, "Quit", enabled = true)
+    val modsButton = UiButton(MenuButtonId.MODS, "Mods", enabled = true)
 
     val mainMenuButtons: List<UiButton> = listOf(
         singleplayerButton,
@@ -104,7 +110,7 @@ class TexturedUiRenderer(
 
     @Volatile
     private var mainMenuSnapshot = MainMenuSnapshot(
-        buttons = mainMenuButtons.map { it.copyForSnapshot() },
+        buttons = (mainMenuButtons + modsButton).map { it.copyForSnapshot() },
         titleCenterX = menuTitleCenterX,
         titleCenterY = menuTitleCenterY,
         titleScale = menuTitleScale,
@@ -554,12 +560,15 @@ class TexturedUiRenderer(
         clearInGamePointers()
         synchronized(mainMenuLayoutLock) {
             mainMenuButtons.forEach { it.isHovered = false }
+            modsButton.isHovered = false
             mainMenuSnapshot.buttons.forEach { it.isHovered = false }
         }
         settingsScreen.clearHoverStates()
         worldSelectScreen.clearHoverStates()
         createWorldScreen.clearHoverStates()
         pauseScreen.clearHoverStates()
+        modsScreen.clearHoverStates()
+        modConfigScreen.clearHoverStates()
         if (newState == AppState.WORLD_SELECT) {
             worldSelectScreen.refreshWorlds()
         }
@@ -567,6 +576,9 @@ class TexturedUiRenderer(
             settingsScreen.setScreenTarget(com.nitrous.tessellate.settings.SettingScreenTarget.SETTINGS)
         } else if (newState == AppState.DEBUG_OPTIONS) {
             settingsScreen.setScreenTarget(com.nitrous.tessellate.settings.SettingScreenTarget.DEBUG_OPTIONS)
+        }
+        if (newState == AppState.MODS) {
+            modsScreen.refreshMods()
         }
         if (newState == AppState.INVENTORY) {
             inventoryScreen.onOpened()
@@ -603,6 +615,8 @@ class TexturedUiRenderer(
             AppState.WORLD_SELECT -> worldSelectScreen.buttons
             AppState.CREATE_WORLD -> createWorldScreen.getActiveButtons()
             AppState.SETTINGS, AppState.DEBUG_OPTIONS -> settingsScreen.getInteractiveButtons()
+            AppState.MODS -> modsScreen.getInteractiveButtons()
+            AppState.MOD_CONFIG -> modConfigScreen.getInteractiveButtons()
             AppState.PLAYING -> if (isPaused) pauseScreen.getActiveButtons() else emptyList()
             AppState.INVENTORY -> emptyList()
         }
@@ -612,12 +626,18 @@ class TexturedUiRenderer(
         return settingsScreen.handleSliderTouch(x, y, actionMasked)
     }
 
+    fun handleModConfigSliderTouch(x: Float, y: Float, actionMasked: Int): Boolean {
+        return modConfigScreen.handleSliderTouch(x, y, actionMasked)
+    }
+
     private fun computeLayout(sceneMode: SceneMode = engine.currentSceneMode) {
         computeMainMenuLayout()
         settingsScreen.onSurfaceChanged(screenWidth, screenHeight)
         worldSelectScreen.onSurfaceChanged(screenWidth, screenHeight)
         createWorldScreen.onSurfaceChanged(screenWidth, screenHeight)
         pauseScreen.onSurfaceChanged(screenWidth, screenHeight)
+        modsScreen.onSurfaceChanged(screenWidth, screenHeight)
+        modConfigScreen.onSurfaceChanged(screenWidth, screenHeight)
 
         val isWorld = sceneMode == SceneMode.WORLD
         val worldSlots = buildWorldHotbarSnapshot()
@@ -715,8 +735,13 @@ class TexturedUiRenderer(
                 val top = startY + i * (btnH + gap)
                 mainMenuButtons[i].rect.set(left, top, left + btnW, top + btnH)
             }
+            val modsW = (w * 0.16f).coerceIn(156f, 220f).coerceAtMost((left - 44f).coerceAtLeast(140f))
+            val modsLeft = 28f
+            val modsTop = (h - btnH - 28f).coerceAtLeast(availableTop)
+            modsButton.rect.set(modsLeft, modsTop, modsLeft + modsW, modsTop + btnH)
+
             mainMenuSnapshot = MainMenuSnapshot(
-                buttons = mainMenuButtons.map { it.copyForSnapshot() },
+                buttons = (mainMenuButtons + modsButton).map { it.copyForSnapshot() },
                 titleCenterX = menuTitleCenterX,
                 titleCenterY = menuTitleCenterY,
                 titleScale = menuTitleScale,
@@ -795,6 +820,8 @@ class TexturedUiRenderer(
             AppState.WORLD_SELECT -> renderWorldSelectMenu(shader, pipeline)
             AppState.CREATE_WORLD -> renderCreateWorldMenu(shader, pipeline)
             AppState.SETTINGS, AppState.DEBUG_OPTIONS -> renderSettingsMenu(shader, pipeline)
+            AppState.MODS -> renderModsMenu(shader, pipeline)
+            AppState.MOD_CONFIG -> renderModConfigMenu(shader, pipeline)
             AppState.INVENTORY -> renderInventoryOverlay(shader, pipeline)
             AppState.PLAYING -> {
                 if (isPaused) {
@@ -831,6 +858,50 @@ class TexturedUiRenderer(
         // Centered vertical stack of UI_gui_widgets.png buttons
         for (button in snap.buttons) {
             drawWidgetButton(shader, pipeline, button, snap.buttonFontScale)
+        }
+
+        val restartBanner = engine.modRegistry.restartBannerMessage
+        if (!restartBanner.isNullOrBlank()) {
+            val bannerY = ((snap.buttons.firstOrNull()?.rect?.top ?: (snap.titleCenterY + 60f)) - 26f)
+                .coerceAtLeast(snap.titleCenterY + 24f)
+            val pillW = (bitmapFontRenderer.measureWidth(restartBanner, 2) + 28f).coerceAtLeast(220f)
+            drawQuad(
+                shader = shader,
+                x = snap.titleCenterX - pillW * 0.5f,
+                y = bannerY - 16f,
+                width = pillW,
+                height = 32f,
+                r = 0.14f,
+                g = 0.11f,
+                b = 0.05f,
+                a = 0.88f
+            )
+            drawOutline(
+                shader = shader,
+                x = snap.titleCenterX - pillW * 0.5f,
+                y = bannerY - 16f,
+                width = pillW,
+                height = 32f,
+                borderThickness = 2f,
+                r = 1.0f,
+                g = 0.78f,
+                b = 0.28f,
+                a = 0.95f
+            )
+            bitmapFontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = restartBanner,
+                centerX = snap.titleCenterX,
+                centerY = bannerY,
+                scale = 2,
+                r = 1.0f,
+                g = 0.84f,
+                b = 0.36f,
+                a = 1f,
+                shadow = true
+            )
         }
     }
 
@@ -885,6 +956,156 @@ class TexturedUiRenderer(
                 )
             }
         )
+    }
+
+    private fun renderModsMenu(shader: Shader, pipeline: com.nitrous.tessellate.core.ITexturePipeline) {
+        modsScreen.render(
+            shader = shader,
+            orthoMatrix = orthoMatrix,
+            quadVaoId = quadVaoId,
+            fontRenderer = bitmapFontRenderer,
+            drawButtonFn = { button, fontScale ->
+                drawWidgetButton(shader, pipeline, button, fontScale)
+            },
+            drawPanelFn = { panelRect ->
+                drawMenuPanel(shader, panelRect)
+            },
+            drawQuadFn = { x, y, w, h, r, g, b, a ->
+                drawQuad(shader, x, y, w, h, r, g, b, a)
+            },
+            drawOutlineFn = { x, y, w, h, thickness, r, g, b, a ->
+                drawOutline(shader, x, y, w, h, thickness, r, g, b, a)
+            },
+            drawInputBoxFn = { rect, text, placeholder, isFocused, cursorPos ->
+                drawTextInputBox(
+                    shader = shader,
+                    rect = rect,
+                    text = text,
+                    placeholder = placeholder,
+                    isFocused = isFocused,
+                    cursorPos = cursorPos,
+                    fontScale = 2
+                )
+            },
+            drawModIconFn = { modId, iconBytes, rect, desaturated, alpha ->
+                drawModIcon(shader, modId, iconBytes, rect, desaturated, alpha)
+            }
+        )
+    }
+
+    private fun renderModConfigMenu(shader: Shader, pipeline: com.nitrous.tessellate.core.ITexturePipeline) {
+        modConfigScreen.render(
+            shader = shader,
+            orthoMatrix = orthoMatrix,
+            quadVaoId = quadVaoId,
+            fontRenderer = bitmapFontRenderer,
+            drawButtonFn = { button, fontScale ->
+                drawWidgetButton(shader, pipeline, button, fontScale)
+            },
+            drawPanelFn = { panelRect ->
+                drawMenuPanel(shader, panelRect)
+            },
+            drawSliderTrackFn = { rect, fraction ->
+                drawSettingsSliderBar(shader, pipeline, rect, fraction)
+            },
+            drawInputBoxFn = { rect, text, placeholder, isFocused, cursorPos ->
+                drawTextInputBox(
+                    shader = shader,
+                    rect = rect,
+                    text = text,
+                    placeholder = placeholder,
+                    isFocused = isFocused,
+                    cursorPos = cursorPos,
+                    fontScale = 2
+                )
+            }
+        )
+    }
+
+    private fun drawModIcon(
+        shader: Shader,
+        modId: String,
+        iconBytes: ByteArray?,
+        rect: RectF,
+        desaturated: Boolean,
+        alpha: Float
+    ) {
+        val handle = resolveModIconTextureHandle(modId, iconBytes)
+        if (handle != 0) {
+            drawTexturedSubQuad(
+                shader = shader,
+                textureHandle = handle,
+                x = rect.left,
+                y = rect.top,
+                width = rect.width(),
+                height = rect.height(),
+                u1 = 0f, v1 = 0f, u2 = 1f, v2 = 1f,
+                r = 1f, g = 1f, b = 1f, a = alpha,
+                whiteOverlay = false,
+                forceNearest = true,
+                hslShiftH = 0f,
+                hslShiftS = if (desaturated) -100f else 0f,
+                hslShiftL = 0f
+            )
+        } else {
+            val bg = if (desaturated) 0.22f else 0.16f
+            drawQuad(shader, rect.left, rect.top, rect.width(), rect.height(), bg, if (desaturated) 0.22f else 0.26f, if (desaturated) 0.23f else 0.20f, alpha)
+            drawOutline(shader, rect.left, rect.top, rect.width(), rect.height(), 1.5f, 0.45f, if (desaturated) 0.45f else 0.70f, if (desaturated) 0.45f else 0.52f, alpha)
+            val letter = modId.firstOrNull()?.uppercase() ?: "M"
+            bitmapFontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = letter,
+                centerX = rect.centerX(),
+                centerY = rect.centerY(),
+                scale = 2,
+                r = if (desaturated) 0.65f else 0.85f,
+                g = if (desaturated) 0.65f else 0.98f,
+                b = if (desaturated) 0.65f else 0.88f,
+                a = alpha,
+                shadow = true
+            )
+        }
+    }
+
+    private fun resolveModIconTextureHandle(modId: String, iconBytes: ByteArray?): Int {
+        if (iconBytes == null || iconBytes.isEmpty()) return 0
+        modIconTextureHandles[modId]?.let { return it }
+        if (modIconFailedIds.contains(modId)) return 0
+
+        val opts = android.graphics.BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bmp = try {
+            android.graphics.BitmapFactory.decodeByteArray(iconBytes, 0, iconBytes.size, opts)
+        } catch (_: Throwable) {
+            null
+        }
+        if (bmp == null) {
+            modIconFailedIds.add(modId)
+            return 0
+        }
+
+        val tex = IntArray(1)
+        GLES30.glGenTextures(1, tex, 0)
+        val handle = tex[0]
+        if (handle == 0) {
+            bmp.recycle()
+            return 0
+        }
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        bmp.recycle()
+
+        modIconTextureHandles[modId] = handle
+        return handle
     }
 
     private fun renderPauseMenu(shader: Shader, pipeline: com.nitrous.tessellate.core.ITexturePipeline) {
@@ -2113,6 +2334,13 @@ class TexturedUiRenderer(
             hudTextureHandle = 0
             hudTextureAllocated = false
         }
+
+        if (modIconTextureHandles.isNotEmpty()) {
+            val arr = modIconTextureHandles.values.toIntArray()
+            GLES30.glDeleteTextures(arr.size, arr, 0)
+            modIconTextureHandles.clear()
+        }
+        modIconFailedIds.clear()
 
         hudCanvas = null
         hudBitmap?.let { if (!it.isRecycled) it.recycle() }

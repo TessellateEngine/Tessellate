@@ -52,6 +52,7 @@ class LuaModRuntime(
 ) {
     private val modGlobals = ConcurrentHashMap<String, Globals>()
     private val modErrors = ConcurrentHashMap<String, MutableList<String>>()
+    private val modManifestPermissions = ConcurrentHashMap<String, ModManifestPermissions>()
 
     /**
      * Scans `Android/data/com.nitrous.tessellate/files/mods/` for mod subdirectories
@@ -59,11 +60,20 @@ class LuaModRuntime(
      */
     fun loadModsFromDisk(): List<ModLoadResult> {
         val modsDir = File(WorldSaveManager.getBaseFilesDir(engine.appContext), "mods")
+        return loadLegacyFoldersExcluding(modsDir, emptySet())
+    }
+
+    internal fun loadLegacyFoldersExcluding(
+        modsDir: File,
+        excludedFolderPaths: Set<String>
+    ): List<ModLoadResult> {
         if (!modsDir.exists() || !modsDir.isDirectory) return emptyList()
 
         val modDirs = modsDir.listFiles { f -> f.isDirectory }?.sortedBy { it.name }.orEmpty()
         val results = mutableListOf<ModLoadResult>()
         for (dir in modDirs) {
+            if (excludedFolderPaths.contains(dir.absolutePath)) continue
+            if (dir.name.startsWith(".")) continue
             val luaFiles = dir.listFiles { f -> f.isFile && f.name.endsWith(".lua", ignoreCase = true) }
                 ?.sortedWith(compareBy<File> { it.name != "init.lua" }.thenBy { it.name })
                 .orEmpty()
@@ -94,7 +104,8 @@ class LuaModRuntime(
         luaSource: String,
         permissionsYml: String? = null,
         displayName: String = modId,
-        autoApproveDeclared: Boolean = false
+        autoApproveDeclared: Boolean = false,
+        manifestPermissions: ModManifestPermissions? = null
     ): ModLoadResult {
         val cleanModId = modId.trim()
         require(cleanModId.isNotEmpty()) { "modId must not be blank" }
@@ -103,6 +114,11 @@ class LuaModRuntime(
         settingsRegistry.unregisterMod(cleanModId)
         val errors = mutableListOf<String>()
         modErrors[cleanModId] = errors
+        if (manifestPermissions != null) {
+            modManifestPermissions[cleanModId] = manifestPermissions
+        } else {
+            modManifestPermissions.remove(cleanModId)
+        }
 
         val permRecord = permissionManager.inspectAndRegisterMod(
             modId = cleanModId,
@@ -657,7 +673,9 @@ class LuaModRuntime(
 
     fun getModErrors(modId: String): List<String> = modErrors[modId]?.toList().orEmpty()
 
+    fun getManifestPermissions(modId: String): ModManifestPermissions? = modManifestPermissions[modId]
+
     companion object {
-        private const val TAG = "LuaModRuntime"
+        private const val TAG = "ModLoader.Lua"
     }
 }

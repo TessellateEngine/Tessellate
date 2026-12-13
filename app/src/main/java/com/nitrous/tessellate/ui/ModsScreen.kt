@@ -1,0 +1,977 @@
+package com.nitrous.tessellate.ui
+
+import android.content.Context
+import android.graphics.RectF
+import com.nitrous.tessellate.core.AppState
+import com.nitrous.tessellate.core.TessellateEngine
+import com.nitrous.tessellate.graphics.Shader
+import com.nitrous.tessellate.modding.LoadedMod
+import com.nitrous.tessellate.modding.ModRegistry
+
+/**
+ * Immutable snapshot of a single mod row in the Left Panel of [ModsScreen].
+ */
+data class ModListItemSnapshot(
+    val mod: LoadedMod,
+    val rowButton: UiButton,
+    val iconRect: RectF,
+    val isSelected: Boolean,
+    val isDisabled: Boolean,
+    val isError: Boolean,
+    val alpha: Float,
+    val isIconDesaturated: Boolean,
+    val hasErrorBadge: Boolean
+)
+
+/**
+ * Immutable snapshot of the Right Panel details for the currently selected mod.
+ */
+data class ModDetailsSnapshot(
+    val mod: LoadedMod,
+    val titleText: String,
+    val subtitleText: String,
+    val authorText: String,
+    val statusText: String,
+    val isError: Boolean,
+    val missingDependencyLines: List<String>,
+    val descriptionLines: List<String>,
+    val toggleButton: UiButton,
+    val configButton: UiButton?,
+    val linkButtons: List<Pair<String, UiButton>>
+)
+
+/**
+ * Immutable render snapshot for [ModsScreen], atomically swapped for GL-thread rendering.
+ */
+data class ModsRenderSnapshot(
+    val titleCenterX: Float,
+    val titleCenterY: Float,
+    val titleScale: Int,
+    val buttonFontScale: Int,
+    val leftPanelRect: RectF,
+    val rightPanelRect: RectF,
+    val searchBarRect: RectF,
+    val searchQuery: String,
+    val isSearchFocused: Boolean,
+    val searchCursorIndex: Int,
+    val rows: List<ModListItemSnapshot>,
+    val totalFilteredCount: Int,
+    val scrollUpButton: UiButton?,
+    val scrollDownButton: UiButton?,
+    val details: ModDetailsSnapshot?,
+    val restartBannerText: String?,
+    val statusBannerText: String?,
+    val backButton: UiButton,
+    val openModsFolderButton: UiButton,
+    val shareLogsButton: UiButton,
+    val interactiveButtons: List<UiButton>
+)
+
+/**
+ * Forge-inspired Mod Menu UI (TDD-028B):
+ * - Split screen with Left Panel (real-time Search Bar + scrollable mod list)
+ *   and Right Panel (mod details, missing dependency diagnostics, Config button, clickable links)
+ * - Bottom bar with Back, Open Mods Folder, and Share Logs.
+ */
+class ModsScreen(
+    private val context: Context,
+    private val engine: TessellateEngine
+) {
+    private val layoutLock = Any()
+
+    val backButton = UiButton(MenuButtonId.MODS_BACK, "Back", enabled = true)
+    val openModsFolderButton = UiButton(MenuButtonId.MODS_OPEN_FOLDER, "Open Mods Folder", enabled = true)
+    val shareLogsButton = UiButton(MenuButtonId.MODS_SHARE_LOGS, "Share Logs", enabled = true)
+
+    private val scrollUpButton = UiButton(MenuButtonId.MODS_DYNAMIC, "^", actionKey = "scroll_up")
+    private val scrollDownButton = UiButton(MenuButtonId.MODS_DYNAMIC, "v", actionKey = "scroll_down")
+    private val searchFocusButton = UiButton(MenuButtonId.MODS_DYNAMIC, "", actionKey = "focus_search")
+
+    val searchBarRect = RectF()
+    val leftPanelRect = RectF()
+    val rightPanelRect = RectF()
+
+    @Volatile
+    var useNativeTextInputs: Boolean = false
+
+    @Volatile
+    var searchQuery: String = ""
+        private set
+
+    @Volatile
+    var isSearchFocused: Boolean = false
+
+    @Volatile
+    var searchCursorIndex: Int = 0
+
+    @Volatile
+    var selectedModId: String? = null
+        private set
+
+    @Volatile
+    var statusBannerText: String? = null
+        private set
+
+    private var surfaceWidth: Int = 1920
+    private var surfaceHeight: Int = 1080
+    private var scrollOffsetRows: Int = 0
+    private var maxVisibleRows: Int = 5
+
+    @Volatile
+    var currentSnapshot = ModsRenderSnapshot(
+        titleCenterX = 960f,
+        titleCenterY = 48f,
+        titleScale = 3,
+        buttonFontScale = 2,
+        leftPanelRect = RectF(),
+        rightPanelRect = RectF(),
+        searchBarRect = RectF(),
+        searchQuery = "",
+        isSearchFocused = false,
+        searchCursorIndex = 0,
+        rows = emptyList(),
+        totalFilteredCount = 0,
+        scrollUpButton = null,
+        scrollDownButton = null,
+        details = null,
+        restartBannerText = null,
+        statusBannerText = null,
+        backButton = backButton.copyForSnapshot(),
+        openModsFolderButton = openModsFolderButton.copyForSnapshot(),
+        shareLogsButton = shareLogsButton.copyForSnapshot(),
+        interactiveButtons = emptyList()
+    )
+        private set
+
+    fun getInteractiveButtons(): List<UiButton> = currentSnapshot.interactiveButtons
+
+    fun onOpened() {
+        synchronized(layoutLock) {
+            statusBannerText = null
+            isSearchFocused = false
+            scrollOffsetRows = 0
+            rebuildLayoutLocked()
+        }
+    }
+
+    fun refreshMods() {
+        synchronized(layoutLock) {
+            rebuildLayoutLocked()
+        }
+    }
+
+    fun setSearchQuery(query: String, cursorPos: Int = query.length) {
+        synchronized(layoutLock) {
+            if (searchQuery != query) {
+                searchQuery = query
+                scrollOffsetRows = 0
+            }
+            searchCursorIndex = cursorPos.coerceIn(0, query.length)
+            rebuildLayoutLocked()
+        }
+    }
+
+    fun selectMod(modId: String) {
+        synchronized(layoutLock) {
+            selectedModId = modId
+            statusBannerText = null
+            rebuildLayoutLocked()
+        }
+    }
+
+    fun onSurfaceChanged(width: Int, height: Int) {
+        synchronized(layoutLock) {
+            surfaceWidth = width.coerceAtLeast(1)
+            surfaceHeight = height.coerceAtLeast(1)
+            rebuildLayoutLocked()
+        }
+    }
+
+    fun clearHoverStates() {
+        synchronized(layoutLock) {
+            currentSnapshot.interactiveButtons.forEach { it.isHovered = false }
+            backButton.isHovered = false
+            openModsFolderButton.isHovered = false
+            shareLogsButton.isHovered = false
+            scrollUpButton.isHovered = false
+            scrollDownButton.isHovered = false
+            searchFocusButton.isHovered = false
+        }
+    }
+
+    private fun rebuildLayoutLocked() {
+        val w = surfaceWidth.toFloat().coerceAtLeast(1f)
+        val h = surfaceHeight.toFloat().coerceAtLeast(1f)
+
+        val titleScale = if (h >= 780f && w >= 1200f) 4 else 3
+        val buttonFontScale = 2
+        val titleCenterX = w * 0.5f
+        val titleCenterY = (h * 0.068f).coerceAtLeast(32f)
+
+        val marginX = (w * 0.035f).coerceIn(24f, 64f)
+        val panelGap = (w * 0.02f).coerceIn(16f, 32f)
+        val footerHeight = (h * 0.085f).coerceIn(48f, 60f)
+        val footerBottom = h - 18f
+        val footerTop = footerBottom - footerHeight
+
+        val restartBanner = engine.modRegistry.restartBannerMessage
+        val activeStatus = statusBannerText?.takeIf { it.isNotBlank() }
+        val hasBanner = restartBanner != null || activeStatus != null
+        val bannerSpace = if (hasBanner) 38f else 0f
+
+        val bodyTop = (titleCenterY + 34f).coerceAtLeast(64f)
+        val bodyBottom = (footerTop - bannerSpace - 14f).coerceAtLeast(bodyTop + 160f)
+
+        val totalBodyWidth = (w - marginX * 2f).coerceAtLeast(480f)
+        val leftWidth = (totalBodyWidth * 0.40f).coerceAtLeast(240f)
+        leftPanelRect.set(marginX, bodyTop, marginX + leftWidth, bodyBottom)
+        rightPanelRect.set(leftPanelRect.right + panelGap, bodyTop, w - marginX, bodyBottom)
+
+        // Left Panel: Search bar + scrollable mod list
+        val pad = 12f
+        val searchHeight = 48f
+        searchBarRect.set(
+            leftPanelRect.left + pad,
+            leftPanelRect.top + pad,
+            leftPanelRect.right - pad,
+            leftPanelRect.top + pad + searchHeight
+        )
+        searchFocusButton.rect.set(searchBarRect)
+
+        val allMods = engine.modRegistry.mods
+        val q = searchQuery.trim()
+        val filteredMods = if (q.isEmpty()) {
+            allMods
+        } else {
+            allMods.filter { mod ->
+                mod.manifest.name.contains(q, ignoreCase = true) ||
+                    mod.manifest.author.contains(q, ignoreCase = true)
+            }
+        }
+
+        if (filteredMods.isEmpty()) {
+            selectedModId = null
+        } else if (selectedModId == null || filteredMods.none { it.manifest.id == selectedModId }) {
+            selectedModId = filteredMods.first().manifest.id
+        }
+
+        val listTop = searchBarRect.bottom + 10f
+        val listBottom = leftPanelRect.bottom - pad
+        val rowHeight = 64f
+        val rowGap = 8f
+        val stride = rowHeight + rowGap
+        val availListH = (listBottom - listTop).coerceAtLeast(rowHeight)
+        maxVisibleRows = ((availListH + rowGap) / stride).toInt().coerceIn(1, 10)
+
+        val maxScroll = (filteredMods.size - maxVisibleRows).coerceAtLeast(0)
+        scrollOffsetRows = scrollOffsetRows.coerceIn(0, maxScroll)
+
+        val hasScrollbar = filteredMods.size > maxVisibleRows
+        val scrollColW = if (hasScrollbar) 52f else 0f
+        val rowRight = (leftPanelRect.right - pad - if (hasScrollbar) scrollColW + 6f else 0f)
+            .coerceAtLeast(leftPanelRect.left + pad + 140f)
+
+        val visibleMods = filteredMods.drop(scrollOffsetRows).take(maxVisibleRows)
+        val rowSnapshots = mutableListOf<ModListItemSnapshot>()
+        val interactive = mutableListOf<UiButton>()
+
+        if (!useNativeTextInputs) {
+            interactive.add(searchFocusButton.copyForSnapshot().apply { isHovered = false })
+        }
+
+        for ((idx, mod) in visibleMods.withIndex()) {
+            val rTop = listTop + idx * stride
+            val rBottom = rTop + rowHeight
+            val isDisabled = !mod.isEnabled || mod.status == com.nitrous.tessellate.modding.ModStatus.DISABLED
+            val isError = mod.status.isErrorStatus()
+            val isSelected = (mod.manifest.id == selectedModId)
+            val rowBtn = UiButton(
+                id = MenuButtonId.MODS_DYNAMIC,
+                label = mod.manifest.name,
+                enabled = true,
+                isSelected = isSelected,
+                actionKey = "select:${mod.manifest.id}"
+            ).apply {
+                rect.set(leftPanelRect.left + pad, rTop, rowRight, rBottom)
+            }
+            val iconDim = (rowHeight - 12f).coerceIn(32f, 52f)
+            val iconRect = RectF(
+                rowBtn.rect.left + 8f,
+                rowBtn.rect.centerY() - iconDim * 0.5f,
+                rowBtn.rect.left + 8f + iconDim,
+                rowBtn.rect.centerY() + iconDim * 0.5f
+            )
+            rowSnapshots.add(
+                ModListItemSnapshot(
+                    mod = mod,
+                    rowButton = rowBtn,
+                    iconRect = iconRect,
+                    isSelected = isSelected,
+                    isDisabled = isDisabled,
+                    isError = isError,
+                    alpha = if (isDisabled) 0.5f else 1.0f,
+                    isIconDesaturated = isDisabled,
+                    hasErrorBadge = isError
+                )
+            )
+            interactive.add(rowBtn)
+        }
+
+        var scrollUpSnap: UiButton? = null
+        var scrollDownSnap: UiButton? = null
+        if (hasScrollbar) {
+            val scrollLeft = rowRight + 6f
+            val scrollSize = 48f
+            scrollUpButton.enabled = scrollOffsetRows > 0
+            scrollUpButton.rect.set(scrollLeft, listTop, scrollLeft + scrollSize, listTop + scrollSize)
+            scrollDownButton.enabled = scrollOffsetRows < maxScroll
+            scrollDownButton.rect.set(scrollLeft, listBottom - scrollSize, scrollLeft + scrollSize, listBottom)
+            scrollUpSnap = scrollUpButton.copyForSnapshot().apply { isHovered = false }
+            scrollDownSnap = scrollDownButton.copyForSnapshot().apply { isHovered = false }
+            interactive.add(scrollUpSnap)
+            interactive.add(scrollDownSnap)
+        } else {
+            scrollUpButton.rect.setEmpty()
+            scrollDownButton.rect.setEmpty()
+        }
+
+        // Right Panel: Details for selected mod
+        val selectedMod = filteredMods.firstOrNull { it.manifest.id == selectedModId }
+        val detailsSnapshot = selectedMod?.let { mod ->
+            buildDetailsSnapshotLocked(mod, rightPanelRect, buttonFontScale, interactive)
+        }
+
+        // Bottom Bar: Back, Open Mods Folder, Share Logs (>=48dp height)
+        val btnGap = 16f
+        val barWidth = (w - marginX * 2f).coerceAtLeast(480f)
+        val backW = (barWidth * 0.22f).coerceIn(150f, 240f)
+        val folderW = (barWidth * 0.36f).coerceIn(240f, 380f)
+        val logsW = (barWidth * 0.28f).coerceIn(190f, 300f)
+        val totalBarW = backW + folderW + logsW + btnGap * 2f
+        val startX = (w - totalBarW) * 0.5f
+
+        backButton.rect.set(startX, footerTop, startX + backW, footerBottom)
+        openModsFolderButton.rect.set(backButton.rect.right + btnGap, footerTop, backButton.rect.right + btnGap + folderW, footerBottom)
+        shareLogsButton.rect.set(openModsFolderButton.rect.right + btnGap, footerTop, openModsFolderButton.rect.right + btnGap + logsW, footerBottom)
+
+        val backSnap = backButton.copyForSnapshot().apply { isHovered = false }
+        val folderSnap = openModsFolderButton.copyForSnapshot().apply { isHovered = false }
+        val logsSnap = shareLogsButton.copyForSnapshot().apply { isHovered = false }
+        interactive.add(backSnap)
+        interactive.add(folderSnap)
+        interactive.add(logsSnap)
+
+        currentSnapshot = ModsRenderSnapshot(
+            titleCenterX = titleCenterX,
+            titleCenterY = titleCenterY,
+            titleScale = titleScale,
+            buttonFontScale = buttonFontScale,
+            leftPanelRect = RectF(leftPanelRect),
+            rightPanelRect = RectF(rightPanelRect),
+            searchBarRect = RectF(searchBarRect),
+            searchQuery = searchQuery,
+            isSearchFocused = isSearchFocused,
+            searchCursorIndex = searchCursorIndex,
+            rows = rowSnapshots,
+            totalFilteredCount = filteredMods.size,
+            scrollUpButton = scrollUpSnap,
+            scrollDownButton = scrollDownSnap,
+            details = detailsSnapshot,
+            restartBannerText = restartBanner,
+            statusBannerText = activeStatus,
+            backButton = backSnap,
+            openModsFolderButton = folderSnap,
+            shareLogsButton = logsSnap,
+            interactiveButtons = interactive.toList()
+        )
+    }
+
+    private fun buildDetailsSnapshotLocked(
+        mod: LoadedMod,
+        panel: RectF,
+        fontScale: Int,
+        interactive: MutableList<UiButton>
+    ): ModDetailsSnapshot {
+        val pad = 18f
+        val innerLeft = panel.left + pad
+        val innerRight = panel.right - pad
+        val innerWidth = (innerRight - innerLeft).coerceAtLeast(180f)
+
+        val btnH = 48f
+        val btnGap = 12f
+        val actionTop = panel.top + pad
+        val toggleW = (innerWidth * 0.38f).coerceIn(160f, 230f)
+        val configW = (innerWidth * 0.30f).coerceIn(130f, 190f)
+
+        val toggleBtn = UiButton(
+            id = MenuButtonId.MODS_DYNAMIC,
+            label = if (mod.isEnabled) "Enabled: ON" else "Enabled: OFF",
+            enabled = true,
+            actionKey = "toggle:${mod.manifest.id}"
+        ).apply {
+            rect.set(innerRight - toggleW, actionTop, innerRight, actionTop + btnH)
+        }
+        interactive.add(toggleBtn)
+
+        var configBtn: UiButton? = null
+        if (mod.hasConfigJson) {
+            val cfgRight = toggleBtn.rect.left - btnGap
+            configBtn = UiButton(
+                id = MenuButtonId.MODS_DYNAMIC,
+                label = "Config",
+                enabled = true,
+                actionKey = "config:${mod.manifest.id}"
+            ).apply {
+                rect.set((cfgRight - configW).coerceAtLeast(innerLeft), actionTop, cfgRight, actionTop + btnH)
+            }
+            interactive.add(configBtn)
+        }
+
+        val isError = mod.status.isErrorStatus()
+        val missingLines = mutableListOf<String>()
+        if (isError) {
+            if (mod.missingDependencies.isNotEmpty()) {
+                missingLines.add("Missing dependencies:")
+                val allMods = engine.modRegistry.mods.associateBy { it.manifest.id }
+                for (depId in mod.missingDependencies) {
+                    val depName = allMods[depId]?.manifest?.name
+                    val label = if (depName != null && depName != depId) {
+                        "- $depName ($depId) [Disabled]"
+                    } else {
+                        "- $depId [Missing]"
+                    }
+                    missingLines.add(label)
+                }
+            }
+            mod.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                if (!missingLines.contains(err)) {
+                    missingLines.add(err)
+                }
+            }
+        }
+
+        val fontRenderer = engine.uiRenderer.bitmapFontRenderer
+        val rawDesc = mod.manifest.description.ifBlank { "No description provided." }
+        val wrappedDesc = wrapText(rawDesc, innerWidth - 8f, fontScale, fontRenderer).take(5)
+
+        // Clickable link buttons at the bottom of the right panel
+        val linkButtons = mutableListOf<Pair<String, UiButton>>()
+        val linkEntries = mod.manifest.links.entries.toList().take(3)
+        if (linkEntries.isNotEmpty()) {
+            val linkBtnH = 48f
+            val linkGap = 8f
+            val totalLinksH = linkEntries.size * linkBtnH + (linkEntries.size - 1) * linkGap
+            val firstLinkTop = (panel.bottom - pad - totalLinksH).coerceAtLeast(panel.top + 160f)
+            for ((idx, entry) in linkEntries.withIndex()) {
+                val top = firstLinkTop + idx * (linkBtnH + linkGap)
+                if (top + linkBtnH > panel.bottom - 6f) break
+                val labelText = "${entry.key.replaceFirstChar { it.uppercase() }}: ${entry.value}"
+                val truncated = truncateToWidth(labelText, innerWidth - 28f, fontScale, fontRenderer)
+                val linkBtn = UiButton(
+                    id = MenuButtonId.MODS_DYNAMIC,
+                    label = truncated,
+                    enabled = true,
+                    actionKey = "link:${entry.value}"
+                ).apply {
+                    rect.set(innerLeft, top, innerRight, top + linkBtnH)
+                }
+                linkButtons.add(entry.value to linkBtn)
+                interactive.add(linkBtn)
+            }
+        }
+
+        val statusLabel = when (mod.status) {
+            com.nitrous.tessellate.modding.ModStatus.LOADED -> if (mod.isEnabled) "Active" else "Pending Disable (Restart)"
+            com.nitrous.tessellate.modding.ModStatus.DISABLED -> "Disabled"
+            com.nitrous.tessellate.modding.ModStatus.ERROR_MISSING_DEPENDENCY -> "Missing Dependency"
+            com.nitrous.tessellate.modding.ModStatus.ERROR_CYCLIC_DEPENDENCY -> "Cyclic Dependency"
+            com.nitrous.tessellate.modding.ModStatus.ERROR_INVALID_MANIFEST -> "Invalid Manifest"
+            com.nitrous.tessellate.modding.ModStatus.ERROR_DUPLICATE_ID -> "Duplicate ID"
+            com.nitrous.tessellate.modding.ModStatus.ERROR_LOAD_FAILED -> "Load Failed"
+        }
+
+        return ModDetailsSnapshot(
+            mod = mod,
+            titleText = mod.manifest.name,
+            subtitleText = "v${mod.manifest.version}  [${mod.format.name}]",
+            authorText = "Author: ${mod.manifest.author}",
+            statusText = "Status: $statusLabel",
+            isError = isError,
+            missingDependencyLines = missingLines,
+            descriptionLines = wrappedDesc,
+            toggleButton = toggleBtn,
+            configButton = configBtn,
+            linkButtons = linkButtons
+        )
+    }
+
+    fun handleButtonClick(button: UiButton): Boolean {
+        return when (button.id) {
+            MenuButtonId.MODS_BACK,
+            MenuButtonId.MODS_OPEN_FOLDER,
+            MenuButtonId.MODS_SHARE_LOGS -> handleButtonClick(button.id)
+            MenuButtonId.MODS_DYNAMIC -> {
+                val key = button.actionKey ?: return false
+                handleDynamicAction(key)
+            }
+            else -> false
+        }
+    }
+
+    fun handleButtonClick(id: MenuButtonId): Boolean {
+        return when (id) {
+            MenuButtonId.MODS_BACK -> {
+                synchronized(layoutLock) {
+                    isSearchFocused = false
+                    statusBannerText = null
+                }
+                engine.setAppState(AppState.MENU)
+                true
+            }
+            MenuButtonId.MODS_OPEN_FOLDER -> {
+                val res = engine.openModsFolder()
+                synchronized(layoutLock) {
+                    statusBannerText = res.message
+                    rebuildLayoutLocked()
+                }
+                true
+            }
+            MenuButtonId.MODS_SHARE_LOGS -> {
+                val res = engine.shareLogs()
+                synchronized(layoutLock) {
+                    statusBannerText = res.message
+                    rebuildLayoutLocked()
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun handleDynamicAction(key: String): Boolean {
+        return when {
+            key == "focus_search" -> {
+                synchronized(layoutLock) {
+                    isSearchFocused = true
+                    rebuildLayoutLocked()
+                }
+                true
+            }
+            key == "scroll_up" -> {
+                synchronized(layoutLock) {
+                    scrollOffsetRows = (scrollOffsetRows - 1).coerceAtLeast(0)
+                    rebuildLayoutLocked()
+                }
+                true
+            }
+            key == "scroll_down" -> {
+                synchronized(layoutLock) {
+                    scrollOffsetRows++
+                    rebuildLayoutLocked()
+                }
+                true
+            }
+            key.startsWith("select:") -> {
+                selectMod(key.removePrefix("select:"))
+                true
+            }
+            key.startsWith("toggle:") -> {
+                val id = key.removePrefix("toggle:")
+                val current = engine.modRegistry.getMod(id) ?: return false
+                engine.toggleMod(id, !current.isEnabled)
+                synchronized(layoutLock) {
+                    statusBannerText = if (engine.modRegistry.restartRequired) {
+                        ModRegistry.RESTART_REQUIRED_BANNER
+                    } else {
+                        "Updated ${current.manifest.name}"
+                    }
+                    rebuildLayoutLocked()
+                }
+                true
+            }
+            key.startsWith("config:") -> {
+                val id = key.removePrefix("config:")
+                val mod = engine.modRegistry.getMod(id) ?: return false
+                if (!mod.hasConfigJson) return false
+                engine.openModConfigScreen(mod)
+                true
+            }
+            key.startsWith("link:") -> {
+                val url = key.removePrefix("link:")
+                val res = engine.openModExternalLink(url)
+                synchronized(layoutLock) {
+                    statusBannerText = res.message
+                    rebuildLayoutLocked()
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun render(
+        shader: Shader,
+        orthoMatrix: FloatArray,
+        quadVaoId: Int,
+        fontRenderer: BitmapFontRenderer,
+        drawButtonFn: (UiButton, Int) -> Unit,
+        drawPanelFn: (RectF) -> Unit,
+        drawQuadFn: (Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
+        drawOutlineFn: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit,
+        drawInputBoxFn: (RectF, String, String, Boolean, Int) -> Unit,
+        drawModIconFn: (String, ByteArray?, RectF, Boolean, Float) -> Unit
+    ) {
+        val snap = currentSnapshot
+        val bScale = snap.buttonFontScale
+
+        fontRenderer.drawTextCentered(
+            shader = shader,
+            orthoMatrix = orthoMatrix,
+            quadVaoId = quadVaoId,
+            text = "MODS",
+            centerX = snap.titleCenterX,
+            centerY = snap.titleCenterY,
+            scale = snap.titleScale,
+            r = 0.96f, g = 0.98f, b = 0.96f, a = 1f,
+            shadow = true
+        )
+
+        drawPanelFn(snap.leftPanelRect)
+        drawPanelFn(snap.rightPanelRect)
+
+        // Left Panel: Search Bar + Mod List
+        drawInputBoxFn(
+            snap.searchBarRect,
+            snap.searchQuery,
+            "Search mods...",
+            snap.isSearchFocused,
+            snap.searchCursorIndex
+        )
+
+        if (snap.rows.isEmpty()) {
+            val emptyText = if (snap.searchQuery.isBlank()) "No mods found." else "No matching mods."
+            fontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = emptyText,
+                centerX = snap.leftPanelRect.centerX(),
+                centerY = (snap.searchBarRect.bottom + snap.leftPanelRect.bottom) * 0.5f,
+                scale = bScale,
+                r = 0.68f, g = 0.72f, b = 0.70f, a = 1f,
+                shadow = true
+            )
+        } else {
+            for (row in snap.rows) {
+                val rect = row.rowButton.rect
+                val alpha = row.alpha
+                val bgR: Float
+                val bgG: Float
+                val bgB: Float
+                val borderR: Float
+                val borderG: Float
+                val borderB: Float
+
+                when {
+                    row.isError -> {
+                        bgR = 0.44f; bgG = 0.08f; bgB = 0.09f
+                        borderR = 1.0f; borderG = 0.30f; borderB = 0.30f
+                    }
+                    row.isDisabled -> {
+                        bgR = 0.14f; bgG = 0.15f; bgB = 0.17f
+                        borderR = 0.38f; borderG = 0.40f; borderB = 0.42f
+                    }
+                    row.isSelected -> {
+                        bgR = 0.14f; bgG = 0.28f; bgB = 0.19f
+                        borderR = 0.52f; borderG = 0.94f; borderB = 0.60f
+                    }
+                    row.rowButton.isHovered -> {
+                        bgR = 0.12f; bgG = 0.22f; bgB = 0.16f
+                        borderR = 0.42f; borderG = 0.76f; borderB = 0.48f
+                    }
+                    else -> {
+                        bgR = 0.09f; bgG = 0.13f; bgB = 0.14f
+                        borderR = 0.24f; borderG = 0.36f; borderB = 0.30f
+                    }
+                }
+
+                drawQuadFn(rect.left, rect.top, rect.width(), rect.height(), bgR, bgG, bgB, alpha * 0.92f)
+                drawOutlineFn(
+                    rect.left, rect.top, rect.width(), rect.height(),
+                    if (row.isSelected) 3f else 2f,
+                    borderR, borderG, borderB, alpha
+                )
+
+                // Mod Icon (desaturated & alpha 0.5 when disabled)
+                drawModIconFn(
+                    row.mod.manifest.id,
+                    row.mod.iconBytes,
+                    row.iconRect,
+                    row.isIconDesaturated,
+                    alpha
+                )
+
+                val textLeft = row.iconRect.right + 10f
+                val badgeReserve = if (row.hasErrorBadge) 36f else 10f
+                val maxTextW = (rect.right - textLeft - badgeReserve).coerceAtLeast(40f)
+                val nameStr = truncateToWidth(row.mod.manifest.name, maxTextW, bScale, fontRenderer)
+                val verStr = truncateToWidth("v${row.mod.manifest.version}", maxTextW, bScale, fontRenderer)
+
+                val lineH = fontRenderer.measureHeight(bScale)
+                val textColor = if (row.isDisabled) 0.72f else 1.0f
+                fontRenderer.drawText(
+                    shader = shader,
+                    orthoMatrix = orthoMatrix,
+                    quadVaoId = quadVaoId,
+                    text = nameStr,
+                    x = textLeft,
+                    y = rect.top + 10f,
+                    scale = bScale,
+                    r = textColor, g = textColor, b = textColor, a = alpha,
+                    shadow = true
+                )
+                fontRenderer.drawText(
+                    shader = shader,
+                    orthoMatrix = orthoMatrix,
+                    quadVaoId = quadVaoId,
+                    text = verStr,
+                    x = textLeft,
+                    y = rect.bottom - lineH - 10f,
+                    scale = bScale,
+                    r = 0.72f, g = 0.80f, b = 0.76f, a = alpha,
+                    shadow = true
+                )
+
+                if (row.hasErrorBadge) {
+                    val badgeSize = 26f
+                    val badgeX = rect.right - badgeSize - 8f
+                    val badgeY = rect.centerY() - badgeSize * 0.5f
+                    drawQuadFn(badgeX, badgeY, badgeSize, badgeSize, 0.88f, 0.14f, 0.14f, 1f)
+                    drawOutlineFn(badgeX, badgeY, badgeSize, badgeSize, 2f, 1f, 0.75f, 0.75f, 1f)
+                    fontRenderer.drawTextCentered(
+                        shader = shader,
+                        orthoMatrix = orthoMatrix,
+                        quadVaoId = quadVaoId,
+                        text = "!",
+                        centerX = badgeX + badgeSize * 0.5f,
+                        centerY = badgeY + badgeSize * 0.5f,
+                        scale = bScale,
+                        r = 1f, g = 1f, b = 1f, a = 1f,
+                        shadow = true
+                    )
+                }
+            }
+        }
+
+        snap.scrollUpButton?.let { if (!it.rect.isEmpty) drawButtonFn(it, bScale) }
+        snap.scrollDownButton?.let { if (!it.rect.isEmpty) drawButtonFn(it, bScale) }
+
+        // Right Panel: Details
+        val details = snap.details
+        if (details == null) {
+            fontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = "Select a mod to view details",
+                centerX = snap.rightPanelRect.centerX(),
+                centerY = snap.rightPanelRect.centerY(),
+                scale = bScale,
+                r = 0.70f, g = 0.75f, b = 0.73f, a = 1f,
+                shadow = true
+            )
+        } else {
+            val rp = snap.rightPanelRect
+            val pad = 18f
+            val innerLeft = rp.left + pad
+            val headerLimitW = ((details.configButton?.rect?.left ?: details.toggleButton.rect.left) - innerLeft - 12f)
+                .coerceAtLeast(80f)
+
+            drawButtonFn(details.toggleButton, bScale)
+            details.configButton?.let { drawButtonFn(it, bScale) }
+
+            var cursorY = rp.top + pad
+            val lineH = fontRenderer.measureHeight(bScale)
+            val titleText = truncateToWidth(details.titleText, headerLimitW, bScale, fontRenderer)
+            fontRenderer.drawText(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = titleText,
+                x = innerLeft,
+                y = cursorY,
+                scale = bScale,
+                r = 1f, g = 1f, b = 1f, a = 1f,
+                shadow = true
+            )
+            cursorY += lineH + 8f
+
+            fontRenderer.drawText(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = truncateToWidth(details.subtitleText, headerLimitW, bScale, fontRenderer),
+                x = innerLeft,
+                y = cursorY,
+                scale = bScale,
+                r = 0.72f, g = 0.88f, b = 0.78f, a = 1f,
+                shadow = true
+            )
+            cursorY += lineH + 10f
+
+            val fullInnerW = (rp.right - pad - innerLeft).coerceAtLeast(100f)
+            fontRenderer.drawText(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = truncateToWidth(details.authorText, fullInnerW, bScale, fontRenderer),
+                x = innerLeft,
+                y = cursorY,
+                scale = bScale,
+                r = 0.88f, g = 0.92f, b = 0.90f, a = 1f,
+                shadow = true
+            )
+            cursorY += lineH + 8f
+
+            fontRenderer.drawText(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = truncateToWidth(details.statusText, fullInnerW, bScale, fontRenderer),
+                x = innerLeft,
+                y = cursorY,
+                scale = bScale,
+                r = if (details.isError) 1.0f else 0.62f,
+                g = if (details.isError) 0.42f else 0.92f,
+                b = if (details.isError) 0.42f else 0.68f,
+                a = 1f,
+                shadow = true
+            )
+            cursorY += lineH + 12f
+
+            val contentBottomLimit = details.linkButtons.firstOrNull()?.second?.rect?.top?.minus(10f)
+                ?: (rp.bottom - pad)
+
+            if (details.isError && details.missingDependencyLines.isNotEmpty()) {
+                val boxTop = cursorY
+                val errLineStep = lineH + 6f
+                val boxH = (details.missingDependencyLines.size * errLineStep + 14f)
+                    .coerceAtMost((contentBottomLimit - boxTop).coerceAtLeast(36f))
+                drawQuadFn(innerLeft, boxTop, fullInnerW, boxH, 0.34f, 0.06f, 0.07f, 0.92f)
+                drawOutlineFn(innerLeft, boxTop, fullInnerW, boxH, 2f, 1.0f, 0.30f, 0.30f, 0.95f)
+                var errY = boxTop + 7f
+                for (errLine in details.missingDependencyLines) {
+                    if (errY + lineH > boxTop + boxH) break
+                    fontRenderer.drawText(
+                        shader = shader,
+                        orthoMatrix = orthoMatrix,
+                        quadVaoId = quadVaoId,
+                        text = truncateToWidth(errLine, fullInnerW - 14f, bScale, fontRenderer),
+                        x = innerLeft + 8f,
+                        y = errY,
+                        scale = bScale,
+                        r = 1.0f, g = 0.78f, b = 0.78f, a = 1f,
+                        shadow = true
+                    )
+                    errY += errLineStep
+                }
+                cursorY = boxTop + boxH + 10f
+            }
+
+            for (line in details.descriptionLines) {
+                if (cursorY + lineH > contentBottomLimit) break
+                fontRenderer.drawText(
+                    shader = shader,
+                    orthoMatrix = orthoMatrix,
+                    quadVaoId = quadVaoId,
+                    text = line,
+                    x = innerLeft,
+                    y = cursorY,
+                    scale = bScale,
+                    r = 0.88f, g = 0.90f, b = 0.89f, a = 1f,
+                    shadow = true
+                )
+                cursorY += lineH + 6f
+            }
+
+            for ((_, linkBtn) in details.linkButtons) {
+                drawButtonFn(linkBtn, bScale)
+            }
+        }
+
+        // Restart Required or Status Banner above Bottom Bar
+        val bannerText = when {
+            snap.restartBannerText != null && snap.statusBannerText != null &&
+                snap.statusBannerText != snap.restartBannerText -> "${snap.restartBannerText} | ${snap.statusBannerText}"
+            snap.restartBannerText != null -> snap.restartBannerText
+            else -> snap.statusBannerText
+        }
+        if (!bannerText.isNullOrBlank()) {
+            val isRestart = snap.restartBannerText != null
+            fontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = truncateToWidth(bannerText, snap.leftPanelRect.width() + snap.rightPanelRect.width(), bScale, fontRenderer),
+                centerX = snap.titleCenterX,
+                centerY = snap.backButton.rect.top - 18f,
+                scale = bScale,
+                r = if (isRestart) 1.0f else 0.58f,
+                g = if (isRestart) 0.84f else 0.94f,
+                b = if (isRestart) 0.34f else 0.68f,
+                a = 1f,
+                shadow = true
+            )
+        }
+
+        // Bottom Bar
+        drawButtonFn(snap.backButton, bScale)
+        drawButtonFn(snap.openModsFolderButton, bScale)
+        drawButtonFn(snap.shareLogsButton, bScale)
+    }
+
+    private fun wrapText(
+        text: String,
+        maxWidthPx: Float,
+        scale: Int,
+        fontRenderer: BitmapFontRenderer
+    ): List<String> {
+        val out = mutableListOf<String>()
+        for (paragraph in text.lines()) {
+            val words = paragraph.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.isEmpty()) continue
+            val current = StringBuilder()
+            for (word in words) {
+                val candidate = if (current.isEmpty()) word else "$current $word"
+                if (fontRenderer.measureWidth(candidate, scale) <= maxWidthPx || current.isEmpty()) {
+                    current.setLength(0)
+                    current.append(candidate)
+                } else {
+                    out.add(current.toString())
+                    current.setLength(0)
+                    current.append(word)
+                }
+            }
+            if (current.isNotEmpty()) {
+                out.add(current.toString())
+            }
+        }
+        return out
+    }
+
+    private fun truncateToWidth(
+        text: String,
+        maxWidthPx: Float,
+        scale: Int,
+        fontRenderer: BitmapFontRenderer
+    ): String {
+        if (fontRenderer.measureWidth(text, scale) <= maxWidthPx) return text
+        val ellipsis = "..."
+        val ellipsisW = fontRenderer.measureWidth(ellipsis, scale)
+        var end = text.length
+        while (end > 0 && fontRenderer.measureWidth(text.substring(0, end), scale) + ellipsisW > maxWidthPx) {
+            end--
+        }
+        return if (end <= 0) ellipsis else text.substring(0, end) + ellipsis
+    }
+}

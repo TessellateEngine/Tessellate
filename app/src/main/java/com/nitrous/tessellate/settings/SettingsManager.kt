@@ -2,6 +2,7 @@ package com.nitrous.tessellate.settings
 
 import android.content.Context
 import android.util.Log
+import com.nitrous.tessellate.logging.TessellateLogcatReader
 import com.nitrous.tessellate.save.WorldSaveManager
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
@@ -324,6 +325,10 @@ class SettingsManager(
             }
         }
         checkFloatRange("uiScale", 0.75f, 1.25f)?.let { return it }
+        checkIntRange(
+            "logcatBufferSize",
+            TessellateLogcatReader.MIN_BUFFER_SIZE..TessellateLogcatReader.MAX_BUFFER_SIZE
+        )?.let { return it }
 
         val boolKeys = listOf(
             "viewBobbing",
@@ -339,7 +344,8 @@ class SettingsManager(
             "enableNanoTimeProfiler",
             "useNativeMemoryPooling",
             "parallelChunkMeshing",
-            "asyncMeshPrebuild"
+            "asyncMeshPrebuild",
+            "enableVerboseLogging"
         )
         for (k in boolKeys) {
             checkBool(k)?.let { return it }
@@ -455,6 +461,8 @@ class SettingsManager(
                 useNativeMemoryPooling = readBoolean("useNativeMemoryPooling", defaults.useNativeMemoryPooling),
                 parallelChunkMeshing = readBoolean("parallelChunkMeshing", defaults.parallelChunkMeshing),
                 asyncMeshPrebuild = readBoolean("asyncMeshPrebuild", defaults.asyncMeshPrebuild),
+                logcatBufferSize = readInt("logcatBufferSize", defaults.logcatBufferSize),
+                enableVerboseLogging = readBoolean("enableVerboseLogging", defaults.enableVerboseLogging),
                 modValues = modMap
             )
         )
@@ -542,6 +550,14 @@ class SettingsManager(
         } else {
             defaults.uiScale
         }
+        val safeLogcatBufferSize = if (
+            candidate.logcatBufferSize in
+            TessellateLogcatReader.MIN_BUFFER_SIZE..TessellateLogcatReader.MAX_BUFFER_SIZE
+        ) {
+            candidate.logcatBufferSize
+        } else {
+            defaults.logcatBufferSize
+        }
         return GameSettings(
             renderDistance = safeRenderDistance,
             sensitivity = safeSensitivity,
@@ -563,6 +579,8 @@ class SettingsManager(
             useNativeMemoryPooling = candidate.useNativeMemoryPooling,
             parallelChunkMeshing = candidate.parallelChunkMeshing,
             asyncMeshPrebuild = candidate.asyncMeshPrebuild,
+            logcatBufferSize = safeLogcatBufferSize,
+            enableVerboseLogging = candidate.enableVerboseLogging,
             modValues = candidate.modValues.toMap()
         )
     }

@@ -4,6 +4,7 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import com.nitrous.tessellate.core.TessellateEngine
 import com.nitrous.tessellate.graphics.Shader
+import com.nitrous.tessellate.modding.ModRegistry
 import com.nitrous.tessellate.settings.ReferenceActionResult
 import com.nitrous.tessellate.settings.SettingCategory
 import com.nitrous.tessellate.settings.SettingControlType
@@ -40,6 +41,7 @@ private data class SettingsRenderSnapshot(
     val permApproveButton: UiButton?,
     val permDenyButton: UiButton?,
     val statusBannerText: String?,
+    val restartBannerText: String? = null,
     val backButton: UiButton,
     val interactiveButtons: List<UiButton>
 )
@@ -197,6 +199,12 @@ class SettingsScreen(
 
     fun getCategoryTabs(): List<SettingCategory> = categoryTabButtons.map { it.first }
 
+    val currentStatusBannerText: String?
+        get() = renderSnapshot.statusBannerText
+
+    val currentRestartBannerText: String?
+        get() = renderSnapshot.restartBannerText
+
     fun onSurfaceChanged(width: Int, height: Int) {
         synchronized(layoutLock) {
             surfaceWidth = width.coerceAtLeast(1)
@@ -275,7 +283,13 @@ class SettingsScreen(
         val pendingPerm = if (currentTarget == SettingScreenTarget.SETTINGS) {
             engine.luaModRuntimeOrNull()?.permissionManager?.getPendingApprovalRecords()?.firstOrNull()
         } else null
-        val banner = statusBannerText
+        val restartBanner = engine.modRegistry.restartBannerMessage
+        val rawStatus = statusBannerText?.takeIf { it.isNotBlank() }
+        val banner = when {
+            rawStatus != null && restartBanner != null -> "$rawStatus | $restartBanner"
+            rawStatus != null -> rawStatus
+            else -> restartBanner
+        }
 
         val extraBannerSpace = when {
             pendingConfirm != null -> 88f
@@ -516,6 +530,7 @@ class SettingsScreen(
             permApproveButton = permApproveSnap,
             permDenyButton = permDenySnap,
             statusBannerText = banner,
+            restartBannerText = restartBanner,
             backButton = backBtnSnapshot,
             interactiveButtons = publishedInteractive
         )
@@ -911,6 +926,7 @@ class SettingsScreen(
             drawButtonFn(permApprove, bFontScale)
             drawButtonFn(permDeny, bFontScale)
         } else if (!banner.isNullOrBlank()) {
+            val isRestartNotice = snap.restartBannerText != null && banner.contains(ModRegistry.RESTART_REQUIRED_BANNER)
             fontRenderer.drawTextCentered(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
@@ -919,7 +935,10 @@ class SettingsScreen(
                 centerX = tCenterX,
                 centerY = snap.backButton.rect.top - 20f,
                 scale = 2,
-                r = 0.58f, g = 0.94f, b = 0.68f, a = 1f
+                r = if (isRestartNotice) 1.0f else 0.58f,
+                g = if (isRestartNotice) 0.82f else 0.94f,
+                b = if (isRestartNotice) 0.34f else 0.68f,
+                a = 1f
             )
         }
 
