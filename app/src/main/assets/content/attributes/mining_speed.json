@@ -1,0 +1,6 @@
+{
+  "id": "tessellate:mining_speed",
+  "default": 1.0,
+  "min": 0.0,
+  "max": 1024.0
+}

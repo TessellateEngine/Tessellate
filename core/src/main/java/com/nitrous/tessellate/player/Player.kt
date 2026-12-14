@@ -20,6 +20,9 @@ class Player(
     /** 36-slot player inventory (0..8 hotbar, 9..35 main inventory). */
     val inventory = Inventory(size = Inventory.TOTAL_SIZE)
 
+    /** Data-driven numeric attributes and temporary/permanent modifiers for this player. */
+    val attributes = com.nitrous.tessellate.player.attribute.AttributeManager()
+
     // Camera Look Orientation
     @Volatile
     var yaw: Float = 0f
@@ -45,10 +48,16 @@ class Player(
     val crouchEyeHeight: Double = 1.15
 
     // Movement speeds & physics constants
-    val walkSpeed: Double = 4.3       // blocks/second
+    val walkSpeed: Double
+        get() = attributes.getFinalValue(
+            com.nitrous.tessellate.player.attribute.AttributeRegistry.WALK_SPEED
+        ).toDouble()
     val flySpeed: Double = 8.5        // blocks/second
     val crouchSpeed: Double = 2.2     // blocks/second
-    val jumpSpeed: Double = 8.2       // blocks/second
+    val jumpSpeed: Double
+        get() = attributes.getFinalValue(
+            com.nitrous.tessellate.player.attribute.AttributeRegistry.JUMP_POWER
+        ).toDouble()
     val gravity: Double = -24.0       // blocks/second^2
     val terminalVelocity: Double = -35.0
 

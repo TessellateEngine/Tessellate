@@ -136,6 +136,14 @@ class TessellateEngine(
         }
         VanillaSettingsRegistrar.registerAll(this, settingsRegistry)
         _luaModRuntime = LuaModRuntime(this, settingsRegistry)
+        worldScene.onTickListener = { dt -> luaModRuntimeOrNull()?.dispatchTick(dt) }
+        worldScene.onBlockBrokenListener = { x, y, z, id -> luaModRuntimeOrNull()?.dispatchBlockBroken(x, y, z, id) }
+        worldScene.onPlayerInteractListener = { x, y, z, face, item ->
+            luaModRuntimeOrNull()?.dispatchPlayerInteract(x, y, z, face, item) ?: true
+        }
+        worldScene.onSaveWorldListener = {
+            luaModRuntimeOrNull()?.saveAllScratchpads()
+        }
         modRegistry = ModRegistry(context, _luaModRuntime)
         uiRenderer = TexturedUiRenderer(context, this, backend)
         modRegistry.onRestartStateChanged = {
@@ -859,6 +867,13 @@ class TessellateEngine(
         onDrawFrame(null)
     }
 
+    fun requestGracefulQuit() {
+        Log.i(TAG, "TessellateEngine: requestGracefulQuit")
+        onPause()
+        luaModRuntimeOrNull()?.saveAllScratchpads()
+        quitHandler.invoke()
+    }
+
     override fun onPause() {
         Log.i(TAG, "TessellateEngine: onPause")
         synchronized(modeLock) {
@@ -884,6 +899,7 @@ class TessellateEngine(
             if (worldScene.currentSession != null) {
                 worldScene.saveCurrentWorld(blocking = true)
             }
+            luaModRuntimeOrNull()?.saveAllScratchpads()
             worldScene.worldRenderer.parallelMesher.shutdown()
             worldScene.worldRenderer.nativeBufferPool.release()
             worldScene.release()

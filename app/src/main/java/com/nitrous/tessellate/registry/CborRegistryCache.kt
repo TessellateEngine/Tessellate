@@ -94,6 +94,7 @@ object CborRegistryCache : RegistryCborCacheDelegate {
             putStr("magic", CACHE_MAGIC)
             putInt("version", snapshot.version)
             putStr("sourceHash", snapshot.sourceHash)
+            put("attributes", encodeAttributes(snapshot.attributes))
             put("materials", encodeMaterials(snapshot.materials))
             put("blocks", encodeBlocks(snapshot.blocks))
             put("items", encodeItems(snapshot.items))
@@ -120,6 +121,7 @@ object CborRegistryCache : RegistryCborCacheDelegate {
         val sourceHash = root.reqStr("sourceHash")
         if (sourceHash.isBlank()) return null
 
+        val attributes = decodeAttributes(root.reqArray("attributes"))
         val materials = decodeMaterials(root.reqArray("materials"))
         val blocks = decodeBlocks(root.reqArray("blocks"))
         val itemEntries = decodeItems(root.reqArray("items"))
@@ -131,6 +133,7 @@ object CborRegistryCache : RegistryCborCacheDelegate {
         return RegistryCacheSnapshot(
             version = version,
             sourceHash = sourceHash,
+            attributes = attributes,
             materials = materials,
             blocks = blocks,
             items = itemEntries,
@@ -139,6 +142,31 @@ object CborRegistryCache : RegistryCborCacheDelegate {
             worldGenPasses = passes,
             structoids = structoids
         )
+    }
+
+    private fun encodeAttributes(attributes: List<CachedAttributeEntry>): CborArray {
+        return CborArray().apply {
+            for (attr in attributes) {
+                add(CborMap().apply {
+                    putStr("id", attr.id)
+                    putFloat("defaultValue", attr.defaultValue)
+                    putFloat("minValue", attr.minValue)
+                    putFloat("maxValue", attr.maxValue)
+                })
+            }
+        }
+    }
+
+    private fun decodeAttributes(arr: CborArray): List<CachedAttributeEntry> {
+        return arr.dataItems.map { item ->
+            val m = item as? CborMap ?: error("Expected CBOR map for attribute entry")
+            CachedAttributeEntry(
+                id = m.reqStr("id"),
+                defaultValue = m.reqFloat("defaultValue"),
+                minValue = m.reqFloat("minValue"),
+                maxValue = m.reqFloat("maxValue")
+            )
+        }
     }
 
     private fun encodeMaterials(materials: List<CachedToolMaterialEntry>): CborArray {

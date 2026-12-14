@@ -1,0 +1,6 @@
+{
+  "id": "tessellate:walk_speed",
+  "default": 4.3,
+  "min": 0.0,
+  "max": 64.0
+}

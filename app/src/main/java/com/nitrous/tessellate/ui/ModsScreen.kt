@@ -5,8 +5,32 @@ import android.graphics.RectF
 import com.nitrous.tessellate.core.AppState
 import com.nitrous.tessellate.core.TessellateEngine
 import com.nitrous.tessellate.graphics.Shader
+import com.nitrous.tessellate.modding.ConsentTier
 import com.nitrous.tessellate.modding.LoadedMod
+import com.nitrous.tessellate.modding.ModCapabilities
 import com.nitrous.tessellate.modding.ModRegistry
+
+/**
+ * Single item row in the consent modal displaying capability name, tier, and warning.
+ */
+data class ModConsentItemSnapshot(
+    val capability: String,
+    val tier: ConsentTier,
+    val description: String,
+    val warningText: String?
+)
+
+/**
+ * Immutable modal snapshot for TDD-031 permission consent prompt.
+ */
+data class ModConsentModalSnapshot(
+    val modId: String,
+    val modName: String,
+    val modalRect: RectF,
+    val items: List<ModConsentItemSnapshot>,
+    val allowButton: UiButton,
+    val denyButton: UiButton
+)
 
 /**
  * Immutable snapshot of a single mod row in the Left Panel of [ModsScreen].
@@ -64,7 +88,8 @@ data class ModsRenderSnapshot(
     val backButton: UiButton,
     val openModsFolderButton: UiButton,
     val shareLogsButton: UiButton,
-    val interactiveButtons: List<UiButton>
+    val interactiveButtons: List<UiButton>,
+    val consentModal: ModConsentModalSnapshot? = null
 )
 
 /**
@@ -112,6 +137,10 @@ class ModsScreen(
     var statusBannerText: String? = null
         private set
 
+    @Volatile
+    var activeConsentModId: String? = null
+        private set
+
     private var surfaceWidth: Int = 1920
     private var surfaceHeight: Int = 1080
     private var scrollOffsetRows: Int = 0
@@ -150,6 +179,15 @@ class ModsScreen(
             statusBannerText = null
             isSearchFocused = false
             scrollOffsetRows = 0
+            val pending = engine.modRegistry.getAllMods().firstOrNull { it.pendingConsent }
+            activeConsentModId = pending?.manifest?.id
+            rebuildLayoutLocked()
+        }
+    }
+
+    fun openConsentModal(modId: String) {
+        synchronized(layoutLock) {
+            activeConsentModId = modId
             rebuildLayoutLocked()
         }
     }
@@ -361,6 +399,64 @@ class ModsScreen(
         interactive.add(folderSnap)
         interactive.add(logsSnap)
 
+        val modalSnapshot = activeConsentModId?.let { cId ->
+            val cMod = engine.modRegistry.getMod(cId)
+            if (cMod != null && cMod.manifest.permissions.capabilities.isNotEmpty()) {
+                val modalW = (w * 0.72f).coerceIn(480f, 960f)
+                val modalH = (h * 0.76f).coerceIn(360f, 720f)
+                val modalL = (w - modalW) * 0.5f
+                val modalT = (h - modalH) * 0.5f
+                val modalRect = RectF(modalL, modalT, modalL + modalW, modalT + modalH)
+
+                val items = cMod.manifest.permissions.capabilities.sorted().map { cap ->
+                    val desc = ModCapabilities.describe(cap)
+                    ModConsentItemSnapshot(
+                        capability = cap,
+                        tier = desc.tier,
+                        description = desc.description,
+                        warningText = desc.warningText
+                    )
+                }
+
+                val btnW = 180f
+                val btnH = 50f
+                val btnY = modalRect.bottom - pad - btnH
+                val allowBtn = UiButton(
+                    id = MenuButtonId.MODS_DYNAMIC,
+                    label = "Allow",
+                    enabled = true,
+                    actionKey = "consent_allow:${cMod.manifest.id}"
+                ).apply {
+                    rect.set(modalRect.centerX() - btnW - 12f, btnY, modalRect.centerX() - 12f, btnY + btnH)
+                }
+                val denyBtn = UiButton(
+                    id = MenuButtonId.MODS_DYNAMIC,
+                    label = "Deny",
+                    enabled = true,
+                    actionKey = "consent_deny:${cMod.manifest.id}"
+                ).apply {
+                    rect.set(modalRect.centerX() + 12f, btnY, modalRect.centerX() + btnW + 12f, btnY + btnH)
+                }
+
+                ModConsentModalSnapshot(
+                    modId = cMod.manifest.id,
+                    modName = cMod.manifest.name,
+                    modalRect = modalRect,
+                    items = items,
+                    allowButton = allowBtn,
+                    denyButton = denyBtn
+                )
+            } else {
+                null
+            }
+        }
+
+        val effectiveInteractive = if (modalSnapshot != null) {
+            listOf(modalSnapshot.allowButton, modalSnapshot.denyButton)
+        } else {
+            interactive.toList()
+        }
+
         currentSnapshot = ModsRenderSnapshot(
             titleCenterX = titleCenterX,
             titleCenterY = titleCenterY,
@@ -382,7 +478,8 @@ class ModsScreen(
             backButton = backSnap,
             openModsFolderButton = folderSnap,
             shareLogsButton = logsSnap,
-            interactiveButtons = interactive.toList()
+            interactiveButtons = effectiveInteractive,
+            consentModal = modalSnapshot
         )
     }
 
@@ -571,14 +668,52 @@ class ModsScreen(
                 }
                 true
             }
+            key.startsWith("consent_allow:") -> {
+                val id = key.removePrefix("consent_allow:")
+                engine.modRegistry.grantConsent(id)
+                synchronized(layoutLock) {
+                    activeConsentModId = null
+                    statusBannerText = "Allowed permissions for $id"
+                    rebuildLayoutLocked()
+                }
+                true
+            }
+            key.startsWith("consent_deny:") -> {
+                val id = key.removePrefix("consent_deny:")
+                engine.modRegistry.denyConsent(id)
+                synchronized(layoutLock) {
+                    activeConsentModId = null
+                    statusBannerText = "Denied permissions for $id"
+                    rebuildLayoutLocked()
+                }
+                true
+            }
             key.startsWith("select:") -> {
-                selectMod(key.removePrefix("select:"))
+                val id = key.removePrefix("select:")
+                selectMod(id)
+                val m = engine.modRegistry.getMod(id)
+                if (m?.pendingConsent == true) {
+                    synchronized(layoutLock) {
+                        activeConsentModId = id
+                        rebuildLayoutLocked()
+                    }
+                }
                 true
             }
             key.startsWith("toggle:") -> {
                 val id = key.removePrefix("toggle:")
                 val current = engine.modRegistry.getMod(id) ?: return false
-                engine.toggleMod(id, !current.isEnabled)
+                val nextEnabled = !current.isEnabled
+                if (nextEnabled && current.manifest.permissions.capabilities.isNotEmpty() &&
+                    engine.modRegistry.consentStore.requiresConsent(id, current.manifest.permissions.capabilities)
+                ) {
+                    synchronized(layoutLock) {
+                        activeConsentModId = id
+                        rebuildLayoutLocked()
+                    }
+                    return true
+                }
+                engine.toggleMod(id, nextEnabled)
                 synchronized(layoutLock) {
                     statusBannerText = if (engine.modRegistry.restartRequired) {
                         ModRegistry.RESTART_REQUIRED_BANNER
@@ -928,6 +1063,76 @@ class ModsScreen(
         drawButtonFn(snap.backButton, bScale)
         drawButtonFn(snap.openModsFolderButton, bScale)
         drawButtonFn(snap.shareLogsButton, bScale)
+
+        // Consent Modal overlay if active
+        val modal = snap.consentModal
+        if (modal != null) {
+            // 1. Semi-transparent dark background dimming
+            drawQuadFn(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat(), 0f, 0f, 0f, 0.78f)
+
+            // 2. Draw modal panel
+            drawPanelFn(modal.modalRect)
+            drawOutlineFn(modal.modalRect.left, modal.modalRect.top, modal.modalRect.width(), modal.modalRect.height(), 2f, 0.45f, 0.50f, 0.48f, 1f)
+
+            // 3. Header title
+            fontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = "PERMISSION CONSENT: ${truncateToWidth(modal.modName, modal.modalRect.width() - 40f, bScale, fontRenderer)}",
+                centerX = modal.modalRect.centerX(),
+                centerY = modal.modalRect.top + 28f,
+                scale = bScale,
+                r = 0.98f, g = 0.98f, b = 0.98f, a = 1f,
+                shadow = true
+            )
+
+            // 4. Capability rows
+            var itemY = modal.modalRect.top + 62f
+            val itemLineH = fontRenderer.measureHeight(bScale)
+            val descLineH = fontRenderer.measureHeight(1)
+            for (item in modal.items.take(8)) {
+                val (r, g, b) = when (item.tier) {
+                    ConsentTier.DANGER -> Triple(1.0f, 0.28f, 0.28f)
+                    ConsentTier.WARNING -> Triple(1.0f, 0.88f, 0.25f)
+                    ConsentTier.NORMAL -> Triple(0.85f, 0.88f, 0.85f)
+                }
+                val tierPrefix = when (item.tier) {
+                    ConsentTier.DANGER -> "[DANGER] "
+                    ConsentTier.WARNING -> "[WARNING] "
+                    ConsentTier.NORMAL -> ""
+                }
+                fontRenderer.drawText(
+                    shader = shader,
+                    orthoMatrix = orthoMatrix,
+                    quadVaoId = quadVaoId,
+                    text = truncateToWidth("$tierPrefix${item.capability}", modal.modalRect.width() - 48f, bScale, fontRenderer),
+                    x = modal.modalRect.left + 24f,
+                    y = itemY,
+                    scale = bScale,
+                    r = r, g = g, b = b, a = 1f,
+                    shadow = true
+                )
+                itemY += itemLineH + 4f
+                val desc = item.warningText ?: item.description
+                fontRenderer.drawText(
+                    shader = shader,
+                    orthoMatrix = orthoMatrix,
+                    quadVaoId = quadVaoId,
+                    text = truncateToWidth(desc, modal.modalRect.width() - 60f, 1, fontRenderer),
+                    x = modal.modalRect.left + 36f,
+                    y = itemY,
+                    scale = 1,
+                    r = r * 0.92f, g = g * 0.92f, b = b * 0.92f, a = 1f,
+                    shadow = true
+                )
+                itemY += descLineH + 8f
+            }
+
+            // 5. Draw Allow and Deny buttons
+            drawButtonFn(modal.allowButton, bScale)
+            drawButtonFn(modal.denyButton, bScale)
+        }
     }
 
     private fun wrapText(

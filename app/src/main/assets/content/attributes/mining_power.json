@@ -1,0 +1,6 @@
+{
+  "id": "tessellate:mining_power",
+  "default": 0.0,
+  "min": 0.0,
+  "max": 64.0
+}

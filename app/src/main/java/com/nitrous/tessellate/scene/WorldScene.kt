@@ -19,6 +19,7 @@ import com.nitrous.tessellate.item.ItemStack
 import com.nitrous.tessellate.math.AABB
 import com.nitrous.tessellate.math.Vec3
 import com.nitrous.tessellate.player.Player
+import com.nitrous.tessellate.player.attribute.AttributeRegistry
 import com.nitrous.tessellate.save.SavedHotbarSlot
 import com.nitrous.tessellate.save.WorldSaveData
 import com.nitrous.tessellate.save.WorldSaveManager
@@ -88,6 +89,15 @@ class WorldScene(
     /** Current targeted voxel raycast hit from the player's camera */
     var currentTargetHit: RaycastHit? = null
         private set
+
+    @Volatile
+    var wawlaRevision: Long = 0L
+        private set
+
+    var onTickListener: ((Float) -> Unit)? = null
+    var onBlockBrokenListener: ((Long, Long, Long, String) -> Unit)? = null
+    var onPlayerInteractListener: ((Long, Long, Long, String, String) -> Boolean)? = null
+    var onSaveWorldListener: (() -> Unit)? = null
 
     // Mining system state
     var miningBlockPos: BlockPos? = null
@@ -187,6 +197,7 @@ class WorldScene(
             player.isInstaMine = false
         }
         player.isFlying = false
+        player.attributes.resetToDefaults()
         syncSelectedItemFromInventory()
 
         player.spawnAtSurface(newWorld, 24.5, 24.5)
@@ -248,6 +259,7 @@ class WorldScene(
         player.velY = 0.0
         player.velZ = 0.0
         player.isInstaMine = (saveData.gamemode == GameMode.CREATIVE)
+        player.attributes.importBaseValues(saveData.attributeBases)
         player.updateBoundingBox()
 
         player.inventory.clear()
@@ -301,7 +313,8 @@ class WorldScene(
             selectedSlot = player.inventory.selectedSlot,
             hotbar = hotbarList,
             folderName = saveManager?.worldDir?.name.orEmpty(),
-            lastSavedEpochMs = System.currentTimeMillis()
+            lastSavedEpochMs = System.currentTimeMillis(),
+            attributeBases = player.attributes.exportBaseValues()
         )
     }
 
@@ -311,6 +324,7 @@ class WorldScene(
      */
     fun saveCurrentWorld(blocking: Boolean = false): Job? {
         if (world.isDestroyed) return null
+        onSaveWorldListener?.invoke()
         val manager = saveManager ?: return null
         val data = buildWorldSaveData() ?: return null
 
@@ -440,6 +454,8 @@ class WorldScene(
      */
     override fun update(deltaTimeSeconds: Float) {
         if (world.isDestroyed) return
+        player.attributes.tick(deltaTimeSeconds)
+        onTickListener?.invoke(deltaTimeSeconds)
         if (pendingWorldRegeneration) {
             pendingWorldRegeneration = false
             performWorldRegeneration()
@@ -540,16 +556,21 @@ class WorldScene(
     }
 
     fun updateCameraRaycast(camera: Camera3D) {
-        currentTargetHit = world.raycast(
+        val reachDistance = player.attributes.getFinalValue(AttributeRegistry.REACH_DISTANCE).toDouble()
+        val hit = world.raycast(
             originX = camera.eyeX,
             originY = camera.eyeY,
             originZ = camera.eyeZ,
             dirX = camera.forwardX.toDouble(),
             dirY = camera.forwardY.toDouble(),
             dirZ = camera.forwardZ.toDouble(),
-            maxDistance = 6.0, // First-person reach distance
+            maxDistance = reachDistance, // Data-driven reach distance attribute
             previousHit = currentTargetHit
         )
+        if (hit != currentTargetHit) {
+            currentTargetHit = hit
+            wawlaRevision++
+        }
     }
 
     override fun render(runtime: IGraphicsRuntime) {
@@ -668,8 +689,10 @@ class WorldScene(
         }
 
         val toolMaterial = if (selectedItem.isTool) selectedItem.material else null
-        val toolMiningPower = toolMaterial?.miningPower ?: HAND_MINING_POWER
-        val toolMiningSpeed = toolMaterial?.miningSpeed ?: HAND_MINING_SPEED
+        val playerMiningPower = player.attributes.getFinalValue(AttributeRegistry.MINING_POWER)
+        val playerMiningSpeed = player.attributes.getFinalValue(AttributeRegistry.MINING_SPEED)
+        val toolMiningPower = (toolMaterial?.miningPower ?: HAND_MINING_POWER) + playerMiningPower
+        val toolMiningSpeed = (toolMaterial?.miningSpeed ?: HAND_MINING_SPEED) * playerMiningSpeed
         val canHarvest = toolMiningPower >= block.requiredPower
 
         if (player.isInstaMine) {
@@ -693,6 +716,7 @@ class WorldScene(
         }
 
         if (miningProgress >= 1.0f) {
+            val blockId = block.identifier.toCanonicalString()
             // The block always breaks (turns to air)
             world.setBlock(targetPos, BlockType.AIR)
             // Harvesting gate: only drop if tool meets required power or Creative insta-mine is active
@@ -700,6 +724,7 @@ class WorldScene(
                 spawnBlockDrop(targetPos, block)
             }
             cancelMining()
+            onBlockBrokenListener?.invoke(targetPos.x, targetPos.y, targetPos.z, blockId)
             return true
         }
         return false
@@ -741,9 +766,11 @@ class WorldScene(
     fun breakTargetedBlock(): Boolean {
         val hit = currentTargetHit ?: return false
         val block = world.getBlock(hit.blockPos)
+        val blockId = block.identifier.toCanonicalString()
         val broken = world.setBlock(hit.blockPos, BlockType.AIR)
         if (broken) {
             spawnBlockDrop(hit.blockPos, block)
+            onBlockBrokenListener?.invoke(hit.blockPos.x, hit.blockPos.y, hit.blockPos.z, blockId)
         }
         return broken
     }
@@ -782,6 +809,21 @@ class WorldScene(
      * otherwise attempts normal block placement.
      */
     fun tapTargetedBlock(): Boolean {
+        val hit = currentTargetHit
+        if (hit != null) {
+            val stack = player.inventory.getSelectedStack()
+            val itemId = stack?.itemId ?: "tessellate:air"
+            val allowed = onPlayerInteractListener?.invoke(
+                hit.blockPos.x,
+                hit.blockPos.y,
+                hit.blockPos.z,
+                hit.face.name,
+                itemId
+            ) ?: true
+            if (!allowed) {
+                return false
+            }
+        }
         if (isHoldingGreener()) {
             return useGreenerAtTarget()
         }
@@ -806,6 +848,17 @@ class WorldScene(
         val item = ItemRegistry.get(stack.itemId) ?: return false
         val blockToPlace = item.associatedBlock ?: return false
         if (blockToPlace == BlockType.AIR) return false
+
+        val allowed = onPlayerInteractListener?.invoke(
+            hit.blockPos.x,
+            hit.blockPos.y,
+            hit.blockPos.z,
+            hit.face.name,
+            stack.itemId
+        ) ?: true
+        if (!allowed) {
+            return false
+        }
 
         val placed = placeBlockAt(hit, blockToPlace)
         if (placed) {

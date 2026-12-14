@@ -10,6 +10,15 @@ import java.io.FileInputStream
 import java.util.zip.ZipInputStream
 
 /**
+ * Individual Lua source file discovered inside a mod package with its manifest `core` flag.
+ */
+data class ModScriptSource(
+    val path: String,
+    val source: String,
+    val core: Boolean = false
+)
+
+/**
  * Intermediate package discovered by [ModScanner] prior to dependency resolution and Lua execution.
  */
 data class DiscoveredModPackage(
@@ -17,6 +26,7 @@ data class DiscoveredModPackage(
     val sourceFile: File,
     val manifest: ModManifest?,
     val luaSource: String = "",
+    val discoveredScripts: List<ModScriptSource> = emptyList(),
     val permissionsYml: String? = null,
     val hasPermissionsJson: Boolean = false,
     val hasConfigJson: Boolean = false,
@@ -32,6 +42,7 @@ data class DiscoveredModPackage(
             sourceFile == other.sourceFile &&
             manifest == other.manifest &&
             luaSource == other.luaSource &&
+            discoveredScripts == other.discoveredScripts &&
             permissionsYml == other.permissionsYml &&
             hasPermissionsJson == other.hasPermissionsJson &&
             hasConfigJson == other.hasConfigJson &&
@@ -46,6 +57,7 @@ data class DiscoveredModPackage(
         result = 31 * result + sourceFile.hashCode()
         result = 31 * result + (manifest?.hashCode() ?: 0)
         result = 31 * result + luaSource.hashCode()
+        result = 31 * result + discoveredScripts.hashCode()
         result = 31 * result + (permissionsYml?.hashCode() ?: 0)
         result = 31 * result + hasPermissionsJson.hashCode()
         result = 31 * result + hasConfigJson.hashCode()
@@ -109,7 +121,7 @@ object ModScanner {
 
         for (child in children) {
             val lower = child.name.lowercase()
-            if (child.name.startsWith(".") || lower == ModRegistry.MODS_STATE_FILE_NAME) {
+            if (child.name.startsWith(".") || lower == ModRegistry.MODS_STATE_FILE_NAME || lower == ModConsentStore.CONSENTS_FILE_NAME) {
                 continue
             }
             when {
@@ -191,18 +203,63 @@ object ModScanner {
 
         val iconBytes = readFolderIconBytes(dir, manifest.icon)
 
-        val luaFiles = dir.listFiles { f ->
-            f.isFile && f.name.endsWith(".lua", ignoreCase = true)
-        }?.sortedWith(compareBy<File> { !it.name.equals("init.lua", ignoreCase = true) }.thenBy { it.name })
-            .orEmpty()
+        val discoveredScripts = mutableListOf<ModScriptSource>()
+        if (manifest.scripts.isNotEmpty()) {
+            val canonicalDir = dir.canonicalFile
+            for (entry in manifest.scripts) {
+                val rel = sanitizeArchiveEntryPath(entry.path.removePrefix("./"))
+                    ?: return DiscoveredModPackage(
+                        format = ModPackageFormat.FOLDER,
+                        sourceFile = dir,
+                        manifest = null,
+                        hasPermissionsJson = hasPermsJson,
+                        scanError = "Unsafe script path '${entry.path}' in ${manifest.id}",
+                        scanErrorStatus = ModStatus.ERROR_INVALID_MANIFEST
+                    )
+                val target = File(dir, rel)
+                val canonicalTarget = target.canonicalFile
+                if (!canonicalTarget.path.startsWith(canonicalDir.path + File.separator) || !canonicalTarget.isFile) {
+                    return DiscoveredModPackage(
+                        format = ModPackageFormat.FOLDER,
+                        sourceFile = dir,
+                        manifest = null,
+                        hasPermissionsJson = hasPermsJson,
+                        scanError = "Declared script '${entry.path}' not found in ${manifest.id}",
+                        scanErrorStatus = ModStatus.ERROR_INVALID_MANIFEST
+                    )
+                }
+                discoveredScripts.add(
+                    ModScriptSource(
+                        path = rel,
+                        source = canonicalTarget.readText(Charsets.UTF_8),
+                        core = entry.core
+                    )
+                )
+            }
+        } else {
+            val luaFiles = dir.listFiles { f ->
+                f.isFile && f.name.endsWith(".lua", ignoreCase = true)
+            }?.sortedWith(compareBy<File> { !it.name.equals("init.lua", ignoreCase = true) }.thenBy { it.name })
+                .orEmpty()
+            for (f in luaFiles) {
+                discoveredScripts.add(
+                    ModScriptSource(
+                        path = f.name,
+                        source = f.readText(Charsets.UTF_8),
+                        core = false
+                    )
+                )
+            }
+        }
 
-        val luaSource = luaFiles.joinToString("\n") { it.readText(Charsets.UTF_8) }
+        val luaSource = discoveredScripts.joinToString("\n") { it.source }
 
         return DiscoveredModPackage(
             format = ModPackageFormat.FOLDER,
             sourceFile = dir,
             manifest = manifest,
             luaSource = luaSource,
+            discoveredScripts = discoveredScripts,
             permissionsYml = permsYmlText,
             hasPermissionsJson = hasPermsJson,
             hasConfigJson = configText != null,
@@ -352,24 +409,65 @@ object ModScanner {
         val iconBytes = manifest.icon?.let { findRelativeEntry(it) }
             ?: DEFAULT_ICON_NAMES.firstNotNullOfOrNull { findRootEntry(it) }
 
-        val luaEntries = entries.entries
-            .filter { (path, _) ->
-                path.startsWith(rootPrefix, ignoreCase = true) &&
-                    path.endsWith(".lua", ignoreCase = true) &&
-                    !path.removePrefix(rootPrefix).contains('/')
+        val discoveredScripts = mutableListOf<ModScriptSource>()
+        if (manifest.scripts.isNotEmpty()) {
+            for (entry in manifest.scripts) {
+                val clean = sanitizeArchiveEntryPath(entry.path.removePrefix("./"))
+                    ?: return DiscoveredModPackage(
+                        format = format,
+                        sourceFile = archiveFile,
+                        manifest = null,
+                        hasPermissionsJson = hasPermsJson,
+                        scanError = "Unsafe script path '${entry.path}' in ${manifest.id}",
+                        scanErrorStatus = ModStatus.ERROR_INVALID_MANIFEST
+                    )
+                val bytes = findRelativeEntry(clean)
+                    ?: return DiscoveredModPackage(
+                        format = format,
+                        sourceFile = archiveFile,
+                        manifest = null,
+                        hasPermissionsJson = hasPermsJson,
+                        scanError = "Declared script '${entry.path}' not found in ${manifest.id}",
+                        scanErrorStatus = ModStatus.ERROR_INVALID_MANIFEST
+                    )
+                discoveredScripts.add(
+                    ModScriptSource(
+                        path = clean,
+                        source = bytes.toString(Charsets.UTF_8),
+                        core = entry.core
+                    )
+                )
             }
-            .sortedWith(
-                compareBy<Map.Entry<String, ByteArray>> {
-                    !it.key.substringAfterLast('/').equals("init.lua", ignoreCase = true)
-                }.thenBy { it.key.lowercase() }
-            )
-        val luaSource = luaEntries.joinToString("\n") { it.value.toString(Charsets.UTF_8) }
+        } else {
+            val luaEntries = entries.entries
+                .filter { (path, _) ->
+                    path.startsWith(rootPrefix, ignoreCase = true) &&
+                        path.endsWith(".lua", ignoreCase = true) &&
+                        !path.removePrefix(rootPrefix).contains('/')
+                }
+                .sortedWith(
+                    compareBy<Map.Entry<String, ByteArray>> {
+                        !it.key.substringAfterLast('/').equals("init.lua", ignoreCase = true)
+                    }.thenBy { it.key.lowercase() }
+                )
+            for ((path, bytes) in luaEntries) {
+                discoveredScripts.add(
+                    ModScriptSource(
+                        path = path.removePrefix(rootPrefix),
+                        source = bytes.toString(Charsets.UTF_8),
+                        core = false
+                    )
+                )
+            }
+        }
+        val luaSource = discoveredScripts.joinToString("\n") { it.source }
 
         return DiscoveredModPackage(
             format = format,
             sourceFile = archiveFile,
             manifest = manifest,
             luaSource = luaSource,
+            discoveredScripts = discoveredScripts,
             permissionsYml = permsYmlText,
             hasPermissionsJson = hasPermsJson,
             hasConfigJson = configText != null,

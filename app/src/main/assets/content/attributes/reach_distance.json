@@ -1,0 +1,6 @@
+{
+  "id": "tessellate:reach_distance",
+  "default": 5.0,
+  "min": 1.0,
+  "max": 32.0
+}

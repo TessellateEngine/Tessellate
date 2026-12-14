@@ -42,10 +42,15 @@ object GameRegistries {
     val TOOL_MATERIALS: ContentRegistry<ToolMaterial>
         get() = ToolMaterialRegistry.internalRegistry
 
+    /** Global Attribute Registry delegating to [AttributeRegistry] */
+    val ATTRIBUTES: ContentRegistry<com.nitrous.tessellate.player.attribute.Attribute>
+        get() = com.nitrous.tessellate.player.attribute.AttributeRegistry.internalRegistry
+
     /**
      * Freezes all core game registries.
      */
     fun freezeAll() {
+        com.nitrous.tessellate.player.attribute.AttributeRegistry.freeze()
         ToolMaterialRegistry.freeze()
         BlockRegistry.freeze()
         ItemRegistry.internalRegistry.freeze()
@@ -76,5 +81,13 @@ object GameRegistries {
     fun findMaterial(identifierOrString: String): ToolMaterial? {
         val id = Identifier.parseOrNull(identifierOrString) ?: return null
         return TOOL_MATERIALS.get(id)
+    }
+
+    /**
+     * Resolves an attribute across known content registries.
+     */
+    fun findAttribute(identifierOrString: String): com.nitrous.tessellate.player.attribute.Attribute? {
+        val id = Identifier.parseOrNull(identifierOrString) ?: return null
+        return ATTRIBUTES.get(id)
     }
 }

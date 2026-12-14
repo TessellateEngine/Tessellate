@@ -17,6 +17,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":luakt"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.moshi.kotlin)
     implementation(libs.lz4.java)

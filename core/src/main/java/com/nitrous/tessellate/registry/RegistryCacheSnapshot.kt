@@ -66,12 +66,23 @@ data class CachedRecipeEntry(
 )
 
 /**
+ * Platform-independent representation of a cached attribute definition stored inside `data.cbor`.
+ */
+data class CachedAttributeEntry(
+    val id: String,
+    val defaultValue: Float,
+    val minValue: Float,
+    val maxValue: Float
+)
+
+/**
  * Complete CBOR-cacheable snapshot of all JSON-backed registries and content definitions,
  * tagged with the SHA-256 hash of all source JSON files for strict cache invalidation.
  */
 data class RegistryCacheSnapshot(
     val version: Int = CURRENT_VERSION,
     val sourceHash: String,
+    val attributes: List<CachedAttributeEntry> = emptyList(),
     val materials: List<CachedToolMaterialEntry> = emptyList(),
     val blocks: List<CachedBlockEntry>,
     val items: List<CachedItemEntry>,
@@ -81,7 +92,7 @@ data class RegistryCacheSnapshot(
     val structoids: List<StructoidDefinitionJson>
 ) {
     companion object {
-        const val CURRENT_VERSION = 2
+        const val CURRENT_VERSION = 3
     }
 }
 

@@ -24,4 +24,5 @@ rootProject.name = "Tessellate"
 
 include(":app")
 include(":core")
+include(":luakt")
 include(":desktop")

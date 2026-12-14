@@ -1,35 +1,103 @@
 package com.nitrous.tessellate.modding
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 /**
  * Parses `Permissions.json` safely without relying on reflection-sensitive defaults.
+ * Supports legacy boolean maps (`allow_os_quit`, `allow_file_io`), capability arrays
+ * (`["world.read", ...]`, `{"permissions": [...]}`), and capability maps (`{"world.read": true}`),
+ * while ignoring JSON whitespace and comments so non-semantic formatting changes never alter
+ * the canonical capability consent hash.
  */
 object PermissionsJsonParser {
 
     fun parse(jsonText: String?): ModManifestPermissions {
         if (jsonText.isNullOrBlank()) return ModManifestPermissions()
+        val stripped = stripComments(jsonText).trim()
+        if (stripped.isEmpty()) return ModManifestPermissions()
+
         return try {
-            val root = JSONObject(jsonText.trim())
             val rawFlags = LinkedHashMap<String, Boolean>()
             val scopes = LinkedHashSet<String>()
+            val capabilities = LinkedHashSet<String>()
+
+            if (stripped.startsWith("[")) {
+                val arr = JSONArray(stripped)
+                for (i in 0 until arr.length()) {
+                    val cap = arr.optString(i, "").trim()
+                    if (cap.isNotEmpty()) {
+                        capabilities.add(cap)
+                        scopes.add(cap)
+                        rawFlags[cap] = true
+                    }
+                }
+                return ModManifestPermissions(
+                    allowOsQuit = false,
+                    allowFileIo = false,
+                    grantedScopes = scopes,
+                    rawFlags = rawFlags,
+                    capabilities = capabilities
+                )
+            }
+
+            val root = JSONObject(stripped)
+
+            fun addCapability(cap: String) {
+                val trimmed = cap.trim()
+                if (trimmed.isEmpty()) return
+                if (trimmed.equals(ModManifestPermissions.KEY_ALLOW_OS_QUIT, ignoreCase = true) ||
+                    trimmed.equals(ModManifestPermissions.KEY_ALLOW_FILE_IO, ignoreCase = true)
+                ) {
+                    val lower = trimmed.lowercase()
+                    rawFlags[lower] = true
+                    scopes.add(lower)
+                } else {
+                    capabilities.add(trimmed)
+                    scopes.add(trimmed)
+                    rawFlags[trimmed] = true
+                }
+            }
+
+            fun parseArray(arr: JSONArray) {
+                for (i in 0 until arr.length()) {
+                    val cap = arr.optString(i, "").trim()
+                    if (cap.isNotEmpty()) {
+                        addCapability(cap)
+                    }
+                }
+            }
+
+            fun parseObject(obj: JSONObject) {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = obj.opt(key)
+                    if (value is Boolean) {
+                        rawFlags[key] = value
+                        if (value) {
+                            addCapability(key)
+                        }
+                    }
+                }
+            }
 
             val keys = root.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
                 val value = root.opt(key)
-                if (value is Boolean) {
-                    rawFlags[key] = value
-                    if (value) scopes.add(key)
-                } else if (key == "permissions" && value is JSONObject) {
-                    val nestedKeys = value.keys()
-                    while (nestedKeys.hasNext()) {
-                        val nk = nestedKeys.next()
-                        val nv = value.opt(nk)
-                        if (nv is Boolean) {
-                            rawFlags[nk] = nv
-                            if (nv) scopes.add(nk)
+                when {
+                    (key == "permissions" || key == "capabilities") && value is JSONArray -> {
+                        parseArray(value)
+                    }
+                    (key == "permissions" || key == "capabilities") && value is JSONObject -> {
+                        parseObject(value)
+                    }
+                    value is Boolean -> {
+                        rawFlags[key] = value
+                        if (value) {
+                            addCapability(key)
                         }
                     }
                 }
@@ -53,18 +121,67 @@ object PermissionsJsonParser {
                 allowOsQuit = allowOsQuit,
                 allowFileIo = allowFileIo,
                 grantedScopes = scopes,
-                rawFlags = rawFlags
+                rawFlags = rawFlags,
+                capabilities = capabilities
             )
         } catch (t: Throwable) {
             throw IllegalArgumentException("Invalid Permissions.json: ${t.message}", t)
         }
+    }
+
+    private fun stripComments(input: String): String {
+        val sb = StringBuilder(input.length)
+        var inString = false
+        var escaped = false
+        var i = 0
+        while (i < input.length) {
+            val c = input[i]
+            if (inString) {
+                sb.append(c)
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+
+            if (c == '"') {
+                inString = true
+                sb.append(c)
+                i++
+                continue
+            }
+
+            if (c == '/' && i + 1 < input.length) {
+                val next = input[i + 1]
+                if (next == '/') {
+                    i += 2
+                    while (i < input.length && input[i] != '\n') i++
+                    continue
+                }
+                if (next == '*') {
+                    i += 2
+                    while (i + 1 < input.length && !(input[i] == '*' && input[i + 1] == '/')) i++
+                    i = (i + 2).coerceAtMost(input.length)
+                    continue
+                }
+            }
+
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
     }
 }
 
 /**
  * Zero-dependency deterministic YAML subset parser for `manifest.yml`.
  * Supports scalar fields, folded (`>`) and literal (`|`) multi-line blocks,
- * nested `links:` maps, and inline or bullet `dependencies:` lists.
+ * nested `links:` maps, inline or bullet `dependencies:` lists, and `scripts:` with optional `core` flag.
  */
 object ModManifestParser {
 
@@ -85,6 +202,19 @@ object ModManifestParser {
         val links = LinkedHashMap<String, String>()
         val dependencies = mutableListOf<String>()
         val constraints = mutableListOf<ModDependencyConstraint>()
+        val scripts = mutableListOf<ModScriptEntry>()
+
+        var pendingScriptPath: String? = null
+        var pendingScriptCore = false
+
+        fun flushPendingScript() {
+            val p = pendingScriptPath?.trim()?.takeIf { it.isNotEmpty() }
+            if (p != null) {
+                scripts.add(ModScriptEntry(path = p, core = pendingScriptCore))
+            }
+            pendingScriptPath = null
+            pendingScriptCore = false
+        }
 
         var activeSection: String? = null
         var blockScalarKey: String? = null
@@ -126,6 +256,7 @@ object ModManifestParser {
             if (trimmed.isEmpty()) continue
 
             if (indent == 0) {
+                flushPendingScript()
                 activeSection = null
                 val colonIdx = trimmed.indexOf(':')
                 if (colonIdx <= 0) continue
@@ -164,6 +295,21 @@ object ModManifestParser {
                     "links" -> {
                         if (rawVal.isEmpty()) {
                             activeSection = "links"
+                        }
+                    }
+                    "scripts" -> {
+                        if (rawVal.isEmpty()) {
+                            activeSection = "scripts"
+                        } else if (rawVal.startsWith("[") && rawVal.endsWith("]")) {
+                            val inner = rawVal.substring(1, rawVal.length - 1).trim()
+                            if (inner.isNotEmpty()) {
+                                inner.split(',')
+                                    .map { it.trim().unquote() }
+                                    .filter { it.isNotEmpty() }
+                                    .forEach { scripts.add(ModScriptEntry(path = it, core = false)) }
+                            }
+                        } else if (rawVal != "[]" && rawVal != "none" && rawVal != "null") {
+                            scripts.add(ModScriptEntry(path = rawVal.unquote().trim(), core = false))
                         }
                     }
                     "dependencies", "depends", "requires" -> {
@@ -211,9 +357,36 @@ object ModManifestParser {
                         }
                     }
                 }
+                "scripts" -> {
+                    if (trimmed.startsWith("-")) {
+                        flushPendingScript()
+                        val afterDash = trimmed.removePrefix("-").trim()
+                        if (afterDash.isNotEmpty()) {
+                            if (afterDash.contains(':')) {
+                                val sk = afterDash.substringBefore(':').trim().unquote().lowercase()
+                                val sv = afterDash.substringAfter(':').trim().unquote()
+                                when (sk) {
+                                    "path", "file", "script" -> pendingScriptPath = sv
+                                    "core" -> pendingScriptCore = sv.equals("true", ignoreCase = true)
+                                    else -> pendingScriptPath = afterDash.unquote()
+                                }
+                            } else {
+                                pendingScriptPath = afterDash.unquote()
+                            }
+                        }
+                    } else if (trimmed.contains(':')) {
+                        val sk = trimmed.substringBefore(':').trim().unquote().lowercase()
+                        val sv = trimmed.substringAfter(':').trim().unquote()
+                        when (sk) {
+                            "path", "file", "script" -> pendingScriptPath = sv
+                            "core" -> pendingScriptCore = sv.equals("true", ignoreCase = true)
+                        }
+                    }
+                }
             }
         }
 
+        flushPendingScript()
         flushBlockScalar()
 
         val resolvedId = id?.takeIf { it.isNotBlank() }
@@ -230,7 +403,8 @@ object ModManifestParser {
             dependencies = dependencies.distinct(),
             dependencyConstraints = constraints,
             permissions = permissions,
-            icon = icon
+            icon = icon,
+            scripts = scripts
         )
     }
 
@@ -302,7 +476,8 @@ data class LoadedMod(
     val luaLoadResult: ModLoadResult? = null,
     val hasConfigJson: Boolean = false,
     val configJsonText: String? = null,
-    val iconBytes: ByteArray? = null
+    val iconBytes: ByteArray? = null,
+    val pendingConsent: Boolean = false
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -319,6 +494,7 @@ data class LoadedMod(
             luaLoadResult == other.luaLoadResult &&
             hasConfigJson == other.hasConfigJson &&
             configJsonText == other.configJsonText &&
+            pendingConsent == other.pendingConsent &&
             iconBytes.contentEqualsNullable(other.iconBytes)
     }
 
@@ -335,6 +511,7 @@ data class LoadedMod(
         result = 31 * result + (luaLoadResult?.hashCode() ?: 0)
         result = 31 * result + hasConfigJson.hashCode()
         result = 31 * result + (configJsonText?.hashCode() ?: 0)
+        result = 31 * result + pendingConsent.hashCode()
         result = 31 * result + (iconBytes?.contentHashCode() ?: 0)
         return result
     }

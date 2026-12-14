@@ -1,0 +1,6 @@
+{
+  "id": "tessellate:armor",
+  "default": 0.0,
+  "min": 0.0,
+  "max": 256.0
+}

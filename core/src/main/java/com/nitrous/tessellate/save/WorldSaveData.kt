@@ -38,7 +38,8 @@ data class WorldSaveData(
     val selectedSlot: Int = 0,
     val hotbar: List<SavedHotbarSlot> = List(Inventory.TOTAL_SIZE) { SavedHotbarSlot(slot = it) },
     val folderName: String = "",
-    val lastSavedEpochMs: Long = 0L
+    val lastSavedEpochMs: Long = 0L,
+    val attributeBases: Map<String, Float> = emptyMap()
 ) {
     fun toWorldSession(): WorldSession = WorldSession(
         name = worldName,

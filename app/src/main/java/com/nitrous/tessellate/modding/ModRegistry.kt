@@ -23,6 +23,10 @@ class ModRegistry(
     private val lock = Any()
     private val _mods = CopyOnWriteArrayList<LoadedMod>()
 
+    val consentStore: ModConsentStore = ModConsentStore(
+        File(WorldSaveManager.getBaseFilesDir(context), ModConsentStore.CONSENTS_FILE_NAME)
+    )
+
     val mods: List<LoadedMod>
         get() = _mods.toList()
 
@@ -107,12 +111,15 @@ class ModRegistry(
             val pkg = pkgById[modId] ?: continue
             val manifest = pkg.manifest ?: continue
             val enabled = persistedStates[modId] ?: true
+            val needsConsent = manifest.permissions.capabilities.isNotEmpty() &&
+                consentStore.requiresConsent(manifest.id, manifest.permissions.capabilities)
+
             var luaResult: ModLoadResult? = null
-            var finalStatus = ModStatus.LOADED
+            var finalStatus = if (needsConsent) ModStatus.DISABLED else ModStatus.LOADED
             var errorMsg: String? = null
             var loadedInSession = false
 
-            if (pkg.luaSource.isNotBlank()) {
+            if (!needsConsent && enabled && (pkg.luaSource.isNotBlank() || pkg.discoveredScripts.isNotEmpty())) {
                 val rt = luaModRuntime
                 if (rt != null) {
                     luaResult = rt.loadMod(
@@ -121,7 +128,8 @@ class ModRegistry(
                         permissionsYml = pkg.permissionsYml,
                         displayName = manifest.name,
                         autoApproveDeclared = false,
-                        manifestPermissions = manifest.permissions
+                        manifestPermissions = manifest.permissions,
+                        scripts = pkg.discoveredScripts
                     )
                     if (luaResult.success) {
                         loadedInSession = true
@@ -132,7 +140,7 @@ class ModRegistry(
                 } else {
                     loadedInSession = true
                 }
-            } else {
+            } else if (!needsConsent && enabled) {
                 loadedInSession = true
             }
 
@@ -141,14 +149,15 @@ class ModRegistry(
                 format = pkg.format,
                 sourceFile = pkg.sourceFile,
                 status = finalStatus,
-                isEnabled = enabled,
+                isEnabled = if (needsConsent) false else enabled,
                 isLoadedInSession = loadedInSession,
                 errorMessage = errorMsg,
                 hasPermissionsJson = pkg.hasPermissionsJson,
                 luaLoadResult = luaResult,
                 hasConfigJson = pkg.hasConfigJson,
                 configJsonText = pkg.configJsonText,
-                iconBytes = pkg.iconBytes
+                iconBytes = pkg.iconBytes,
+                pendingConsent = needsConsent
             )
         }
 
@@ -165,20 +174,23 @@ class ModRegistry(
             }
             val depState = resolution.resultsById[modId]
             val enabled = persistedStates[modId] ?: true
+            val needsConsent = manifest.permissions.capabilities.isNotEmpty() &&
+                consentStore.requiresConsent(manifest.id, manifest.permissions.capabilities)
             allResolved.add(
                 LoadedMod(
                     manifest = manifest,
                     format = pkg.format,
                     sourceFile = pkg.sourceFile,
-                    status = depState?.status ?: if (enabled) ModStatus.ERROR_LOAD_FAILED else ModStatus.DISABLED,
-                    isEnabled = enabled,
+                    status = depState?.status ?: if (needsConsent || !enabled) ModStatus.DISABLED else ModStatus.ERROR_LOAD_FAILED,
+                    isEnabled = if (needsConsent) false else enabled,
                     isLoadedInSession = false,
                     missingDependencies = depState?.missingDependencies.orEmpty(),
                     errorMessage = depState?.errorMessage,
                     hasPermissionsJson = pkg.hasPermissionsJson,
                     hasConfigJson = pkg.hasConfigJson,
                     configJsonText = pkg.configJsonText,
-                    iconBytes = pkg.iconBytes
+                    iconBytes = pkg.iconBytes,
+                    pendingConsent = needsConsent
                 )
             )
         }
@@ -211,6 +223,9 @@ class ModRegistry(
             found = true
 
             val current = _mods[idx]
+            if (!enabled) {
+                consentStore.clearSessionGrant(cleanId)
+            }
             if (current.isEnabled != enabled) {
                 // Persist toggled flag WITHOUT hot-reloading or changing active session status!
                 _mods[idx] = current.copy(isEnabled = enabled)
@@ -238,6 +253,35 @@ class ModRegistry(
             }
         }
         return found
+    }
+
+    fun grantConsent(id: String): Boolean {
+        val cleanId = id.trim()
+        val mod = getMod(cleanId) ?: return false
+        val caps = mod.manifest.permissions.capabilities
+        consentStore.recordConsent(cleanId, caps)
+        synchronized(lock) {
+            val idx = _mods.indexOfFirst { it.manifest.id == cleanId }
+            if (idx >= 0) {
+                val cur = _mods[idx]
+                _mods[idx] = cur.copy(pendingConsent = false)
+            }
+        }
+        return toggleMod(cleanId, true)
+    }
+
+    fun denyConsent(id: String): Boolean {
+        val cleanId = id.trim()
+        val mod = getMod(cleanId) ?: return false
+        consentStore.revokeConsent(cleanId)
+        synchronized(lock) {
+            val idx = _mods.indexOfFirst { it.manifest.id == cleanId }
+            if (idx >= 0) {
+                val cur = _mods[idx]
+                _mods[idx] = cur.copy(pendingConsent = false)
+            }
+        }
+        return toggleMod(cleanId, false)
     }
 
     fun getAllMods(): List<LoadedMod> = _mods.toList()

@@ -1,0 +1,6 @@
+{
+  "id": "tessellate:health",
+  "default": 20.0,
+  "min": 1.0,
+  "max": 1024.0
+}

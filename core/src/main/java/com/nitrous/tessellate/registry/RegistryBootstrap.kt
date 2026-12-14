@@ -10,6 +10,8 @@ import com.nitrous.tessellate.item.RecipeRegistry
 import com.nitrous.tessellate.item.ToolMaterial
 import com.nitrous.tessellate.item.ToolMaterialRegistry
 import com.nitrous.tessellate.item.ToolTextures
+import com.nitrous.tessellate.player.attribute.Attribute
+import com.nitrous.tessellate.player.attribute.AttributeRegistry
 import com.nitrous.tessellate.world.BlockRegistry
 import com.nitrous.tessellate.world.BlockType
 import com.nitrous.tessellate.worldgen.DataDrivenWorldGenPass
@@ -23,7 +25,7 @@ import java.util.Locale
 /**
  * Executes the deterministic 5-step data-driven startup pipeline for Tessellate:
  * 1. Initialize registries
- * 2. Load JSON content definitions from `assets/content/` (materials, blocks, items, recipes, commands, worldgen passes, structoids)
+ * 2. Load JSON content definitions from `assets/content/` (attributes, materials, blocks, items, recipes, commands, worldgen passes, structoids)
  * 3. Resolve relationships & register vanilla + mod worldgen passes
  * 4. Freeze registries
  * 5. Ready for World initialization
@@ -36,6 +38,7 @@ object RegistryBootstrap {
         INITIALIZED
     }
 
+    private const val ASSETS_ATTRIBUTES_DIR = "content/attributes"
     private const val ASSETS_MATERIALS_DIR = "content/materials"
     private const val ASSETS_BLOCKS_DIR = "content/blocks"
     private const val ASSETS_ITEMS_DIR = "content/items"
@@ -54,6 +57,7 @@ object RegistryBootstrap {
 
     private val moshi: Moshi = Moshi.Builder().build()
 
+    private val attributeAdapter = moshi.adapter(AttributeDefinitionJson::class.java)
     private val materialAdapter = moshi.adapter(ToolMaterialDefinitionJson::class.java)
     private val blockAdapter = moshi.adapter(BlockDefinitionJson::class.java)
     private val itemAdapter = moshi.adapter(ItemDefinitionJson::class.java)
@@ -61,6 +65,10 @@ object RegistryBootstrap {
     private val commandAdapter = moshi.adapter(CommandDefinitionJson::class.java)
     private val worldGenPassAdapter = moshi.adapter(WorldGenPassDefinitionJson::class.java)
     private val structoidAdapter = moshi.adapter(StructoidDefinitionJson::class.java)
+
+    @Volatile
+    var lastQuarantinedDynamicFiles: List<String> = emptyList()
+        private set
 
     val isInitialized: Boolean
         get() = state == State.INITIALIZED
@@ -124,6 +132,7 @@ object RegistryBootstrap {
                 initializeInternal(
                     assetSource = assetSource ?: defaultAssetSource,
                     modContentDirs = emptyList(),
+                    extraAttributeJsons = emptyList(),
                     extraMaterialJsons = emptyList(),
                     extraBlockJsons = emptyList(),
                     extraItemJsons = emptyList(),
@@ -148,6 +157,7 @@ object RegistryBootstrap {
     fun initialize(
         assetSource: ContentAssetSource? = defaultAssetSource,
         modContentDirs: List<File> = emptyList(),
+        extraAttributeJsons: List<String> = emptyList(),
         extraMaterialJsons: List<String> = emptyList(),
         extraBlockJsons: List<String> = emptyList(),
         extraItemJsons: List<String> = emptyList(),
@@ -167,17 +177,18 @@ object RegistryBootstrap {
             val modsChanged = effectiveSource != null && contextModSignature != lastLoadedModSignature
             val cacheMissing = cborCacheDelegate != null && (effectiveSource?.getCborCacheFile()?.isFile == false)
             if (state == State.INITIALIZED && !forceReinitialize && !modsChanged && !cacheMissing &&
-                modContentDirs.isEmpty() && extraMaterialJsons.isEmpty() &&
-                extraBlockJsons.isEmpty() && extraItemJsons.isEmpty() &&
-                extraRecipeJsons.isEmpty() && extraCommandJsons.isEmpty() &&
-                extraWorldGenPassJsons.isEmpty() && extraStructoidJsons.isEmpty() &&
-                preFreezeHook == null
+                modContentDirs.isEmpty() && extraAttributeJsons.isEmpty() &&
+                extraMaterialJsons.isEmpty() && extraBlockJsons.isEmpty() &&
+                extraItemJsons.isEmpty() && extraRecipeJsons.isEmpty() &&
+                extraCommandJsons.isEmpty() && extraWorldGenPassJsons.isEmpty() &&
+                extraStructoidJsons.isEmpty() && preFreezeHook == null
             ) {
                 return
             }
             initializeInternal(
                 assetSource = effectiveSource,
                 modContentDirs = modContentDirs,
+                extraAttributeJsons = extraAttributeJsons,
                 extraMaterialJsons = extraMaterialJsons,
                 extraBlockJsons = extraBlockJsons,
                 extraItemJsons = extraItemJsons,
@@ -231,6 +242,7 @@ object RegistryBootstrap {
                 initializeInternal(
                     assetSource = effectiveSource,
                     modContentDirs = modContentDirs,
+                    extraAttributeJsons = emptyList(),
                     extraMaterialJsons = emptyList(),
                     extraBlockJsons = emptyList(),
                     extraItemJsons = emptyList(),
@@ -275,13 +287,15 @@ object RegistryBootstrap {
         val userModDir = assetSource?.getUserModContentDir() ?: return ""
         if (!userModDir.isDirectory) return ""
         val subDirs = listOf(
+            "A" to File(userModDir, "attributes"),
             "M" to File(userModDir, "materials"),
             "B" to File(userModDir, "blocks"),
             "I" to File(userModDir, "items"),
             "R" to File(userModDir, "recipes"),
             "C" to File(userModDir, "commands"),
             "P" to File(userModDir, "worldgen/passes"),
-            "S" to File(userModDir, "worldgen/structoids")
+            "S" to File(userModDir, "worldgen/structoids"),
+            "D" to File(userModDir, DynamicContentLoader.DYNAMIC_CONTENT_DIR_NAME)
         )
         val digest = MessageDigest.getInstance("SHA-256")
         var anyFile = false
@@ -306,6 +320,7 @@ object RegistryBootstrap {
     private fun initializeInternal(
         assetSource: ContentAssetSource?,
         modContentDirs: List<File>,
+        extraAttributeJsons: List<String>,
         extraMaterialJsons: List<String>,
         extraBlockJsons: List<String>,
         extraItemJsons: List<String>,
@@ -330,6 +345,7 @@ object RegistryBootstrap {
             }
 
             // Gather raw JSON sources (strings only; no JSON parsing yet)
+            val attributeSources = collectJsonSources(assetSource, ASSETS_ATTRIBUTES_DIR, effectiveModDirs, "attributes", extraAttributeJsons)
             val materialSources = collectJsonSources(assetSource, ASSETS_MATERIALS_DIR, effectiveModDirs, "materials", extraMaterialJsons)
             val blockSources = collectJsonSources(assetSource, ASSETS_BLOCKS_DIR, effectiveModDirs, "blocks", extraBlockJsons)
             val itemSources = collectJsonSources(assetSource, ASSETS_ITEMS_DIR, effectiveModDirs, "items", extraItemJsons)
@@ -349,18 +365,23 @@ object RegistryBootstrap {
                 modSubFolder = "worldgen/structoids",
                 extraJsons = extraStructoidJsons
             )
+            val dynamicRawSources = DynamicContentLoader.listDynamicJsonFiles(assetSource)
+                .map { f -> f.path to f.readText(Charsets.UTF_8) }
 
-            val sourceHash = computeSourceSha256(
+            val candidateSourceHash = computeSourceSha256(
+                attributeSources = attributeSources,
                 materialSources = materialSources,
                 blockSources = blockSources,
                 itemSources = itemSources,
                 recipeSources = recipeSources,
                 commandSources = commandSources,
                 passSources = passSources,
-                structoidSources = structoidSources
+                structoidSources = structoidSources,
+                dynamicSources = dynamicRawSources
             )
 
             val isCacheEligible = preFreezeHook == null &&
+                extraAttributeJsons.isEmpty() &&
                 extraMaterialJsons.isEmpty() &&
                 extraBlockJsons.isEmpty() &&
                 extraItemJsons.isEmpty() &&
@@ -377,12 +398,13 @@ object RegistryBootstrap {
                 val cachedSnapshot = cacheDelegate.readCache(cacheFile)
                 if (cachedSnapshot != null &&
                     cachedSnapshot.version == RegistryCacheSnapshot.CURRENT_VERSION &&
-                    cachedSnapshot.sourceHash == sourceHash &&
+                    cachedSnapshot.sourceHash == candidateSourceHash &&
                     tryRestoreFromCborSnapshot(cachedSnapshot)
                 ) {
+                    lastQuarantinedDynamicFiles = emptyList()
                     lastBootUsedCborCache = true
                     lastJsonFilesParsedCount = 0
-                    lastSourceHash = sourceHash
+                    lastSourceHash = candidateSourceHash
                     cborCacheHits++
                     lastLoadedModSignature = computeModSignature(assetSource)
                     lastActiveSnapshot = cachedSnapshot
@@ -393,41 +415,82 @@ object RegistryBootstrap {
 
             // 1. Parse and validate all JSON content BEFORE mutating active registries
             var parsedCount = 0
-            val materialDefs = materialSources.map { (name, json) ->
+            val baseAttributeDefs = attributeSources.map { (name, json) ->
+                parsedCount++
+                parseJson(name, json, attributeAdapter, "attribute definition")
+            }
+            val baseMaterialDefs = materialSources.map { (name, json) ->
                 parsedCount++
                 parseJson(name, json, materialAdapter, "tool material definition")
             }
             if (blockSources.isEmpty()) {
                 throw ContentLoadException("No block JSON definitions found under $ASSETS_BLOCKS_DIR")
             }
-            val blockDefs = blockSources.map { (name, json) ->
+            val baseBlockDefs = blockSources.map { (name, json) ->
                 parsedCount++
                 parseJson(name, json, blockAdapter, "block definition")
             }
             if (itemSources.isEmpty()) {
                 throw ContentLoadException("No item JSON definitions found under $ASSETS_ITEMS_DIR")
             }
-            val itemDefs = itemSources.map { (name, json) ->
+            val baseItemDefs = itemSources.map { (name, json) ->
                 parsedCount++
                 parseJson(name, json, itemAdapter, "item definition")
             }
-            val recipeDefs = recipeSources.map { (name, json) ->
+            val baseRecipeDefs = recipeSources.map { (name, json) ->
                 parsedCount++
                 parseJson(name, json, recipeAdapter, "recipe definition")
             }
-            val commandDefs = commandSources.map { (name, json) ->
+            val baseCommandDefs = commandSources.map { (name, json) ->
                 parsedCount++
                 parseJson(name, json, commandAdapter, "command definition")
             }
-            val passDefs = passSources.map { (name, json) ->
+            val basePassDefs = passSources.map { (name, json) ->
                 parsedCount++
                 parseJson(name, json, worldGenPassAdapter, "worldgen pass definition")
             }
-            val structoidDefs = structoidSources.map { (name, json) ->
+            val baseStructoidDefs = structoidSources.map { (name, json) ->
                 parsedCount++
                 parseJson(name, json, structoidAdapter, "structoid definition")
             }
 
+            // Load and validate Lua-registered dynamic content (C-7: duplicates/corrupt quarantined to .corrupt)
+            val dynamicResult = DynamicContentLoader.loadAndValidate(
+                assetSource = assetSource,
+                existingAttributeIds = baseAttributeDefs.mapNotNull { Identifier.parseOrNull(it.resolveId())?.normalizedString }.toSet(),
+                existingMaterialIds = baseMaterialDefs.mapNotNull { Identifier.parseOrNull(it.id)?.normalizedString }.toSet(),
+                existingBlockIds = baseBlockDefs.mapNotNull { Identifier.parseOrNull(it.id)?.normalizedString }.toSet(),
+                existingItemIds = baseItemDefs.mapNotNull { Identifier.parseOrNull(it.id)?.normalizedString }.toSet(),
+                existingRecipeIds = baseRecipeDefs.mapNotNull { Identifier.parseOrNull(it.id)?.normalizedString }.toSet(),
+                existingCommandNames = baseCommandDefs.map { it.name.trim().lowercase(Locale.ROOT) }.toSet(),
+                existingPassIds = basePassDefs.mapNotNull { Identifier.parseOrNull(it.id)?.normalizedString }.toSet(),
+                existingStructoidIds = baseStructoidDefs.mapNotNull { Identifier.parseOrNull(it.id)?.normalizedString }.toSet()
+            )
+            lastQuarantinedDynamicFiles = dynamicResult.quarantinedFiles
+            parsedCount += dynamicResult.validSources.size
+
+            val attributeDefs = baseAttributeDefs + dynamicResult.attributes
+            val materialDefs = baseMaterialDefs + dynamicResult.materials
+            val blockDefs = baseBlockDefs + dynamicResult.blocks
+            val itemDefs = baseItemDefs + dynamicResult.items
+            val recipeDefs = baseRecipeDefs + dynamicResult.recipes
+            val commandDefs = baseCommandDefs + dynamicResult.commands
+            val passDefs = basePassDefs + dynamicResult.worldGenPasses
+            val structoidDefs = baseStructoidDefs + dynamicResult.structoids
+
+            val effectiveSourceHash = computeSourceSha256(
+                attributeSources = attributeSources,
+                materialSources = materialSources,
+                blockSources = blockSources,
+                itemSources = itemSources,
+                recipeSources = recipeSources,
+                commandSources = commandSources,
+                passSources = passSources,
+                structoidSources = structoidSources,
+                dynamicSources = dynamicResult.validSources
+            )
+
+            validateAttributeDefinitions(attributeDefs)
             val orderedBlocks = orderBlockDefinitions(blockDefs)
             validateContentRelationships(materialDefs, orderedBlocks, itemDefs, recipeDefs, structoidDefs)
 
@@ -435,6 +498,11 @@ object RegistryBootstrap {
             state = State.INITIALIZING
             clearedActiveRegistries = true
             clearRegistriesForBootstrap()
+
+            val cachedAttributes = ArrayList<CachedAttributeEntry>(attributeDefs.size)
+            for (def in attributeDefs) {
+                cachedAttributes.add(registerAttributeDefinition(def))
+            }
 
             val cachedMaterials = ArrayList<CachedToolMaterialEntry>(materialDefs.size)
             for (def in materialDefs) {
@@ -490,7 +558,8 @@ object RegistryBootstrap {
 
             val activeSnapshot = RegistryCacheSnapshot(
                 version = RegistryCacheSnapshot.CURRENT_VERSION,
-                sourceHash = sourceHash,
+                sourceHash = effectiveSourceHash,
+                attributes = cachedAttributes,
                 materials = cachedMaterials,
                 blocks = cachedBlocks,
                 items = cachedItems,
@@ -508,7 +577,7 @@ object RegistryBootstrap {
 
             lastBootUsedCborCache = false
             lastJsonFilesParsedCount = parsedCount
-            lastSourceHash = sourceHash
+            lastSourceHash = effectiveSourceHash
             cborCacheMisses++
             lastLoadedModSignature = computeModSignature(assetSource)
             state = State.INITIALIZED
@@ -525,6 +594,47 @@ object RegistryBootstrap {
             }
             throw t
         }
+    }
+
+    private fun validateAttributeDefinitions(defs: List<AttributeDefinitionJson>) {
+        for (def in defs) {
+            val idStr = def.resolveId()
+            val id = Identifier.parse(idStr)
+            val defVal = def.resolveDefault()
+                ?: throw ContentLoadException("Attribute '${id.toCanonicalString()}' must specify default value")
+            val minVal = def.resolveMin()
+                ?: throw ContentLoadException("Attribute '${id.toCanonicalString()}' must specify min value")
+            val maxVal = def.resolveMax()
+                ?: throw ContentLoadException("Attribute '${id.toCanonicalString()}' must specify max value")
+            if (!defVal.isFinite() || !minVal.isFinite() || !maxVal.isFinite()) {
+                throw ContentLoadException("Attribute '${id.toCanonicalString()}' values must be finite")
+            }
+            if (minVal > maxVal || defVal !in minVal..maxVal) {
+                throw ContentLoadException(
+                    "Attribute '${id.toCanonicalString()}' default ($defVal) outside [$minVal, $maxVal]"
+                )
+            }
+        }
+    }
+
+    private fun registerAttributeDefinition(def: AttributeDefinitionJson): CachedAttributeEntry {
+        val id = Identifier.parse(def.resolveId())
+        val defaultVal = def.resolveDefault()!!
+        val minVal = def.resolveMin()!!
+        val maxVal = def.resolveMax()!!
+        val attr = Attribute(
+            key = id.toCanonicalString(),
+            defaultValue = defaultVal,
+            minValue = minVal,
+            maxValue = maxVal
+        )
+        AttributeRegistry.register(attr)
+        return CachedAttributeEntry(
+            id = attr.canonicalKey,
+            defaultValue = attr.defaultValue,
+            minValue = attr.minValue,
+            maxValue = attr.maxValue
+        )
     }
 
     private fun validateContentRelationships(
@@ -601,6 +711,7 @@ object RegistryBootstrap {
     }
 
     private fun clearRegistriesForBootstrap() {
+        AttributeRegistry.clearForBootstrap()
         ToolMaterialRegistry.clearForBootstrap()
         BlockRegistry.clearForBootstrap()
         ItemRegistry.clearForBootstrap()
@@ -610,6 +721,7 @@ object RegistryBootstrap {
     }
 
     private fun freezeAllRegistries() {
+        AttributeRegistry.freeze()
         ToolMaterialRegistry.freeze()
         BlockRegistry.freeze()
         ItemRegistry.freeze()
@@ -622,6 +734,17 @@ object RegistryBootstrap {
         if (snapshot.materials.isEmpty() || snapshot.blocks.isEmpty() || snapshot.items.isEmpty()) return false
         return try {
             clearRegistriesForBootstrap()
+
+            for (attr in snapshot.attributes) {
+                AttributeRegistry.register(
+                    Attribute(
+                        key = attr.id,
+                        defaultValue = attr.defaultValue,
+                        minValue = attr.minValue,
+                        maxValue = attr.maxValue
+                    )
+                )
+            }
 
             for (mat in snapshot.materials) {
                 val identifier = Identifier.parse(mat.id)
@@ -750,13 +873,15 @@ object RegistryBootstrap {
     }
 
     private fun computeSourceSha256(
+        attributeSources: List<Pair<String, String>>,
         materialSources: List<Pair<String, String>>,
         blockSources: List<Pair<String, String>>,
         itemSources: List<Pair<String, String>>,
         recipeSources: List<Pair<String, String>>,
         commandSources: List<Pair<String, String>>,
         passSources: List<Pair<String, String>>,
-        structoidSources: List<Pair<String, String>>
+        structoidSources: List<Pair<String, String>>,
+        dynamicSources: List<Pair<String, String>>
     ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         fun feedSection(tag: String, entries: List<Pair<String, String>>) {
@@ -774,6 +899,7 @@ object RegistryBootstrap {
                 digest.update(0)
             }
         }
+        feedSection("attributes", attributeSources)
         feedSection("materials", materialSources)
         feedSection("blocks", blockSources)
         feedSection("items", itemSources)
@@ -781,6 +907,7 @@ object RegistryBootstrap {
         feedSection("commands", commandSources)
         feedSection("passes", passSources)
         feedSection("structoids", structoidSources)
+        feedSection("dynamic", dynamicSources)
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 

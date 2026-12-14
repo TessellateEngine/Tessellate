@@ -27,6 +27,14 @@ enum class ModStatus {
 }
 
 /**
+ * Script entry declared in `manifest.yml` with optional `core` criticality flag.
+ */
+data class ModScriptEntry(
+    val path: String,
+    val core: Boolean = false
+)
+
+/**
  * Runtime capabilities declared in a mod's `Permissions.json` file.
  */
 data class ModManifestPermissions(
@@ -35,15 +43,24 @@ data class ModManifestPermissions(
     @param:Json(name = "allow_file_io")
     val allowFileIo: Boolean = false,
     val grantedScopes: Set<String> = emptySet(),
-    val rawFlags: Map<String, Boolean> = emptyMap()
+    val rawFlags: Map<String, Boolean> = emptyMap(),
+    val capabilities: Set<String> = emptySet()
 ) {
     fun hasPermission(key: String): Boolean {
-        return when (key.trim().lowercase()) {
+        val trimmed = key.trim()
+        if (capabilities.contains(trimmed)) return true
+        return when (trimmed.lowercase()) {
             KEY_ALLOW_OS_QUIT -> allowOsQuit
             KEY_ALLOW_FILE_IO -> allowFileIo
-            else -> rawFlags[key] == true || grantedScopes.contains(key)
+            else -> rawFlags[trimmed] == true || grantedScopes.contains(trimmed)
         }
     }
+
+    fun hasCapability(capability: String): Boolean {
+        return capabilities.contains(capability)
+    }
+
+    fun requiresConsentPrompt(): Boolean = capabilities.isNotEmpty()
 
     companion object {
         const val KEY_ALLOW_OS_QUIT = "allow_os_quit"
@@ -72,5 +89,6 @@ data class ModManifest(
     val dependencies: List<String> = emptyList(),
     val dependencyConstraints: List<ModDependencyConstraint> = emptyList(),
     val permissions: ModManifestPermissions = ModManifestPermissions(),
-    val icon: String? = null
+    val icon: String? = null,
+    val scripts: List<ModScriptEntry> = emptyList()
 )

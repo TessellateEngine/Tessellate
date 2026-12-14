@@ -174,7 +174,7 @@ object ModCodeInspector {
         Regex("""\b(dofile|loadfile)\b""") to "dofile/loadfile"
     )
 
-    fun inspect(luaSource: String): CodeInspectionResult {
+    fun inspect(luaSource: String, allowedCapabilities: Set<String> = emptySet()): CodeInspectionResult {
         val detected = LinkedHashSet<String>()
         val forbidden = LinkedHashSet<String>()
         val warnings = mutableListOf<String>()
@@ -184,8 +184,12 @@ object ModCodeInspector {
                 detected.add(perm)
             }
         }
+        val hasFilesIo = allowedCapabilities.any { it.startsWith("files.io") }
         for ((regex, token) in disallowedTokens) {
             if (regex.containsMatchIn(luaSource)) {
+                if (token == "io.*" && hasFilesIo) {
+                    continue
+                }
                 forbidden.add(token)
                 warnings.add("Forbidden Lua API '$token' detected and blocked by sandbox.")
             }
@@ -253,10 +257,11 @@ class ModPermissionManager {
         displayName: String = modId,
         luaSource: String,
         permissionsYmlText: String? = null,
-        autoApproveDeclared: Boolean = false
+        autoApproveDeclared: Boolean = false,
+        allowedCapabilities: Set<String> = emptySet()
     ): ModPermissionRecord {
         val parsed = PermissionsYmlParser.parse(permissionsYmlText)
-        val inspection = ModCodeInspector.inspect(luaSource)
+        val inspection = ModCodeInspector.inspect(luaSource, allowedCapabilities)
         val resolvedName = parsed.displayName?.takeIf { it.isNotBlank() } ?: displayName
 
         val declared = parsed.permissions

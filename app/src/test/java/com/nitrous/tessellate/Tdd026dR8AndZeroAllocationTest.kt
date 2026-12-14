@@ -27,7 +27,13 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.luaj.vm2.lib.jse.JsePlatform
+import org.luaj.vm2.Globals
+import org.luaj.vm2.LoadState
+import org.luaj.vm2.compiler.LuaC
+import org.luaj.vm2.lib.BaseLib
+import org.luaj.vm2.lib.MathLib
+import org.luaj.vm2.lib.StringLib
+import org.luaj.vm2.lib.TableLib
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -65,7 +71,14 @@ class Tdd026dR8AndZeroAllocationTest {
         val roundTripped = adapter.fromJson(adapter.toJson(GameSettings(showRamUsage = true)))
         assertEquals(true, roundTripped?.showRamUsage)
 
-        val globals = JsePlatform.standardGlobals()
+        val globals = Globals().apply {
+            load(BaseLib())
+            load(StringLib())
+            load(MathLib())
+            load(TableLib())
+            LoadState.install(this)
+            LuaC.install(this)
+        }
         val luaResult = globals.load("return 6 * 7").call()
         assertEquals(42, luaResult.toint())
     }

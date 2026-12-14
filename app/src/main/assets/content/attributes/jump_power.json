@@ -1,0 +1,6 @@
+{
+  "id": "tessellate:jump_power",
+  "default": 8.2,
+  "min": 0.0,
+  "max": 64.0
+}

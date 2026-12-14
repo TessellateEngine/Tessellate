@@ -89,12 +89,12 @@ android {
 
 dependencies {
   implementation(project(":core"))
+  implementation(project(":luakt"))
   implementation(libs.androidx.activity)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.luaj.jse)
   implementation(libs.lz4.java)
   implementation(libs.cbor)
   implementation(libs.moshi.kotlin)

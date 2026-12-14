@@ -151,3 +151,22 @@ data class RecipeDefinitionJson(
     val result: RecipeResultJson
 )
 
+/**
+ * JSON schema for data-driven attribute definitions (under `content/attributes/`).
+ */
+@JsonClass(generateAdapter = true)
+data class AttributeDefinitionJson(
+    val id: String? = null,
+    val key: String? = null,
+    val default: Float? = null,
+    @Json(name = "default_value") val defaultValue: Float? = null,
+    val min: Float? = null,
+    @Json(name = "min_value") val minValue: Float? = null,
+    val max: Float? = null,
+    @Json(name = "max_value") val maxValue: Float? = null
+) {
+    fun resolveId(): String = (id ?: key).orEmpty()
+    fun resolveDefault(): Float? = default ?: defaultValue
+    fun resolveMin(): Float? = min ?: minValue
+    fun resolveMax(): Float? = max ?: maxValue
+}
