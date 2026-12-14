@@ -1,525 +1,273 @@
 # Tessellate Architecture
 
-This document describes the implementation currently present in the repository. It is an architectural map, not a promise that every subsystem is finished or a frozen public API. When this document and the source disagree, the source is authoritative.
+This document describes the architecture present in the repository's current default branch. It is an implementation map, not a frozen API contract or a roadmap. Planned work is called out separately. When this document and the source disagree, the source is authoritative.
 
-## 1. Project boundaries
+## 1. Project shape and dependency boundaries
 
-Tessellate is split into three Gradle modules:
+Tessellate is organized as four Gradle modules:
 
-| Module | Responsibility | Platform boundary |
+| Module | Responsibility | Boundary |
 |---|---|---|
-| `:core` | World data, chunks, entities, items, registries, geometry generation, lighting, and world generation | Kotlin/JVM; no Android or OpenGL dependency |
-| `:app` | Android application, engine orchestration, input, UI, OpenGL ES rendering, assets, settings, saves, and Lua integration | Android |
-| `:desktop` | Small JVM entry point for exercising shared-core systems | JVM |
+| `:core` | World model, chunks, entities, items, registries, geometry generation, lighting, world generation, and shared simulation logic | Kotlin/JVM; no Android or OpenGL calls |
+| `:app` | Android application, engine orchestration, input, UI, OpenGL ES backend, assets, settings, persistence integration, and mod management/runtime | Android |
+| `:luakt` | Tessellate-maintained LuaJ-derived runtime implementation and execution-budget support | Java 11 library |
+| `:desktop` | JVM entry point and diagnostic harness for shared-core behavior | JVM |
 
-The dependency direction is intentional: `:app` and `:desktop` depend on `:core`; the core module does not depend on either client module.
+The application and desktop harness depend on `:core`; `:app` also depends on `:luakt`. Shared simulation code must not acquire Android or graphics dependencies merely because a client needs a feature.
 
-The Android application uses Compose for application-level UI, while the in-world rendering path is a custom OpenGL ES 3.0 implementation. The desktop module is currently a diagnostic harness for core behavior, not a complete second game client.
+The Android application currently uses Compose for application-level UI. The in-world UI and world renderer are separate custom rendering systems. The desktop module is a diagnostic harness, not a complete desktop game client.
 
-## 2. Android runtime and engine orchestration
+## 2. Runtime ownership and startup
 
-The Android runtime is coordinated by `TessellateEngine`. It implements the graphics runtime and `GLSurfaceView.Renderer` contracts and owns the Android-facing systems:
+`TessellateEngine` is the Android-side orchestration point. It implements the graphics runtime and `GLSurfaceView.Renderer` contracts and coordinates:
 
-- OpenGL ES backend and texture pipeline.
-- Camera and touch-input controller.
-- Active world and showcase scenes.
-- Application state, pause state, and scene mode.
-- Settings manager and settings registry.
-- Content bootstrap and Lua mod runtime.
-- Textured in-game UI renderer.
+- The graphics backend, texture pipeline, camera, and touch controller.
+- The active world scene and diagnostic showcase scene.
+- Application state, pause/resume, and scene mode.
+- Built-in content bootstrap, settings, and the Lua/mod registry.
+- In-game UI, logging, memory profiling, and platform-facing file/share intents.
 
-Startup ordering matters. The engine initializes the Android content bootstrap before constructing the active world systems. Vanilla settings are registered, the Lua runtime is created, mods are loaded, and persisted settings are applied through the engine's settings flow.
+The important startup dependency is content-before-world: Android registry bootstrap loads and resolves built-in definitions before the active world systems are constructed. Vanilla settings are registered before the Lua runtime is initialized. The mod registry then scans and loads eligible mods. Persisted settings are applied through the engine's settings flow.
 
-The main scene modes are `WORLD` and `SHOWCASE`. The former is the first-person voxel-world path; the latter is a diagnostic orbit scene for inspecting blocks and textures.
+The main scene modes are `WORLD` and `SHOWCASE`. The former hosts first-person world interaction; the latter is a diagnostic orbit scene for inspecting blocks and textures.
 
-Android-specific work stays in `:app`. The shared world and geometry systems do not issue GL calls or depend on Android classes.
+World-scene events are forwarded to the mod runtime for tick, block-break, player-interaction, and world-save callbacks. Mod scratchpad persistence is therefore connected to the world/engine lifecycle rather than being an unrelated UI-only feature.
 
-## 3. World model and chunk storage
+## 3. World coordinates, chunks, and block data
 
 ### 3.1 World
 
-`World` is the authoritative container for loaded chunks and active entities. It supports two construction paths:
+`World` owns loaded chunks and active entities and implements the shared world-facing contracts. It supports streamed worlds configured through a `WorldSession`, as well as bounded construction paths used by tests and diagnostics.
 
-- **Infinite streaming worlds**, configured through a `WorldSession`, seed, render distance, and vertical chunk count.
-- **Bounded worlds**, used by tests and diagnostic harnesses.
+Chunk coordinates use `Long` values. World-space block positions are translated into chunk coordinates and local coordinates using the 16-block chunk dimension. Loaded-chunk lookup and topology changes are coordinated by the world; render-side systems use topology/version information to synchronize their own state.
 
-Chunks are addressed by integer chunk coordinates and stored behind a synchronized lookup boundary. World-space block coordinates are converted to chunk coordinates and local coordinates using the 16-block chunk size.
-
-Infinite-world startup generates the immediate spawn core synchronously so initial terrain and surface queries are available immediately. Chunks farther from the initial area are generated and streamed asynchronously. The world tracks topology changes so render-side chunk state can detect when its loaded-chunk set has changed.
-
-The world also owns the entity collection, entity ticking and removal, item-drop merging, lighting access, and the connection to optional save storage.
+Initial spawn-area generation is handled so that the initial terrain is available for startup queries, while farther streaming work can be scheduled asynchronously. The world also owns entity ticking/removal, item-drop merging, lighting access, and the connection to optional save storage.
 
 ### 3.2 Chunk
 
-A `Chunk` contains exactly `16 × 16 × 16 = 4096` block cells. Block IDs are stored in a compact `ByteArray`. The chunk also tracks derived state such as:
+A chunk contains exactly `16 × 16 × 16 = 4096` block cells. Its primary block-ID storage is a 4096-byte `ByteArray`. The local cell index is:
 
-- Whether it is empty or fully opaque.
-- Whether its mesh needs rebuilding and the associated dirty epoch.
-- Whether lighting needs work or is already queued.
-- Uniform-light flags and optional per-voxel light buffers.
+```kotlin
+(y shl 8) or (z shl 4) or x
+```
 
-Block writes mark the chunk dirty. World-level writes also account for chunk boundaries so neighboring geometry can be rebuilt when a changed block affects a face at an edge.
+The chunk tracks derived state including emptiness, opacity, mesh dirtiness/epochs, save dirtiness/epochs, and lighting state.
 
-Raw block writes exist for controlled bulk operations such as world generation. Callers using those paths are responsible for the appropriate post-generation recalculation and dirty marking.
+Custom per-voxel metadata is stored separately in a sparse map keyed by local block index. Ordinary chunks with no custom metadata do not allocate entries for every block. Metadata values are typed (boolean, string, or integer) rather than being arbitrary live engine objects.
+
+Block writes update the relevant dirty/save state. World-level writes also account for chunk boundaries so neighboring geometry can be invalidated when a changed block affects an edge. Raw/bulk mutation paths are intended for controlled operations such as generation and must perform the appropriate follow-up recalculation and invalidation.
+
+### 3.3 Storage philosophy
+
+Tessellate favors compact representations and omission of default state:
+
+- Air-only chunks can be omitted from persistence.
+- Per-voxel custom metadata is sparse.
+- Uniform lighting can be represented by scalar state rather than two allocated per-voxel arrays.
+- Derived render data is rebuilt from world data rather than treated as the authoritative world state.
+
+These are implementation strategies, not guarantees that every subsystem is allocation-free.
 
 ## 4. Procedural world generation
 
-`WorldGenRegistry` stores world-generation passes. Passes are ordered by ascending priority, with the pass ID used as a deterministic tie-breaker, and the registry is frozen during bootstrap.
+`WorldGenRegistry` stores generation passes. Passes are ordered by ascending priority, with pass ID as a deterministic tie-breaker, and the registry is frozen during bootstrap.
 
-The default pass set currently includes:
+The default pass pipeline includes terrain, surface shaping, caves, structure placement, ore placement, and tree features. The project's internal name for this ordered pipeline is **Atomic Lasagna**. Structure definitions are managed through the structure/Structoid pass system.
 
-1. Base terrain.
-2. Surface shaping.
-3. Caves.
-4. Structoid placement.
-5. Ore placement.
-6. Tree features.
-
-The project's internal name for this ordered pass pipeline is **Atomic Lasagna**. A `StructoidPass` manages registered structure definitions.
-
-World type affects generation behavior. The default world type runs the registered pass pipeline; flat and debug world types use dedicated generation paths. After generation, the chunk recalculates its empty state and is marked dirty.
+World types can select different generation paths. The default world type uses the registered pass pipeline; flat and debug worlds use dedicated paths. After generation, chunk-derived state is recalculated and the chunk is marked for the appropriate follow-up work.
 
 ## 5. Lighting
 
-Lighting is implemented in `core` by `LightEngine` and stored by `Chunk`. Light levels use a signed range from `-16` to `+16`:
+Lighting is implemented in `:core` by `LightEngine` and stored by `Chunk`. Light values use a signed range from `-16` to `+16`:
 
 - `-16`: fully dark.
 - `0`: ambient baseline.
 - `+16`: maximum light.
 
-Each chunk distinguishes two states:
+Each chunk distinguishes **intended light**, the authoritative logical result used by gameplay-facing queries, from **rendered light**, the visual state that can catch up incrementally and trigger mesh rebuilds.
 
-- **Intended light** is the authoritative logical result used by gameplay-facing queries.
-- **Rendered light** is the visual state that can catch up incrementally and drive mesh rebuilds.
+Light storage is lazy. Uniformly dark or uniformly lit chunks can retain scalar values without allocating full per-voxel buffers. Non-uniform states allocate per-voxel storage; buffers can be compacted back to uniform state when the contents permit it.
 
-Chunk initialization computes direct vertical skylight and underground darkness, seeds emissive blocks, and propagates initial light synchronously. Later propagation is processed through a bounded queue so visual updates can be time-sliced rather than forcing all work into one frame.
-
-The propagation implementation uses a Starlight-style directional breadth-first traversal. Queue storage uses primitive arrays, and chunk lookups use a small local cache to reduce allocation and repeated lookup work.
-
-Light storage is lazy. Uniformly dark or uniformly lit chunks can represent their light state with scalar values instead of allocating two full 4096-byte arrays. If per-voxel arrays become uniform again, the chunk can compact them back to scalar state.
+Propagation uses queued, bounded work so visual updates can be time-sliced. The implementation uses directional breadth-first traversal and primitive queue storage to limit repeated allocation and lookup overhead.
 
 ## 6. Geometry generation and rendering
 
-### 6.1 Core geometry builder
+### 6.1 CPU geometry
 
-`ChunkGeometryBuilder` is a platform-independent CPU geometry builder. It reads chunk blocks, neighboring chunks, and rendered light, then produces a `ChunkMeshOutput`.
+`ChunkGeometryBuilder` is a platform-independent CPU geometry builder. It reads chunk block data, neighboring chunks, and rendered light, then produces `ChunkMeshOutput`. Opaque and transparent geometry are represented separately. Compatible faces are greedily merged to reduce output geometry.
 
-The output separates opaque and transparent geometry. Each pass has its own vertex and index data, counts, and face statistics. The builder uses greedy face merging across compatible slice regions to reduce geometry compared with emitting every visible block face independently.
-
-The generated vertex payload is a compact 12-byte-per-vertex representation carried in primitive arrays. The core builder does not create GPU objects or call OpenGL.
+The core builder produces CPU-side vertex/index payloads. It does not create GPU objects and must remain independent of Android GL calls.
 
 ### 6.2 Parallel meshing
 
-`ParallelChunkMesher` is a bounded worker pool in `:core`. Worker threads run geometry generation away from the render thread and publish completed `ChunkMeshOutput` objects through a concurrent queue.
+`ParallelChunkMesher` is a bounded worker system in `:core`. Workers generate `ChunkMeshOutput` away from the render thread and publish completed results through a concurrent queue. Work is bounded, duplicate in-flight chunk positions are tracked, and worker builders can be reused.
 
-The pool limits queued chunk work, avoids scheduling the same chunk position more than once at a time, and uses thread-local geometry builders. It can be shut down and its pending work cleared.
+The worker pool exists, but parallel meshing is currently initialized as disabled by default in `WorldRenderer`. The presence of the subsystem must not be confused with it being active in every configuration.
 
-`WorldRenderer` owns the mesher and the `parallelMeshingEnabled` switch. Parallel meshing is currently initialized as **disabled**; the existence of the worker pool does not mean that every build uses it by default.
+### 6.3 GPU renderer
 
-### 6.3 GPU-side renderer
+The Android `WorldRenderer` owns chunk GPU meshes and GL-facing work. It synchronizes with world topology, rebuilds dirty meshes, consumes completed CPU mesh outputs, uploads buffers, skips empty chunks, performs frustum culling, and orders render passes.
 
-The Android `WorldRenderer` owns chunk GPU meshes and performs the GL-facing work:
+Opaque and cutout geometry are rendered separately from transparent geometry. Opaque/cutout work is ordered front-to-back; transparent work is ordered back-to-front. Entity rendering is a separate path from static chunk geometry.
 
-- Synchronizes renderer state with the world's loaded-chunk topology.
-- Rebuilds dirty chunk meshes and accepts completed worker outputs.
-- Uploads geometry to GPU buffers.
-- Skips empty chunks and applies frustum culling.
-- Sorts opaque chunks front-to-back and transparent chunks back-to-front.
-- Tracks rendered/culled face and chunk statistics.
-- Defers GPU resource release and flushes to a safe GL-thread boundary.
+GPU resource deletion and flushes are deferred to safe GL-thread boundaries. The renderer also owns a reusable native-buffer pool and exposes configuration for native memory pooling.
 
-Opaque and transparent geometry remain separate through rendering so their depth and blending behavior can be handled independently. Entity rendering is a separate path from static chunk geometry.
+### 6.4 Graphics backend and API level
 
-The renderer also owns a native-buffer pool for reusable direct buffers. Pooling can be enabled or disabled through the renderer's configuration surface.
+The Android backend is `GlesGraphicsBackend`, implementing the shared `GraphicsBackend` contract. The backend identifies its target as OpenGL ES 3.2 and provides buffer, vertex-array, shader, and draw operations through Android's GLES bindings. Current implementation calls use the GLES30 API surface for the operations shown in the backend; the backend's advertised version should not be interpreted as proof that every GLES 3.2 feature is used.
 
-## 7. Entities and item drops
+VAO creation/binding/deletion is part of the graphics backend contract and implementation. Do not describe planned renderer changes as completed merely because the backend exposes the underlying primitive.
 
-### 7.1 Entity contract
+## 7. Entities, items, and inventory
 
-The base `Entity` class lives in `:core`. It contains position, velocity, a cached axis-aligned bounding box, removal state, sleeping state, and tick counters. Physics time is expressed in seconds, and the base gravity constant is measured in world units per second squared.
+### 7.1 Entities
 
-Subclasses own their bounding-box update logic. Renderers consume platform-independent `EntityRenderState` snapshots rather than requiring the core entity model to know about GPU resources.
+The base entity model lives in `:core`. It contains world position, velocity, bounding-box state, removal/sleeping state, and simulation counters. Physics time is expressed in seconds. Subclasses own their bounding-box update behavior.
 
-World entity ticking skips removed entities and supports sleeping entities outside the active simulation area. Entity lifecycle operations are coordinated by the world rather than being tied to chunk mesh storage.
+Renderers consume platform-independent render-state snapshots rather than requiring core entities to know about GPU resources. The world coordinates entity ticking and lifecycle operations. Sleeping entities can be excluded from active simulation work when outside the active area.
 
 ### 7.2 Item drops
 
-`ItemDropEntity` is a dynamic item entity with a small hitbox, vertical collision handling, spin animation, and sine-wave bobbing. Its item identifier and stack count are serializable extra data.
+`ItemDropEntity` is a dynamic item entity with collision behavior, spin/bobbing presentation state, and serializable item/stack data. Nearby drops with matching item identifiers can merge. Simulation stack counts are not defined by the number of visual layers; rendering applies its own display cap.
 
-A drop can absorb another nearby drop with the same item identifier. Simulation stack count is not capped at the visual layer count: rendering is limited to at most 64 visible stack layers.
+`ItemDropMerger` uses a deliberately bounded candidate scan rather than a general-purpose spatial index. Candidate work is limited to keep worst-case processing bounded.
 
-### 7.3 Item-drop merging
+### 7.3 Items and inventory
 
-`ItemDropMerger` scans active, awake item drops, sorts candidates by X coordinate, and checks nearby candidates within a 1.5-block radius. Candidate checks are capped per entity to bound worst-case work. Successful merges update the primary stack and remove the absorbed entity from the world.
+The item and inventory model lives in `:core`. Items use namespaced identifiers, `ItemStack` represents an identifier and count, `Inventory` manages slots and stack insertion, and `RecipeRegistry` stores recipe definitions. Inventory operations synchronize access to slots and attempt compatible-stack insertion before consuming empty slots.
 
-This is a deliberately bounded broad-phase strategy, not a general-purpose spatial index.
+## 8. Registries and built-in content
 
-## 8. Items, inventory, and recipes
+Content uses namespaced `Identifier` values. The generic content registry supports lookup by identifier and numeric ID, tracks namespace ownership, and rejects duplicate registrations.
 
-The item and inventory model lives in `:core`.
+Built-in Android content is loaded from JSON assets during application bootstrap. Current definition families include blocks, items, recipes, and commands. Definitions are parsed and registered before the active world is created. Registries are frozen after bootstrap so normal world operation can rely on stable registrations and compact runtime IDs.
 
-- Items are identified through the item registry and namespaced identifiers.
-- `ItemStack` represents an item identifier and count.
-- `Inventory` manages slots, stack insertion, selection, and capacity checks.
-- The default inventory size is a nine-slot hotbar; larger inventories can be constructed for the player inventory layout.
-- `RecipeRegistry` stores recipe definitions used by crafting systems.
+JSON definitions describe content data; they do not replace the Kotlin implementations of simulation and engine behavior.
 
-Inventory operations synchronize access to the slot array. Stack insertion attempts to fill compatible existing stacks before consuming empty slots, and capacity checks can determine whether an amount fits without mutating inventory state.
+The mod runtime also has controlled dynamic-registration paths for supported content families. Those paths have separate validation and synchronization requirements; they do not mean the built-in registries are generally mutable at arbitrary times.
 
-## 9. Registries and data-driven content
+## 9. Commands
 
-### 9.1 Identifiers and registries
+The command layer contains command contracts, execution context/result types, a registry, and an in-game console. Built-in command definitions are loaded from the application's command content assets.
 
-Content uses namespaced `Identifier` values. The generic `ContentRegistry` supports lookup by identifier and numeric ID, tracks namespace ownership metadata, and prevents duplicate identifiers or numeric IDs.
+Commands are an application integration surface. They can interact with world/player systems through the engine, but the command console itself does not belong in the platform-independent chunk data model.
 
-Registries are populated during bootstrap and frozen before normal world operation. This provides a stable mapping between namespaced content and compact numeric IDs used by chunk block storage.
+## 10. Settings and mod configuration
 
-### 9.2 Android content bootstrap
+`SettingsManager` persists application settings as JSON in the app's files area, with fallback behavior for storage access. Parsing is tolerant per field so a malformed or missing value can fall back independently instead of invalidating the entire settings object.
 
-The Android bootstrap reads built-in content assets from the application's assets directory. Current data-driven directories include:
+`SettingsRegistry` describes setting definitions, categories, references, control types, ownership, and persistence behavior. Vanilla settings are registered through a dedicated registrar. Mod settings can store values in the mod-value map and can expose supported controls such as toggles, sliders, selectors, and actions.
 
-- `content/blocks/`
-- `content/items/`
-- `content/recipes/`
-- `content/commands/`
+The in-game mod configuration UI is backed by the same registry model. Mod configuration is not implemented by giving scripts direct access to arbitrary Android UI objects.
 
-Definitions are parsed and registered before the engine creates the active world. Block and item relationships are resolved as part of registration/bootstrap rather than being discovered ad hoc in the rendering loop.
+## 11. Mod package discovery and lifecycle
 
-The JSON files are content definitions, not a replacement for the engine's Kotlin implementation.
+### 11.1 Package formats
 
-## 10. Commands
+`ModScanner` discovers mod folders and supported ZIP/`.tmod` archives in the application's mods directory. Folder packages use a `manifest.yml`; archives are read as streams rather than extracted wholesale. Archive scanning validates entry paths and applies entry/count limits to constrain malformed or oversized packages.
 
-The Android command layer contains a command contract, execution context/result types, a registry, and a command console. Built-in command definitions are loaded from `assets/content/commands/`.
+A discovered package can contain Lua scripts, manifest metadata, permission declarations, configuration data, and an optional icon. Legacy folders containing Lua files without a manifest are handled through a separate compatibility path.
 
-The registry normalizes command names for lookup and dispatches parsed input to the matching command. The content directory currently includes definitions such as clear, fly, give, instamine, and spawn.
+### 11.2 Dependency and enablement management
 
-The command layer is an application integration surface; it does not belong to the platform-independent world data model.
+`ModRegistry` coordinates discovery, dependency resolution, persisted enable/disable state, consent records, and runtime loading. Dependencies are resolved before scripts are loaded. The registry records load status and errors for the in-game Mods screen.
 
-## 11. Settings and Lua modding
+Enabling or disabling a mod updates persisted state and marks that a restart is required; it does not hot-unload or hot-reload the active session's script environments.
 
-### 11.1 Settings
+### 11.3 Consent and capabilities
 
-`SettingsManager` persists `GameSettings` as JSON in the application's external files area, with an internal-files fallback. Disk work is asynchronous. Parsing is lenient per field: an invalid or missing value can fall back to its own default without discarding every other valid setting.
+Mod permissions are capability-based. The manifest declares requested capabilities; the consent store tracks user approval for the requested set. Mods requiring new consent are not loaded until that consent is resolved. Legacy folder loading explicitly avoids automatic approval.
 
-`SettingsRegistry` describes settings, categories, references, and supported control types. Vanilla settings are registered through a dedicated registrar. Mod-provided settings can be persisted in the settings model's mod-value map.
+Runtime API operations check the relevant permission before performing protected actions. The existence of an API table does not itself grant every operation within it.
 
-### 11.2 Lua runtime
+## 12. LuaKT runtime and script isolation
 
-`LuaModRuntime` integrates LuaJ with the settings and reference registries. It discovers mod directories under the application's external files `mods/` directory, reads Lua scripts and an optional `permissions.yml`, and executes each mod in a dedicated sandboxed Lua environment.
+The Android app uses the repository's `:luakt` module, a Tessellate-maintained LuaJ-derived runtime, rather than the former external LuaJ JSE dependency. The runtime creates separate Lua execution environments per script instance and loads an explicit standard-library allowlist. It does not intentionally expose arbitrary Java objects to scripts; engine APIs exchange primitive values and newly constructed Lua tables across the boundary.
 
-The runtime records mod load results and errors and exposes settings-related APIs and permission-guarded engine integration points. The permission manager inspects mod permission declarations and maintains permission records.
+The runtime includes:
 
-Treat the Lua surface as a developing API. A feature existing internally does not automatically make it a stable compatibility promise for third-party mods.
+- Per-script execution state and callback registration.
+- An instruction meter with a default budget of 500 instructions per callback.
+- Capability checks around protected engine operations.
+- Per-script failure handling and optional mod-critical failure behavior.
+- Persistent per-mod scratchpads with cycle, depth, entry-count, and serialized-size guards.
+- Serialized dynamic-content registration with validation and bounded data/file limits.
 
-## 12. Persistence
+The runtime dispatches supported lifecycle events including load, tick, block broken, and player interaction. Player-interaction callbacks can veto the interaction. World-save and graceful-shutdown paths persist mod scratchpads.
 
-Per-world storage is coordinated by `WorldSaveManager` and `WorldSaveStorage`. A world folder contains:
+A non-permission script failure can kill the affected script instance. A script marked core/critical can cause its containing mod to be disabled on a qualifying failure. Permission denials are distinguished from ordinary runtime failures so a denied capability does not automatically count as a core-script crash.
 
-```text
-saves/<world-folder>/
-├── level.json
-├── chunks/
-│   └── c_<x>_<y>_<z>.bin
-└── entities/
-    └── c_<x>_<y>_<z>.json
-```
+The runtime is still an evolving API. A Kotlin method or Lua table visible in the implementation is not automatically a stable compatibility promise for third-party mods.
 
-- `level.json` stores world-level metadata.
-- Chunk files contain the raw 4096-byte block-ID array. Completely air chunks are omitted.
-- Entity files store serialized entities associated with each chunk.
+## 13. Persistence and save pipeline
 
-Chunk and entity writes are performed asynchronously on an I/O dispatcher. The storage layer keeps versioned pending snapshots so reads can observe the newest queued state even before the corresponding disk write completes. Per-chunk locks coordinate writes, and snapshot-save operations capture loaded chunks and active entities together with world metadata.
+World persistence is coordinated by `WorldSaveManager`, which implements the core world-storage contract. It serializes world metadata, chunk block data, sparse block metadata, and entities into separate files.
 
-Settings use a separate `settings.json` file managed by `SettingsManager`.
+The current storage layout includes:
 
-## 13. Tests and diagnostics
+- `level.json` for world metadata.
+- Base36-encoded chunk filenames under `chunks/`.
+- Content-addressed master chunk blobs under `chunks/masters/` where deduplication applies.
+- Separate per-chunk block-metadata data files.
+- Base36-encoded entity files under `entities/`.
 
-The repository includes core JVM tests and Android local unit tests. The test suite covers areas such as identifiers and registries, entity/item-drop behavior, controls, inventory and pickup, commands, atlas/mipmap behavior, world creation, save persistence, settings/modding, and optimization regressions.
+The save manager routes writes through a sequential I/O queue. Requests for the same chunk can be coalesced/overwritten so stale snapshots do not needlessly accumulate. It uses versioned pending snapshots, per-chunk coordination, and atomic temporary-file writes before replacement. Legacy chunk filename migration is journaled so interrupted migrations can be recovered.
 
-The desktop entry point is a lightweight harness for exercising shared-core behavior such as world creation, item-drop merging, render-state creation, buffer pooling, and mesher output. It should be treated as a diagnostic executable, not as the desktop game.
+Air-only chunk block data can be omitted. Chunk coordinates are encoded for filenames rather than written as ordinary decimal coordinate triplets. The exact binary encoding/compression implementation is defined by the save code and its versioned format logic; do not infer a file format solely from a filename.
 
-## 14. Architectural rules of thumb
+Settings and mod state/consent data are stored separately from world data. Mod scratchpads are also separate from chunk/world serialization.
 
-When changing Tessellate, keep these boundaries intact unless there is a deliberate architectural reason to change them:
+## 14. Threading, synchronization, and resource ownership
 
-1. Keep world rules and reusable simulation logic in `:core`.
-2. Keep Android APIs, input plumbing, UI, asset access, and OpenGL calls in `:app`.
-3. Do not call OpenGL from chunk-generation or meshing workers.
-4. Pass CPU-side geometry results to the render thread for GPU upload.
-5. Treat chunk dirty state and topology changes as explicit synchronization signals.
-6. Register content before freezing registries and before generating the active world.
-7. Keep intended gameplay lighting distinct from incrementally updated rendered lighting.
-8. Keep persistence snapshots independent of mutable live buffers by copying data before asynchronous writes.
-9. Treat mod APIs and serialized formats as evolving until compatibility guarantees are explicitly established.
+The broad ownership rules are:
+
+- World generation and CPU geometry work must not issue GL calls.
+- Worker-produced mesh output crosses to the renderer as CPU data; GPU upload and deletion happen at a safe GL-thread boundary.
+- World/chunk state uses explicit synchronization and dirty/version signals rather than relying on render timing.
+- Save snapshots must not retain mutable live buffers that can change while disk I/O is running.
+- Dynamic mod content registration is serialized and validated.
+- Mod callbacks execute under their script's instruction budget and failure state.
+- Engine pause/shutdown coordinates world saves, scratchpad persistence, mesher shutdown, buffer-pool release, and scene release.
+
+These are ownership constraints. They should be preserved even when implementation details change.
+
+## 15. Memory and performance principles
+
+Tessellate's performance work emphasizes bounded work and avoiding storage for default state:
+
+- Compact chunk block storage and sparse custom metadata.
+- Lazy/uniform lighting representation.
+- Greedy geometry generation.
+- Bounded asynchronous meshing with backpressure.
+- Reusable native buffers where enabled.
+- Frustum culling, empty-chunk skipping, and render-pass ordering.
+- Coalesced asynchronous saves and atomic writes.
+- Explicit script instruction budgets and bounded mod persistence.
+
+Not every optimization is enabled by default. Parallel meshing currently defaults off, and experimental memory-management paths must be documented according to their actual runtime status rather than presented as universal production behavior. Performance claims should be tied to measured configurations and devices.
+
+## 16. Tests and diagnostics
+
+The repository contains shared-core JVM tests and Android local unit tests. Coverage includes registries/identifiers, entities and item drops, inventory, commands, world generation, persistence, settings/modding, rendering-related behavior, and regression cases.
+
+The desktop target is a harness for exercising shared-core behavior without launching the Android application. Android diagnostics include logging and memory profiling facilities. Tests and diagnostic tools are part of the architecture's feedback loop, not substitutes for profiling on actual target hardware.
+
+## 17. Architectural rules of thumb
+
+1. Keep reusable world rules and simulation logic in `:core`.
+2. Keep Android APIs, application UI, input plumbing, asset access, and GL calls in `:app`.
+3. Keep the Lua runtime implementation isolated in `:luakt`; do not leak Java engine objects into script environments.
+4. Do not call OpenGL from generation or meshing workers.
+5. Pass CPU-side geometry results to the render thread for GPU upload.
+6. Treat chunk dirty state, save epochs, and topology changes as explicit synchronization signals.
+7. Register built-in content before freezing registries and creating the active world.
+8. Keep intended gameplay lighting distinct from incrementally updated rendered lighting.
+9. Copy/version persistence snapshots before asynchronous writes.
+10. Keep mod capabilities explicit, consent records separate, and protected operations permission-checked.
+11. Bound asynchronous queues, script execution, archive scanning, and persistent mod data.
+12. Mark experimental and disabled-by-default systems honestly; existence in source is not proof of default activation.
+13. Treat mod APIs and serialized formats as evolving until compatibility guarantees are explicitly established.
 
 ---
 
 For the project overview and build entry points, see [README.md](README.md).
-
-## 15. Repository tree
-
-Complete recursive tree of all 195 tracked files in this repository snapshot. Directories are marked with a trailing slash.
-
-```text
-Tessellate/
-├── .github/
-│   └── workflows/
-│       └── release.yml
-├── app/
-│   ├── src/
-│   │   ├── main/
-│   │   │   ├── assets/
-│   │   │   │   ├── content/
-│   │   │   │   │   ├── blocks/
-│   │   │   │   │   │   ├── air.json
-│   │   │   │   │   │   ├── cobblestone.json
-│   │   │   │   │   │   ├── debugbug.json
-│   │   │   │   │   │   ├── dirt.json
-│   │   │   │   │   │   ├── glass.json
-│   │   │   │   │   │   ├── grass.json
-│   │   │   │   │   │   ├── leaves.json
-│   │   │   │   │   │   ├── oak_log.json
-│   │   │   │   │   │   ├── oak_planks.json
-│   │   │   │   │   │   ├── proto_stone.json
-│   │   │   │   │   │   ├── sand.json
-│   │   │   │   │   │   ├── stone.json
-│   │   │   │   │   │   ├── thing_that_goes_brrr.json
-│   │   │   │   │   │   └── torch.json
-│   │   │   │   │   ├── commands/
-│   │   │   │   │   │   ├── clear.json
-│   │   │   │   │   │   ├── fly.json
-│   │   │   │   │   │   ├── fpptest.json
-│   │   │   │   │   │   ├── give.json
-│   │   │   │   │   │   ├── instamine.json
-│   │   │   │   │   │   └── spawn.json
-│   │   │   │   │   ├── items/
-│   │   │   │   │   │   ├── air.json
-│   │   │   │   │   │   ├── cobblestone.json
-│   │   │   │   │   │   ├── debug_wand.json
-│   │   │   │   │   │   ├── debugbug.json
-│   │   │   │   │   │   ├── dirt.json
-│   │   │   │   │   │   ├── glass.json
-│   │   │   │   │   │   ├── grass.json
-│   │   │   │   │   │   ├── iron_pickaxe.json
-│   │   │   │   │   │   ├── leaves.json
-│   │   │   │   │   │   ├── oak_log.json
-│   │   │   │   │   │   ├── oak_planks.json
-│   │   │   │   │   │   ├── proto_stone.json
-│   │   │   │   │   │   ├── rubidium_ingot.json
-│   │   │   │   │   │   ├── sand.json
-│   │   │   │   │   │   ├── stone.json
-│   │   │   │   │   │   ├── thing_that_goes_brrr.json
-│   │   │   │   │   │   └── torch.json
-│   │   │   │   │   └── recipes/
-│   │   │   │   │       └── oak_planks.json
-│   │   │   │   ├── textures/
-│   │   │   │   │   ├── block_cobblestone.png
-│   │   │   │   │   ├── block_glass.png
-│   │   │   │   │   ├── block_sand.png
-│   │   │   │   │   ├── block_stone.png
-│   │   │   │   │   ├── block_torch.png
-│   │   │   │   │   ├── proto_base_contr.png
-│   │   │   │   │   ├── proto_contr_crouch.png
-│   │   │   │   │   ├── proto_contr_down.png
-│   │   │   │   │   ├── proto_contr_jump.png
-│   │   │   │   │   ├── proto_contr_left.png
-│   │   │   │   │   ├── proto_contr_right.png
-│   │   │   │   │   ├── proto_contr_up.png
-│   │   │   │   │   ├── proto_debugbug.png
-│   │   │   │   │   ├── proto_dirt.png
-│   │   │   │   │   ├── proto_grass_side.png
-│   │   │   │   │   ├── proto_grass.png
-│   │   │   │   │   ├── proto_stone.png
-│   │   │   │   │   ├── UI_font_ascii.png
-│   │   │   │   │   ├── UI_font.json
-│   │   │   │   │   ├── UI_gui_inventory.png
-│   │   │   │   │   └── UI_gui_widgets.png
-│   │   │   │   └── ui_layout.json
-│   │   │   ├── java/
-│   │   │   │   └── com/
-│   │   │   │       └── nitrous/
-│   │   │   │           └── tessellate/
-│   │   │   │               ├── command/
-│   │   │   │               │   ├── Command.kt
-│   │   │   │               │   ├── CommandConsole.kt
-│   │   │   │               │   └── CommandRegistry.kt
-│   │   │   │               ├── core/
-│   │   │   │               │   ├── AppState.kt
-│   │   │   │               │   ├── FrameProfiler.kt
-│   │   │   │               │   ├── Interfaces.kt
-│   │   │   │               │   └── TessellateEngine.kt
-│   │   │   │               ├── entity/
-│   │   │   │               │   └── EntityRenderer.kt
-│   │   │   │               ├── graphics/
-│   │   │   │               │   ├── Camera3D.kt
-│   │   │   │               │   ├── Frustum.kt
-│   │   │   │               │   ├── OpenGlEs3Backend.kt
-│   │   │   │               │   ├── Shader.kt
-│   │   │   │               │   └── TessellateSurfaceView.kt
-│   │   │   │               ├── input/
-│   │   │   │               │   └── TouchInputController.kt
-│   │   │   │               ├── modding/
-│   │   │   │               │   ├── LuaModRuntime.kt
-│   │   │   │               │   └── ModPermissions.kt
-│   │   │   │               ├── player/
-│   │   │   │               │   └── Player.kt
-│   │   │   │               ├── registry/
-│   │   │   │               │   └── AndroidRegistryBootstrap.kt
-│   │   │   │               ├── save/
-│   │   │   │               │   ├── WorldSaveData.kt
-│   │   │   │               │   └── WorldSaveManager.kt
-│   │   │   │               ├── scene/
-│   │   │   │               │   ├── VoxelMesh.kt
-│   │   │   │               │   ├── VoxelScene.kt
-│   │   │   │               │   └── WorldScene.kt
-│   │   │   │               ├── settings/
-│   │   │   │               │   ├── GameSettings.kt
-│   │   │   │               │   ├── SettingModels.kt
-│   │   │   │               │   ├── SettingReferenceRegistry.kt
-│   │   │   │               │   ├── SettingsManager.kt
-│   │   │   │               │   ├── SettingsRegistry.kt
-│   │   │   │               │   ├── SystemSettingsActions.kt
-│   │   │   │               │   └── VanillaSettingsRegistrar.kt
-│   │   │   │               ├── texture/
-│   │   │   │               │   ├── TextureConstants.kt
-│   │   │   │               │   └── TexturePipeline.kt
-│   │   │   │               ├── ui/
-│   │   │   │               │   ├── BitmapFontRenderer.kt
-│   │   │   │               │   ├── CreateWorldScreen.kt
-│   │   │   │               │   ├── InventoryScreen.kt
-│   │   │   │               │   ├── PauseScreen.kt
-│   │   │   │               │   ├── SettingsScreen.kt
-│   │   │   │               │   ├── TexturedUiRenderer.kt
-│   │   │   │               │   ├── UiBatchRenderer.kt
-│   │   │   │               │   ├── UiButton.kt
-│   │   │   │               │   ├── UiLayoutConfig.kt
-│   │   │   │               │   └── WorldSelectScreen.kt
-│   │   │   │               ├── world/
-│   │   │   │               │   ├── ChunkMesh.kt
-│   │   │   │               │   └── WorldRenderer.kt
-│   │   │   │               └── MainActivity.kt
-│   │   │   ├── res/
-│   │   │   │   ├── drawable/
-│   │   │   │   │   ├── ic_launcher_background.xml
-│   │   │   │   │   └── ic_launcher_foreground.xml
-│   │   │   │   ├── font/
-│   │   │   │   │   └── silkscreen.ttf
-│   │   │   │   ├── mipmap-anydpi/
-│   │   │   │   │   ├── ic_launcher_round.xml
-│   │   │   │   │   └── ic_launcher.xml
-│   │   │   │   ├── mipmap-anydpi-v26/
-│   │   │   │   │   ├── ic_launcher_round.xml
-│   │   │   │   │   └── ic_launcher.xml
-│   │   │   │   ├── values/
-│   │   │   │   │   ├── colors.xml
-│   │   │   │   │   ├── strings.xml
-│   │   │   │   │   └── themes.xml
-│   │   │   │   └── xml/
-│   │   │   │       ├── backup_rules.xml
-│   │   │   │       └── data_extraction_rules.xml
-│   │   │   └── AndroidManifest.xml
-│   │   └── test/
-│   │       └── java/
-│   │           └── com/
-│   │               └── nitrous/
-│   │                   └── tessellate/
-│   │                       ├── CoreInteractionAndControlsTest.kt
-│   │                       ├── EntityAndItemDropTest.kt
-│   │                       ├── ExampleRobolectricTest.kt
-│   │                       ├── IdentifierAndRegistryTest.kt
-│   │                       ├── ReleaseCrashRegressionTest.kt
-│   │                       ├── Tdd008PolishAndRenderingTest.kt
-│   │                       ├── Tdd009FrustumAndAsyncTest.kt
-│   │                       ├── Tdd010InventoryAndPickupTest.kt
-│   │                       ├── Tdd011_5AtlasMipmapTest.kt
-│   │                       ├── Tdd011CommandAndMigrationTest.kt
-│   │                       ├── Tdd012_7DataDrivenRegistryTest.kt
-│   │                       ├── Tdd012MainMenuAndUiTest.kt
-│   │                       ├── Tdd013AtomicLasagnaTest.kt
-│   │                       ├── Tdd014WorldCreationAndSessionTest.kt
-│   │                       ├── Tdd015SaveSystemAndPersistenceTest.kt
-│   │                       ├── Tdd016SettingsAndModdingTest.kt
-│   │                       ├── Tdd017OptimizationPassTest.kt
-│   │                       ├── Tdd018InventoryAndCraftingTest.kt
-│   │                       ├── Tdd019LazypropAndOptimizationTest.kt
-│   │                       ├── Tdd022SpinningItemsMergingAndAsyncPoolTest.kt
-│   │                       └── Tdd023FarLandsAndFilteringTest.kt
-│   ├── .gitignore
-│   ├── build.gradle.kts
-│   └── proguard-rules.pro
-├── core/
-│   ├── src/
-│   │   └── main/
-│   │       └── java/
-│   │           └── com/
-│   │               └── nitrous/
-│   │                   └── tessellate/
-│   │                       ├── entity/
-│   │                       │   ├── Entity.kt
-│   │                       │   ├── EntityRenderState.kt
-│   │                       │   ├── ItemDropEntity.kt
-│   │                       │   └── ItemDropMerger.kt
-│   │                       ├── item/
-│   │                       │   ├── Inventory.kt
-│   │                       │   ├── Item.kt
-│   │                       │   ├── ItemRegistry.kt
-│   │                       │   └── RecipeRegistry.kt
-│   │                       ├── math/
-│   │                       │   ├── AABB.kt
-│   │                       │   ├── Matrix4.kt
-│   │                       │   └── Vec3.kt
-│   │                       ├── registry/
-│   │                       │   ├── ContentAssetSource.kt
-│   │                       │   ├── ContentDefinitions.kt
-│   │                       │   ├── ContentRegistry.kt
-│   │                       │   ├── GameRegistries.kt
-│   │                       │   ├── Identifier.kt
-│   │                       │   ├── Namespaces.kt
-│   │                       │   ├── RegistryBootstrap.kt
-│   │                       │   └── RegistryExceptions.kt
-│   │                       ├── world/
-│   │                       │   ├── Block.kt
-│   │                       │   ├── BlockPos.kt
-│   │                       │   ├── BlockRegistry.kt
-│   │                       │   ├── Chunk.kt
-│   │                       │   ├── ChunkGeometryBuilder.kt
-│   │                       │   ├── LightEngine.kt
-│   │                       │   ├── NativeBufferPool.kt
-│   │                       │   ├── ParallelChunkMesher.kt
-│   │                       │   ├── World.kt
-│   │                       │   ├── WorldInterfaces.kt
-│   │                       │   └── WorldSession.kt
-│   │                       └── worldgen/
-│   │                           ├── DataDrivenWorldGenPass.kt
-│   │                           ├── PerlinNoise.kt
-│   │                           ├── Structoid.kt
-│   │                           ├── VanillaPasses.kt
-│   │                           ├── WorldGenPass.kt
-│   │                           └── WorldGenRegistry.kt
-│   └── build.gradle.kts
-├── desktop/
-│   ├── src/
-│   │   └── main/
-│   │       └── kotlin/
-│   │           └── com/
-│   │               └── nitrous/
-│   │                   └── tessellate/
-│   │                       └── desktop/
-│   │                           └── Main.kt
-│   └── build.gradle.kts
-├── gradle/
-│   ├── wrapper/
-│   │   ├── gradle-wrapper.jar
-│   │   └── gradle-wrapper.properties
-│   └── libs.versions.toml
-├── .gitignore
-├── ARCHITECTURE.md
-├── build.gradle.kts
-├── gradle.properties
-├── gradlew
-├── gradlew.bat
-├── LICENSE
-├── metadata.json
-├── README.md
-└── settings.gradle.kts
-```
