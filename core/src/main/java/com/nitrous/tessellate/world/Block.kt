@@ -68,6 +68,10 @@ data class BlockType(
     val isCrossModel: Boolean
         get() = model == MODEL_CROSS
 
+    /** True for alpha-tested cutout geometry (leaves, glass, cross-models) that uses discard without blending. */
+    val isCutout: Boolean
+        get() = !isOpaque && !isAir && (isCrossModel || identifier.path == "leaves" || identifier.path == "glass")
+
     fun getTextureForFace(direction: Direction): String {
         return when (direction) {
             Direction.UP -> topTexture

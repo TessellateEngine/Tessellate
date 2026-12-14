@@ -26,6 +26,8 @@ class Chunk(
         chunkY.toLong(),
         chunkZ.toLong()
     )
+
+    val pos: ChunkPos = ChunkPos(chunkX, chunkY, chunkZ)
     companion object {
         const val SIZE = 16
         const val VOLUME = SIZE * SIZE * SIZE // 4096 blocks

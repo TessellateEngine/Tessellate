@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.nitrous.tessellate.logging.MemoryProfiler
 import com.nitrous.tessellate.logging.TessellateLogcatReader
 import com.nitrous.tessellate.save.WorldSaveManager
 import com.nitrous.tessellate.texture.TexturePipeline
@@ -302,6 +303,55 @@ object SystemSettingsActions {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed sharing Tessellate logs", t)
             ReferenceActionResult(false, "Failed sharing logs: ${t.message ?: "error"}")
+        }
+    }
+
+    /**
+     * Exports [memoryProfiler]'s ring buffer to `files/logs/tessellate_memory_profile.csv`,
+     * resolves a [FileProvider] content URI, and launches an `ACTION_SEND` chooser (`"Share Memory Profile"`).
+     */
+    fun shareMemoryProfile(
+        context: Context,
+        memoryProfiler: MemoryProfiler,
+        customLauncher: ((Intent) -> Boolean)? = null
+    ): ReferenceActionResult {
+        return try {
+            val csvFile = memoryProfiler.exportToFile(context)
+            val authority = "${context.packageName}.fileprovider"
+            val contentUri = FileProvider.getUriForFile(context, authority, csvFile)
+
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                putExtra(Intent.EXTRA_SUBJECT, "Tessellate Memory Profile")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = ClipData.newRawUri("Tessellate Memory Profile", contentUri)
+            }
+
+            val chooser = Intent.createChooser(sendIntent, "Share Memory Profile").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+
+            if (customLauncher != null) {
+                val handled = customLauncher(chooser)
+                return if (handled) {
+                    ReferenceActionResult(true, "Exported ${memoryProfiler.size()} memory samples to ${csvFile.name}")
+                } else {
+                    ReferenceActionResult(false, "Share sheet unavailable. Saved to ${csvFile.absolutePath}")
+                }
+            }
+
+            context.startActivity(chooser)
+            ReferenceActionResult(true, "Sharing ${memoryProfiler.size()} memory samples (${csvFile.name})")
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "No Activity available to share memory profile", e)
+            ReferenceActionResult(false, "No app available to share memory profile.")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed sharing Tessellate memory profile", t)
+            ReferenceActionResult(false, "Failed sharing memory profile: ${t.message ?: "error"}")
         }
     }
 

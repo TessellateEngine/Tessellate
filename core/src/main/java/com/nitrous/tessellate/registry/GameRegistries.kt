@@ -24,22 +24,22 @@ typealias ItemDefinition = Item
  */
 object GameRegistries {
     /** Global Block Registry delegating to [BlockRegistry] */
-    val BLOCKS: IContentRegistry<BlockType>
+    val BLOCKS: ContentRegistry<BlockType>
         get() {
             RegistryBootstrap.ensureInitialized()
             return BlockRegistry.internalRegistry
         }
 
     /** Global Item Registry delegating to [ItemRegistry] */
-    val ITEMS: IContentRegistry<Item>
+    val ITEMS: ContentRegistry<Item>
         get() = ItemRegistry.internalRegistry
 
     /** Global Recipe Registry delegating to [RecipeRegistry] */
-    val RECIPES: IContentRegistry<com.nitrous.tessellate.item.CraftingRecipe>
+    val RECIPES: ContentRegistry<com.nitrous.tessellate.item.CraftingRecipe>
         get() = com.nitrous.tessellate.item.RecipeRegistry.internalRegistry
 
     /** Global Tool Material Registry delegating to [ToolMaterialRegistry] */
-    val TOOL_MATERIALS: IContentRegistry<ToolMaterial>
+    val TOOL_MATERIALS: ContentRegistry<ToolMaterial>
         get() = ToolMaterialRegistry.internalRegistry
 
     /**

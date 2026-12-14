@@ -932,7 +932,7 @@ class Tdd016SettingsAndModdingTest {
 
             val screen = engine.uiRenderer.settingsScreen
             val fontRenderer = BitmapFontRenderer(context)
-            val dummyShader = Shader("", "")
+            val dummyShader = Shader("", "", engine.backend)
             val ortho = Matrix4.create()
             Matrix4.ortho(ortho, 0f, 1920f, 1080f, 0f, -1f, 1f)
 

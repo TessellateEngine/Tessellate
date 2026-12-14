@@ -1,6 +1,5 @@
 package com.nitrous.tessellate.texture
 
-import android.graphics.Color
 import kotlin.math.abs
 
 /**
@@ -76,27 +75,25 @@ object HslColorUtil {
         satShiftPct: Float,
         lightShiftPct: Float
     ): Int {
-        val alpha = Color.alpha(argb)
+        val alpha = (argb ushr 24) and 0xFF
         if (alpha == 0) return argb
         if (abs(hueShiftDeg) + abs(satShiftPct) + abs(lightShiftPct) < 0.001f) {
             return argb
         }
         val out = FloatArray(3)
         applyHslShiftRgb(
-            r = Color.red(argb) / 255f,
-            g = Color.green(argb) / 255f,
-            b = Color.blue(argb) / 255f,
+            r = ((argb ushr 16) and 0xFF) / 255f,
+            g = ((argb ushr 8) and 0xFF) / 255f,
+            b = (argb and 0xFF) / 255f,
             hueShiftDeg = hueShiftDeg,
             satShiftPct = satShiftPct,
             lightShiftPct = lightShiftPct,
             outRgb = out
         )
-        return Color.argb(
-            alpha,
-            (out[0] * 255f + 0.5f).toInt().coerceIn(0, 255),
-            (out[1] * 255f + 0.5f).toInt().coerceIn(0, 255),
-            (out[2] * 255f + 0.5f).toInt().coerceIn(0, 255)
-        )
+        val rOut = (out[0] * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val gOut = (out[1] * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val bOut = (out[2] * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return (alpha shl 24) or (rOut shl 16) or (gOut shl 8) or bOut
     }
 
     fun applyHslShiftRgb(

@@ -10,6 +10,8 @@ import com.nitrous.tessellate.item.Inventory
 import com.nitrous.tessellate.item.ItemRegistry
 import com.nitrous.tessellate.item.ItemStack
 import com.nitrous.tessellate.item.RecipeRegistry
+import com.nitrous.tessellate.ui.model.InventoryGridSpec
+import com.nitrous.tessellate.ui.model.InventoryUiLayout
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 

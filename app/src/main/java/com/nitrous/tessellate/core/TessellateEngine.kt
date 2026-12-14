@@ -10,8 +10,9 @@ import android.content.Intent
 import com.nitrous.tessellate.command.CommandConsole
 import com.nitrous.tessellate.command.CommandResult
 import com.nitrous.tessellate.graphics.Camera3D
-import com.nitrous.tessellate.graphics.OpenGlEs3Backend
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
 import com.nitrous.tessellate.input.TouchInputController
+import com.nitrous.tessellate.logging.MemoryProfiler
 import com.nitrous.tessellate.logging.TessellateLogcatReader
 import com.nitrous.tessellate.modding.LoadedMod
 import com.nitrous.tessellate.modding.LuaModRuntime
@@ -51,13 +52,13 @@ enum class SceneMode {
  * multitouch input controller, data-driven settings & modding, and in-game custom textured UI.
  */
 class TessellateEngine(
-    private val context: Context
+    private val context: Context,
+    override val backend: GlesGraphicsBackend = GlesGraphicsBackend()
 ) : IGraphicsRuntime, GLSurfaceView.Renderer {
 
     val appContext: Context
         get() = context
 
-    override val backend = OpenGlEs3Backend()
     override val texturePipeline = TexturePipeline(context)
     override val camera = Camera3D()
 
@@ -75,8 +76,8 @@ class TessellateEngine(
     }
 
     // 5. Initialize the World after registries are loaded & frozen
-    val worldScene = WorldScene()
-    val showcaseScene = VoxelScene()
+    val worldScene = WorldScene(backend)
+    val showcaseScene = VoxelScene(backend)
     val touchController = TouchInputController()
 
     @Volatile
@@ -107,10 +108,12 @@ class TessellateEngine(
     var appFolderIntentLauncher: ((Intent) -> Boolean)? = null
     var modsFolderIntentLauncher: ((Intent) -> Boolean)? = null
     var shareLogsIntentLauncher: ((Intent) -> Boolean)? = null
+    var shareMemoryProfileIntentLauncher: ((Intent) -> Boolean)? = null
     var modLinkLauncher: ((Intent) -> Boolean)? = null
     var onModConfigInputFocusChanged: ((String?) -> Unit)? = null
 
     val logcatReader = TessellateLogcatReader()
+    val memoryProfiler = MemoryProfiler()
     val uiRenderer: TexturedUiRenderer
 
     private var _luaModRuntime: LuaModRuntime? = null
@@ -124,10 +127,17 @@ class TessellateEngine(
     val initialSettingsLoadJob: Job
 
     init {
+        worldScene.worldRenderer.shaderSourceLoader = { assetPath ->
+            try {
+                context.assets.open(assetPath).bufferedReader().use { it.readText() }
+            } catch (_: Throwable) {
+                null
+            }
+        }
         VanillaSettingsRegistrar.registerAll(this, settingsRegistry)
         _luaModRuntime = LuaModRuntime(this, settingsRegistry)
         modRegistry = ModRegistry(context, _luaModRuntime)
-        uiRenderer = TexturedUiRenderer(context, this)
+        uiRenderer = TexturedUiRenderer(context, this, backend)
         modRegistry.onRestartStateChanged = {
             uiRenderer.settingsScreen.refreshDynamicState()
             uiRenderer.modsScreen.refreshMods()
@@ -156,6 +166,7 @@ class TessellateEngine(
 
         applySettings(currentSettings)
         logcatReader.start()
+        memoryProfiler.sampleNow()
         modRegistry.initializeAndLoadAll()
 
         initialSettingsLoadJob = settingsManager.loadSettings { loaded ->
@@ -259,6 +270,10 @@ class TessellateEngine(
 
     fun shareLogs(): ReferenceActionResult {
         return SystemSettingsActions.shareLogs(context, logcatReader, shareLogsIntentLauncher)
+    }
+
+    fun shareMemoryProfile(): ReferenceActionResult {
+        return SystemSettingsActions.shareMemoryProfile(context, memoryProfiler, shareMemoryProfileIntentLauncher)
     }
 
     fun openModExternalLink(url: String): ReferenceActionResult {
@@ -572,7 +587,7 @@ class TessellateEngine(
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         Log.i(TAG, "onSurfaceCreated: Initializing Tessellate Graphics Runtime")
         try {
-            backend.init()
+            backend.initialize()
 
             // Initialize texture pipeline on the active GL thread
             texturePipeline.initGl()
@@ -643,6 +658,7 @@ class TessellateEngine(
             frameCount = 0
             fpsTimerNs = currentNs
         }
+        memoryProfiler.sampleIfDue()
 
         val hadFirstFrame = hasRenderedFirstFrame
         try {

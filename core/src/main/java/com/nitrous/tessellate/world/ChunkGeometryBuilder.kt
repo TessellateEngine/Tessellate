@@ -28,10 +28,16 @@ class ChunkMeshOutput(
     val transparentQuadCount: Int,
     val transparentFacesCount: Int,
     val culledFacesCount: Int,
-    val dirtyEpoch: Long = 0L
+    val dirtyEpoch: Long = 0L,
+    val cutoutVertices: FloatArray = ChunkGeometryBuilder.EMPTY_FLOAT_ARRAY,
+    val cutoutVertexFloatLength: Int = 0,
+    val cutoutIndices: ShortArray = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY,
+    val cutoutIndexLength: Int = 0,
+    val cutoutQuadCount: Int = 0,
+    val cutoutFacesCount: Int = 0
 ) {
     val totalIndexCount: Int
-        get() = opaqueIndexLength + transparentIndexLength
+        get() = opaqueIndexLength + cutoutIndexLength + transparentIndexLength
 }
 
 /**
@@ -47,6 +53,8 @@ class ChunkGeometryBuilder {
 
     private var opaqueVertsScratch = FloatArray(128 * FLOATS_PER_QUAD)
     private var opaqueIndsScratch = ShortArray(128 * INDICES_PER_QUAD)
+    private var cutoutVertsScratch = FloatArray(64 * FLOATS_PER_QUAD)
+    private var cutoutIndsScratch = ShortArray(64 * INDICES_PER_QUAD)
     private var transVertsScratch = FloatArray(64 * FLOATS_PER_QUAD)
     private var transIndsScratch = ShortArray(64 * INDICES_PER_QUAD)
 
@@ -100,6 +108,15 @@ class ChunkGeometryBuilder {
         var opaqueFaces = 0
         var opaqueVOffset = 0
         var opaqueIOffset = 0
+
+        var cutoutVerts = cutoutVertsScratch
+        var cutoutInds = cutoutIndsScratch
+        var cutoutVCount = 0
+        var cutoutICount = 0
+        var cutoutQuads = 0
+        var cutoutFaces = 0
+        var cutoutVOffset = 0
+        var cutoutIOffset = 0
 
         var transVerts = transVertsScratch
         var transInds = transIndsScratch
@@ -178,11 +195,15 @@ class ChunkGeometryBuilder {
                             continue
                         }
 
-                        val isTransparentPass = block.isTransparent
-                        if (isTransparentPass) {
-                            transFaces++
-                        } else {
-                            opaqueFaces++
+                        val passMode = when {
+                            block.isOpaque -> PASS_OPAQUE
+                            block.isCutout -> PASS_CUTOUT
+                            else -> PASS_TRANSPARENT
+                        }
+                        when (passMode) {
+                            PASS_OPAQUE -> opaqueFaces++
+                            PASS_CUTOUT -> cutoutFaces++
+                            else -> transFaces++
                         }
 
                         val blockIdx = chunk.getBlockIndex(lx, ly, lz)
@@ -192,8 +213,8 @@ class ChunkGeometryBuilder {
                         val lightBiased = (neighborRenderedLight + LIGHT_BIAS).coerceIn(0, MAX_LIGHT_BIASED)
                         val cellIdx = (v shl 4) or u
                         val key = (1 shl 31) or
-                            ((if (isDevPainted) 1 else 0) shl 17) or
-                            ((if (isTransparentPass) 1 else 0) shl 16) or
+                            ((if (isDevPainted) 1 else 0) shl 18) or
+                            ((passMode and 0x3) shl 16) or
                             ((lightBiased and 0x3F) shl 8) or
                             (blockId.toInt() and 0xFF)
                         sliceKeysScratch[cellIdx] = key
@@ -242,85 +263,126 @@ class ChunkGeometryBuilder {
                         val block = BlockType.fromId(sliceBlocksScratch[startIdx])
                         val lightBiased = sliceLightScratch[startIdx]
                         val tileIndex = tileResolver.getTileIndex(block.getTextureForFace(dir))
-                        val isTransparentPass = (key and (1 shl 16)) != 0
-                        val isDevPainted = (key and (1 shl 17)) != 0
+                        val passMode = (key ushr 16) and 0x3
+                        val isDevPainted = (key and (1 shl 18)) != 0
                         val colorR = if (isDevPainted) DEV_PAINT_R else 1.0f
                         val colorG = if (isDevPainted) DEV_PAINT_G else 1.0f
                         val colorB = if (isDevPainted) DEV_PAINT_B else 1.0f
 
-                        if (isTransparentPass) {
-                            if (transVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
-                                val neededFloats = transVOffset + FLOATS_PER_QUAD
-                                if (neededFloats > transVerts.size) {
-                                    transVerts = transVerts.copyOf(maxOf(neededFloats, transVerts.size * 2))
+                        when (passMode) {
+                            PASS_CUTOUT -> {
+                                if (cutoutVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
+                                    val neededFloats = cutoutVOffset + FLOATS_PER_QUAD
+                                    if (neededFloats > cutoutVerts.size) {
+                                        cutoutVerts = cutoutVerts.copyOf(maxOf(neededFloats, cutoutVerts.size * 2))
+                                    }
+                                    val neededIdx = cutoutIOffset + INDICES_PER_QUAD
+                                    if (neededIdx > cutoutInds.size) {
+                                        cutoutInds = cutoutInds.copyOf(maxOf(neededIdx, cutoutInds.size * 2))
+                                    }
+                                    val startVert = cutoutVCount.toShort()
+                                    emitGreedyCubeQuad(
+                                        target = cutoutVerts,
+                                        offset = cutoutVOffset,
+                                        dir = dir,
+                                        slice = slice,
+                                        u0 = u,
+                                        v0 = v,
+                                        w = w,
+                                        h = h,
+                                        lightBiased = lightBiased,
+                                        tileIndex = tileIndex,
+                                        colorR = colorR,
+                                        colorG = colorG,
+                                        colorB = colorB
+                                    )
+                                    cutoutVOffset += FLOATS_PER_QUAD
+                                    cutoutInds[cutoutIOffset++] = startVert
+                                    cutoutInds[cutoutIOffset++] = (startVert + 1).toShort()
+                                    cutoutInds[cutoutIOffset++] = (startVert + 2).toShort()
+                                    cutoutInds[cutoutIOffset++] = startVert
+                                    cutoutInds[cutoutIOffset++] = (startVert + 2).toShort()
+                                    cutoutInds[cutoutIOffset++] = (startVert + 3).toShort()
+                                    cutoutVCount += 4
+                                    cutoutICount += 6
+                                    cutoutQuads++
                                 }
-                                val neededIdx = transIOffset + INDICES_PER_QUAD
-                                if (neededIdx > transInds.size) {
-                                    transInds = transInds.copyOf(maxOf(neededIdx, transInds.size * 2))
-                                }
-                                val startVert = transVCount.toShort()
-                                emitGreedyCubeQuad(
-                                    target = transVerts,
-                                    offset = transVOffset,
-                                    dir = dir,
-                                    slice = slice,
-                                    u0 = u,
-                                    v0 = v,
-                                    w = w,
-                                    h = h,
-                                    lightBiased = lightBiased,
-                                    tileIndex = tileIndex,
-                                    colorR = colorR,
-                                    colorG = colorG,
-                                    colorB = colorB
-                                )
-                                transVOffset += FLOATS_PER_QUAD
-                                transInds[transIOffset++] = startVert
-                                transInds[transIOffset++] = (startVert + 1).toShort()
-                                transInds[transIOffset++] = (startVert + 2).toShort()
-                                transInds[transIOffset++] = startVert
-                                transInds[transIOffset++] = (startVert + 2).toShort()
-                                transInds[transIOffset++] = (startVert + 3).toShort()
-                                transVCount += 4
-                                transICount += 6
-                                transQuads++
                             }
-                        } else {
-                            if (opaqueVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
-                                val neededFloats = opaqueVOffset + FLOATS_PER_QUAD
-                                if (neededFloats > opaqueVerts.size) {
-                                    opaqueVerts = opaqueVerts.copyOf(maxOf(neededFloats, opaqueVerts.size * 2))
+                            PASS_TRANSPARENT -> {
+                                if (transVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
+                                    val neededFloats = transVOffset + FLOATS_PER_QUAD
+                                    if (neededFloats > transVerts.size) {
+                                        transVerts = transVerts.copyOf(maxOf(neededFloats, transVerts.size * 2))
+                                    }
+                                    val neededIdx = transIOffset + INDICES_PER_QUAD
+                                    if (neededIdx > transInds.size) {
+                                        transInds = transInds.copyOf(maxOf(neededIdx, transInds.size * 2))
+                                    }
+                                    val startVert = transVCount.toShort()
+                                    emitGreedyCubeQuad(
+                                        target = transVerts,
+                                        offset = transVOffset,
+                                        dir = dir,
+                                        slice = slice,
+                                        u0 = u,
+                                        v0 = v,
+                                        w = w,
+                                        h = h,
+                                        lightBiased = lightBiased,
+                                        tileIndex = tileIndex,
+                                        colorR = colorR,
+                                        colorG = colorG,
+                                        colorB = colorB
+                                    )
+                                    transVOffset += FLOATS_PER_QUAD
+                                    transInds[transIOffset++] = startVert
+                                    transInds[transIOffset++] = (startVert + 1).toShort()
+                                    transInds[transIOffset++] = (startVert + 2).toShort()
+                                    transInds[transIOffset++] = startVert
+                                    transInds[transIOffset++] = (startVert + 2).toShort()
+                                    transInds[transIOffset++] = (startVert + 3).toShort()
+                                    transVCount += 4
+                                    transICount += 6
+                                    transQuads++
                                 }
-                                val neededIdx = opaqueIOffset + INDICES_PER_QUAD
-                                if (neededIdx > opaqueInds.size) {
-                                    opaqueInds = opaqueInds.copyOf(maxOf(neededIdx, opaqueInds.size * 2))
+                            }
+                            else -> {
+                                if (opaqueVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
+                                    val neededFloats = opaqueVOffset + FLOATS_PER_QUAD
+                                    if (neededFloats > opaqueVerts.size) {
+                                        opaqueVerts = opaqueVerts.copyOf(maxOf(neededFloats, opaqueVerts.size * 2))
+                                    }
+                                    val neededIdx = opaqueIOffset + INDICES_PER_QUAD
+                                    if (neededIdx > opaqueInds.size) {
+                                        opaqueInds = opaqueInds.copyOf(maxOf(neededIdx, opaqueInds.size * 2))
+                                    }
+                                    val startVert = opaqueVCount.toShort()
+                                    emitGreedyCubeQuad(
+                                        target = opaqueVerts,
+                                        offset = opaqueVOffset,
+                                        dir = dir,
+                                        slice = slice,
+                                        u0 = u,
+                                        v0 = v,
+                                        w = w,
+                                        h = h,
+                                        lightBiased = lightBiased,
+                                        tileIndex = tileIndex,
+                                        colorR = colorR,
+                                        colorG = colorG,
+                                        colorB = colorB
+                                    )
+                                    opaqueVOffset += FLOATS_PER_QUAD
+                                    opaqueInds[opaqueIOffset++] = startVert
+                                    opaqueInds[opaqueIOffset++] = (startVert + 1).toShort()
+                                    opaqueInds[opaqueIOffset++] = (startVert + 2).toShort()
+                                    opaqueInds[opaqueIOffset++] = startVert
+                                    opaqueInds[opaqueIOffset++] = (startVert + 2).toShort()
+                                    opaqueInds[opaqueIOffset++] = (startVert + 3).toShort()
+                                    opaqueVCount += 4
+                                    opaqueICount += 6
+                                    opaqueQuads++
                                 }
-                                val startVert = opaqueVCount.toShort()
-                                emitGreedyCubeQuad(
-                                    target = opaqueVerts,
-                                    offset = opaqueVOffset,
-                                    dir = dir,
-                                    slice = slice,
-                                    u0 = u,
-                                    v0 = v,
-                                    w = w,
-                                    h = h,
-                                    lightBiased = lightBiased,
-                                    tileIndex = tileIndex,
-                                    colorR = colorR,
-                                    colorG = colorG,
-                                    colorB = colorB
-                                )
-                                opaqueVOffset += FLOATS_PER_QUAD
-                                opaqueInds[opaqueIOffset++] = startVert
-                                opaqueInds[opaqueIOffset++] = (startVert + 1).toShort()
-                                opaqueInds[opaqueIOffset++] = (startVert + 2).toShort()
-                                opaqueInds[opaqueIOffset++] = startVert
-                                opaqueInds[opaqueIOffset++] = (startVert + 2).toShort()
-                                opaqueInds[opaqueIOffset++] = (startVert + 3).toShort()
-                                opaqueVCount += 4
-                                opaqueICount += 6
-                                opaqueQuads++
                             }
                         }
 
@@ -331,7 +393,7 @@ class ChunkGeometryBuilder {
             }
         }
 
-        // 2. Cross-model blocks (e.g., tessellate:torch) rendered as double-sided intersecting X-quads
+        // 2. Cross-model blocks (e.g., tessellate:torch) rendered as double-sided intersecting X-quads in Cutout pass
         for (ly in 0 until Chunk.SIZE) {
             for (lz in 0 until Chunk.SIZE) {
                 for (lx in 0 until Chunk.SIZE) {
@@ -340,7 +402,7 @@ class ChunkGeometryBuilder {
                     val block = BlockType.fromId(blockId)
                     if (!block.isCrossModel) continue
 
-                    if (transVCount + 16 > MAX_SHORT_INDEX_VERTICES) continue
+                    if (cutoutVCount + 16 > MAX_SHORT_INDEX_VERTICES) continue
 
                     val tileIndex = tileResolver.getTileIndex(block.topTexture)
                     val voxelLight = chunk.getRenderedLightUnchecked(lx, ly, lz)
@@ -352,13 +414,13 @@ class ChunkGeometryBuilder {
                     val colorG = if (isDevPainted) DEV_PAINT_G else 1.0f
                     val colorB = if (isDevPainted) DEV_PAINT_B else 1.0f
 
-                    val neededFloats = transVOffset + FLOATS_PER_QUAD * 4
-                    if (neededFloats > transVerts.size) {
-                        transVerts = transVerts.copyOf(maxOf(neededFloats, transVerts.size * 2))
+                    val neededFloats = cutoutVOffset + FLOATS_PER_QUAD * 4
+                    if (neededFloats > cutoutVerts.size) {
+                        cutoutVerts = cutoutVerts.copyOf(maxOf(neededFloats, cutoutVerts.size * 2))
                     }
-                    val neededIdx = transIOffset + INDICES_PER_QUAD * 4
-                    if (neededIdx > transInds.size) {
-                        transInds = transInds.copyOf(maxOf(neededIdx, transInds.size * 2))
+                    val neededIdx = cutoutIOffset + INDICES_PER_QUAD * 4
+                    if (neededIdx > cutoutInds.size) {
+                        cutoutInds = cutoutInds.copyOf(maxOf(neededIdx, cutoutInds.size * 2))
                     }
 
                     val fx = lx.toFloat()
@@ -368,11 +430,11 @@ class ChunkGeometryBuilder {
                     val maxOff = CROSS_MAX_OFFSET
 
                     emitDoubleSidedCrossQuad(
-                        targetVerts = transVerts,
-                        vOffset = transVOffset,
-                        targetIndices = transInds,
-                        iOffset = transIOffset,
-                        baseVertex = transVCount,
+                        targetVerts = cutoutVerts,
+                        vOffset = cutoutVOffset,
+                        targetIndices = cutoutInds,
+                        iOffset = cutoutIOffset,
+                        baseVertex = cutoutVCount,
                         x0 = fx + minOff, y0 = fy, z0 = fz + minOff,
                         x1 = fx + maxOff, y1 = fy + 1f, z1 = fz + maxOff,
                         lightBiased = lightBiased,
@@ -381,17 +443,17 @@ class ChunkGeometryBuilder {
                         colorG = colorG,
                         colorB = colorB
                     )
-                    transVOffset += FLOATS_PER_QUAD * 2
-                    transIOffset += INDICES_PER_QUAD * 2
-                    transVCount += 8
-                    transICount += 12
+                    cutoutVOffset += FLOATS_PER_QUAD * 2
+                    cutoutIOffset += INDICES_PER_QUAD * 2
+                    cutoutVCount += 8
+                    cutoutICount += 12
 
                     emitDoubleSidedCrossQuad(
-                        targetVerts = transVerts,
-                        vOffset = transVOffset,
-                        targetIndices = transInds,
-                        iOffset = transIOffset,
-                        baseVertex = transVCount,
+                        targetVerts = cutoutVerts,
+                        vOffset = cutoutVOffset,
+                        targetIndices = cutoutInds,
+                        iOffset = cutoutIOffset,
+                        baseVertex = cutoutVCount,
                         x0 = fx + minOff, y0 = fy, z0 = fz + maxOff,
                         x1 = fx + maxOff, y1 = fy + 1f, z1 = fz + minOff,
                         lightBiased = lightBiased,
@@ -400,19 +462,21 @@ class ChunkGeometryBuilder {
                         colorG = colorG,
                         colorB = colorB
                     )
-                    transVOffset += FLOATS_PER_QUAD * 2
-                    transIOffset += INDICES_PER_QUAD * 2
-                    transVCount += 8
-                    transICount += 12
+                    cutoutVOffset += FLOATS_PER_QUAD * 2
+                    cutoutIOffset += INDICES_PER_QUAD * 2
+                    cutoutVCount += 8
+                    cutoutICount += 12
 
-                    transQuads += 4
-                    transFaces += 4
+                    cutoutQuads += 4
+                    cutoutFaces += 4
                 }
             }
         }
 
         opaqueVertsScratch = opaqueVerts
         opaqueIndsScratch = opaqueInds
+        cutoutVertsScratch = cutoutVerts
+        cutoutIndsScratch = cutoutInds
         transVertsScratch = transVerts
         transIndsScratch = transInds
 
@@ -422,6 +486,8 @@ class ChunkGeometryBuilder {
 
         val finalOpaqueVerts = if (opaqueVOffset == 0) EMPTY_FLOAT_ARRAY else opaqueVerts.copyOf(opaqueVOffset)
         val finalOpaqueInds = if (opaqueIOffset == 0) EMPTY_SHORT_ARRAY else opaqueInds.copyOf(opaqueIOffset)
+        val finalCutoutVerts = if (cutoutVOffset == 0) EMPTY_FLOAT_ARRAY else cutoutVerts.copyOf(cutoutVOffset)
+        val finalCutoutInds = if (cutoutIOffset == 0) EMPTY_SHORT_ARRAY else cutoutInds.copyOf(cutoutIOffset)
         val finalTransVerts = if (transVOffset == 0) EMPTY_FLOAT_ARRAY else transVerts.copyOf(transVOffset)
         val finalTransInds = if (transIOffset == 0) EMPTY_SHORT_ARRAY else transInds.copyOf(transIOffset)
 
@@ -440,7 +506,13 @@ class ChunkGeometryBuilder {
             transparentQuadCount = transQuads,
             transparentFacesCount = transFaces,
             culledFacesCount = culledCount,
-            dirtyEpoch = startEpoch
+            dirtyEpoch = startEpoch,
+            cutoutVertices = finalCutoutVerts,
+            cutoutVertexFloatLength = finalCutoutVerts.size,
+            cutoutIndices = finalCutoutInds,
+            cutoutIndexLength = finalCutoutInds.size,
+            cutoutQuadCount = cutoutQuads,
+            cutoutFacesCount = cutoutFaces
         )
     }
 
@@ -642,6 +714,10 @@ class ChunkGeometryBuilder {
         private const val POS_QUANT_SCALE = 256f
         private const val LIGHT_BIAS = 16
         private const val MAX_LIGHT_BIASED = 32
+        private const val PASS_OPAQUE = 0
+        private const val PASS_CUTOUT = 1
+        private const val PASS_TRANSPARENT = 2
+
         private const val CROSS_NORMAL_INDEX = 6
         private const val CROSS_FLAG = 1
         private const val CROSS_MIN_OFFSET = 0.15f

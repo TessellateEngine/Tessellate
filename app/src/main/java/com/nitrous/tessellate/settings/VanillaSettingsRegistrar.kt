@@ -337,6 +337,10 @@ object VanillaSettingsRegistrar {
             ReferenceActionResult(true, "Requested safe GPU resource cleanup")
         }
 
+        refs.registerAction(id = "Debug.shareMemoryProfile") {
+            engine.shareMemoryProfile()
+        }
+
         // 3. Register Vanilla Settings Definitions (ONLY existing engine functionality)
         val defaults = GameSettings()
 
@@ -788,6 +792,20 @@ object VanillaSettingsRegistrar {
                 categoryId = CAT_DEBUG_LOGGING,
                 screen = SettingScreenTarget.DEBUG_OPTIONS,
                 order = 20
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_share_memory_profile",
+                label = "Share Memory Profile",
+                description = "Exports the 5-minute Heap & Native memory ring buffer to CSV",
+                controlType = SettingControlType.BUTTON,
+                referenceId = "Debug.shareMemoryProfile",
+                categoryId = CAT_DEBUG_LOGGING,
+                persist = false,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 30
             )
         )
     }

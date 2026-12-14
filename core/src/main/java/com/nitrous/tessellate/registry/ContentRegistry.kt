@@ -16,7 +16,7 @@ data class NamespaceMetadata(
 /**
  * Interface defining a frozen-after-startup content registry keyed by namespaced [Identifier].
  */
-interface IContentRegistry<T> {
+interface ContentRegistry<T> {
     /** The identifier of this registry itself (e.g. "Tessellate:blocks") */
     val registryId: Identifier
 
@@ -130,16 +130,23 @@ interface IContentRegistry<T> {
 
     /** Number of registered entries */
     val size: Int
+
+    companion object {
+        operator fun <T> invoke(
+            registryId: Identifier,
+            autoNamespaceRegistration: Boolean = true
+        ): ContentRegistry<T> = DefaultContentRegistry(registryId, autoNamespaceRegistration)
+    }
 }
 
 /**
- * Thread-safe implementation of [IContentRegistry] supporting dynamic runtime registration
+ * Thread-safe implementation of [ContentRegistry] supporting dynamic runtime registration
  * during startup before freezing prior to world generation.
  */
-class ContentRegistry<T>(
+class DefaultContentRegistry<T>(
     override val registryId: Identifier,
     private val autoNamespaceRegistration: Boolean = true
-) : IContentRegistry<T> {
+) : ContentRegistry<T> {
 
     private val entries = ConcurrentHashMap<Identifier, T>()
     private val canonicalIdentifiers = ConcurrentHashMap<Identifier, Identifier>()

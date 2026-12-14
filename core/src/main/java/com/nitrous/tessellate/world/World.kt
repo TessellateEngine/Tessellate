@@ -3,6 +3,7 @@ package com.nitrous.tessellate.world
 import com.nitrous.tessellate.entity.Entity
 import com.nitrous.tessellate.entity.ItemDropMerger
 import com.nitrous.tessellate.registry.RegistryBootstrap
+import com.nitrous.tessellate.worldgen.WorldGenColumnContext
 import com.nitrous.tessellate.worldgen.WorldGenRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -314,17 +315,18 @@ class World private constructor(
         val lz = (wz and 15L).toInt()
 
         val targetChunk = synchronized(chunkLock) {
-            val pos = ChunkPos(cx, cy, cz)
-            val existing = if (canPackChunkKey(cx, cy, cz)) {
-                fastChunks.get(packChunkKey(cx, cy, cz))
+            val packed = canPackChunkKey(cx, cy, cz)
+            val packedKey = if (packed) packChunkKey(cx, cy, cz) else 0L
+            val existing = if (packed) {
+                fastChunks.get(packedKey)
             } else {
-                chunks[pos]
+                chunks[ChunkPos(cx, cy, cz)]
             }
             existing ?: if (isInfinite) {
                 Chunk(cx, cy, cz).also { created ->
-                    chunks[pos] = created
-                    if (canPackChunkKey(cx, cy, cz)) {
-                        fastChunks.put(packChunkKey(cx, cy, cz), created)
+                    chunks[created.pos] = created
+                    if (packed) {
+                        fastChunks.put(packedKey, created)
                     }
                     chunkTopologyVersion.incrementAndGet()
                 }
@@ -389,11 +391,16 @@ class World private constructor(
 
         for (cx in (centerCx - 1L)..(centerCx + 1L)) {
             for (cz in (centerCz - 1L)..(centerCz + 1L)) {
+                val columnContext = if (session.worldType == WorldType.DEFAULT) {
+                    WorldGenColumnContext(seed, cx, cz)
+                } else {
+                    null
+                }
                 for (cy in (chunksY - 1).toLong() downTo 0L) {
                     val pos = ChunkPos(cx, cy, cz)
-                    val (chunk, restoredEntities) = buildOrLoadChunk(pos)
+                    val (chunk, restoredEntities) = buildOrLoadChunk(pos, columnContext)
                     synchronized(chunkLock) {
-                        chunks[pos] = chunk
+                        chunks[chunk.pos] = chunk
                         if (canPackChunkKey(cx, cy, cz)) {
                             fastChunks.put(packChunkKey(cx, cy, cz), chunk)
                         }
@@ -409,21 +416,24 @@ class World private constructor(
         chunkTopologyVersion.incrementAndGet()
     }
 
-    private fun buildOrLoadChunk(pos: ChunkPos): Pair<Chunk, List<Entity>> {
+    private fun buildOrLoadChunk(
+        pos: ChunkPos,
+        columnContext: WorldGenColumnContext? = null
+    ): Pair<Chunk, List<Entity>> {
         val chunk = Chunk(pos.x, pos.y, pos.z)
-        val savedBytes = saveStorage?.loadChunkBytes(pos)
+        val savedBytes = saveStorage?.loadChunkBytes(chunk.pos)
         if (savedBytes != null && savedBytes.size == Chunk.VOLUME) {
             System.arraycopy(savedBytes, 0, chunk.blocks, 0, Chunk.VOLUME)
-            val savedBlockData = saveStorage?.loadBlockData(pos)
+            val savedBlockData = saveStorage?.loadBlockData(chunk.pos)
             if (!savedBlockData.isNullOrEmpty()) {
                 chunk.restoreBlockData(savedBlockData)
             }
             chunk.recalculateEmpty()
             chunk.markDirty()
         } else {
-            WorldGenRegistry.generateChunk(chunk, this)
+            WorldGenRegistry.generateChunk(chunk, this, columnContext)
         }
-        val restoredEntities = saveStorage?.loadEntities(pos).orEmpty()
+        val restoredEntities = saveStorage?.loadEntities(chunk.pos).orEmpty()
         return chunk to restoredEntities
     }
 
@@ -479,11 +489,15 @@ class World private constructor(
     fun ensureChunkColumnLoadedSync(cx: Long, cz: Long) {
         if (!isInfinite) return
         val genStartNs = System.nanoTime()
+        var columnContext: WorldGenColumnContext? = null
         for (cy in (chunksY - 1).toLong() downTo 0L) {
             val pos = ChunkPos(cx, cy, cz)
             val isVaporized = synchronized(chunkLock) { vaporizedChunks.contains(pos) }
             if (!isVaporized && getChunk(cx, cy, cz) == null) {
-                val (chunk, restoredEntities) = buildOrLoadChunk(pos)
+                if (columnContext == null && session.worldType == WorldType.DEFAULT) {
+                    columnContext = WorldGenColumnContext(seed, cx, cz)
+                }
+                val (chunk, restoredEntities) = buildOrLoadChunk(pos, columnContext)
                 val inserted = synchronized(chunkLock) {
                     val alreadyLoaded = if (canPackChunkKey(cx, cy, cz)) {
                         fastChunks.get(packChunkKey(cx, cy, cz)) != null
@@ -491,7 +505,7 @@ class World private constructor(
                         chunks[pos] != null
                     }
                     if (!alreadyLoaded && !vaporizedChunks.contains(pos)) {
-                        chunks[pos] = chunk
+                        chunks[chunk.pos] = chunk
                         if (canPackChunkKey(cx, cy, cz)) {
                             fastChunks.put(packChunkKey(cx, cy, cz), chunk)
                         }
@@ -798,6 +812,7 @@ class World private constructor(
                     val colGenStartNs = System.nanoTime()
                     val builtColumn = ArrayList<Pair<ChunkPos, Pair<Chunk, List<Entity>>>>(chunksY)
                     val columnChunks = arrayOfNulls<Chunk>(chunksY)
+                    var columnContext: WorldGenColumnContext? = null
                     for (cyInt in chunksY - 1 downTo 0) {
                         if (!isActive || isDestroyed || streamEpoch.get() != currentEpoch) break
                         val cy = cyInt.toLong()
@@ -811,8 +826,11 @@ class World private constructor(
                             loaded || vaporizedChunks.contains(pos)
                         }
                         if (skip) continue
-                        val built = buildOrLoadChunk(pos)
-                        builtColumn.add(pos to built)
+                        if (columnContext == null && session.worldType == WorldType.DEFAULT) {
+                            columnContext = WorldGenColumnContext(seed, cx, cz)
+                        }
+                        val built = buildOrLoadChunk(pos, columnContext)
+                        builtColumn.add(built.first.pos to built)
                         columnChunks[cyInt] = built.first
                     }
                     if (!isActive || isDestroyed || streamEpoch.get() != currentEpoch || builtColumn.isEmpty()) continue
@@ -1003,9 +1021,29 @@ class World private constructor(
 
         var hitFace = Direction.UP
         var distance = 0.0
+        var cachedCx = Long.MIN_VALUE
+        var cachedCy = Long.MIN_VALUE
+        var cachedCz = Long.MIN_VALUE
+        var cachedChunk: Chunk? = null
 
         while (distance <= maxDistance) {
-            val block = getBlock(x, y, z)
+            val block = if (y !in 0L until sizeY.toLong() ||
+                (!isInfinite && (x !in 0L until sizeX.toLong() || z !in 0L until sizeZ.toLong()))
+            ) {
+                BlockType.AIR
+            } else {
+                val cx = x shr 4
+                val cy = y shr 4
+                val cz = z shr 4
+                if (cx != cachedCx || cy != cachedCy || cz != cachedCz) {
+                    cachedCx = cx
+                    cachedCy = cy
+                    cachedCz = cz
+                    cachedChunk = getChunk(cx, cy, cz)
+                }
+                cachedChunk?.getBlockUnchecked((x and 15L).toInt(), (y and 15L).toInt(), (z and 15L).toInt())
+                    ?: BlockType.AIR
+            }
             if (block.isSolid || block.isTransparent) {
                 if (previousHit != null &&
                     previousHit.blockPos.x == x &&

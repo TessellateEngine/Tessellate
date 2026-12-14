@@ -4,9 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.opengl.GLES30
-import android.opengl.GLUtils
 import android.util.Log
+import com.nitrous.tessellate.graphics.BitmapTextureHelper
+import com.nitrous.tessellate.graphics.GlConstants
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
 import com.squareup.moshi.JsonClass
@@ -54,7 +56,8 @@ data class FontGlyphMetrics(
  * procedural 5x7 ASCII bitmap as a resilient fallback.
  */
 class BitmapFontRenderer(
-    private val context: Context? = null
+    private val context: Context? = null,
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
 ) {
 
     var fontTextureHandle: Int = 0
@@ -87,19 +90,33 @@ class BitmapFontRenderer(
         }
 
         for (bmp in loadedPageBitmaps) {
-            val tex = IntArray(1)
-            GLES30.glGenTextures(1, tex, 0)
-            val handle = tex[0]
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
+            val handle = graphicsBackend.createTexture()
+            graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
+            graphicsBackend.setTextureParameteri(
+                GlConstants.GL_TEXTURE_2D,
+                GlConstants.GL_TEXTURE_MIN_FILTER,
+                GlConstants.GL_NEAREST
+            )
+            graphicsBackend.setTextureParameteri(
+                GlConstants.GL_TEXTURE_2D,
+                GlConstants.GL_TEXTURE_MAG_FILTER,
+                GlConstants.GL_NEAREST
+            )
+            graphicsBackend.setTextureParameteri(
+                GlConstants.GL_TEXTURE_2D,
+                GlConstants.GL_TEXTURE_WRAP_S,
+                GlConstants.GL_CLAMP_TO_EDGE
+            )
+            graphicsBackend.setTextureParameteri(
+                GlConstants.GL_TEXTURE_2D,
+                GlConstants.GL_TEXTURE_WRAP_T,
+                GlConstants.GL_CLAMP_TO_EDGE
+            )
+            BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bmp)
             pageTextureHandles.add(handle)
             bmp.recycle()
         }
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
         loadedPageBitmaps.clear()
         fontTextureHandle = pageTextureHandles.firstOrNull() ?: 0
     }
@@ -366,11 +383,11 @@ class BitmapFontRenderer(
         val startY = round(y)
         val fallbackGlyph = glyphMap['?'.code]
 
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        graphicsBackend.activeTexture(GlConstants.GL_TEXTURE0)
         shader.setUniform1i("uTexture", 0)
         shader.setUniform1i("uUseTexture", 1)
         shader.setUniform1i("uWhiteOverlay", 0)
-        GLES30.glBindVertexArray(quadVaoId)
+        graphicsBackend.bindVertexArray(quadVaoId)
 
         var boundPage = -1
         val startPass = if (shadow) 0 else 1
@@ -409,9 +426,17 @@ class BitmapFontRenderer(
                     continue
                 }
                 if (glyph.pageIndex != boundPage) {
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+                    graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
+                    graphicsBackend.setTextureParameteri(
+                        GlConstants.GL_TEXTURE_2D,
+                        GlConstants.GL_TEXTURE_MIN_FILTER,
+                        GlConstants.GL_NEAREST
+                    )
+                    graphicsBackend.setTextureParameteri(
+                        GlConstants.GL_TEXTURE_2D,
+                        GlConstants.GL_TEXTURE_MAG_FILTER,
+                        GlConstants.GL_NEAREST
+                    )
                     boundPage = glyph.pageIndex
                 }
 
@@ -427,7 +452,7 @@ class BitmapFontRenderer(
 
                 shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
                 shader.setUniform4f("uUvRect", glyph.u1, glyph.v1, glyph.u2, glyph.v2)
-                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
+                graphicsBackend.drawArrays(GlConstants.GL_TRIANGLES, 0, 6)
 
                 cursorX += glyphW + gapPx
             }
@@ -600,8 +625,9 @@ class BitmapFontRenderer(
     fun release() {
         recyclePendingBitmaps()
         if (pageTextureHandles.isNotEmpty()) {
-            val arr = pageTextureHandles.toIntArray()
-            GLES30.glDeleteTextures(arr.size, arr, 0)
+            for (handle in pageTextureHandles) {
+                graphicsBackend.deleteTexture(handle)
+            }
             pageTextureHandles.clear()
         }
         fontTextureHandle = 0

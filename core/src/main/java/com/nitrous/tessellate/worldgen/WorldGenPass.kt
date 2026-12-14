@@ -11,4 +11,7 @@ interface WorldGenPass {
     val id: String
     val priority: Int
     fun generate(chunk: Chunk, world: World)
+    fun generate(chunk: Chunk, world: World, columnContext: WorldGenColumnContext?) {
+        generate(chunk, world)
+    }
 }

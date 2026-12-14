@@ -19,5 +19,7 @@ kotlin {
 dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.moshi.kotlin)
+    implementation(libs.lz4.java)
     "ksp"(libs.moshi.kotlin.codegen)
+    testImplementation(libs.junit)
 }

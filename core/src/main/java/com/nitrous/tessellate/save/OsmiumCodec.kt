@@ -248,7 +248,7 @@ object OsmiumCodec {
     /**
      * Decodes a Legacy, V1, V2, or V3 byte payload into a raw 4096-byte chunk array,
      * returning `null` if validation fails (or if [bytes] is a V4 pointer, which requires
-     * resolving the master file via [WorldSaveManager]).
+     * resolving the master file via WorldSaveManager).
      */
     fun decode(bytes: ByteArray): ByteArray? = decodeWithFormat(bytes)?.blocks
 

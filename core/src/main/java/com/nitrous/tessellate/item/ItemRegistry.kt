@@ -2,7 +2,6 @@ package com.nitrous.tessellate.item
 
 import com.nitrous.tessellate.registry.ContentRegistry
 import com.nitrous.tessellate.registry.DuplicateIdentifierException
-import com.nitrous.tessellate.registry.IContentRegistry
 import com.nitrous.tessellate.registry.Identifier
 import com.nitrous.tessellate.registry.Namespaces
 import com.nitrous.tessellate.registry.RegistryBootstrap
@@ -153,7 +152,7 @@ object ItemRegistry {
     /**
      * Internal content registry backing this item registry.
      */
-    val internalRegistry: IContentRegistry<Item>
+    val internalRegistry: ContentRegistry<Item>
         get() {
             RegistryBootstrap.ensureInitialized()
             return registry

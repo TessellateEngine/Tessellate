@@ -1,8 +1,9 @@
 package com.nitrous.tessellate.scene
 
-import android.opengl.GLES30
 import com.nitrous.tessellate.core.IGameScene
 import com.nitrous.tessellate.core.IGraphicsRuntime
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
 import com.nitrous.tessellate.texture.TextureConstants
@@ -18,7 +19,9 @@ enum class SceneRenderMode {
  * Diagnostic 3D showcase scene for inspecting voxel geometry and prototype block textures.
  * Manages lighting, shaders, 3D transformations, voxel models, and scene rendering modes.
  */
-class VoxelScene : IGameScene {
+class VoxelScene(
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
+) : IGameScene {
 
     private var voxelShader: Shader? = null
     private var voxelMesh: VoxelMesh? = null
@@ -45,7 +48,7 @@ class VoxelScene : IGameScene {
     override fun init(runtime: IGraphicsRuntime) {
         release()
         val vertexSource = """
-            #version 300 es
+            #version 310 es
             layout (location = 0) in vec3 aPosition;
             layout (location = 1) in vec3 aNormal;
             layout (location = 2) in vec2 aTexCoord;
@@ -66,7 +69,7 @@ class VoxelScene : IGameScene {
         """.trimIndent()
 
         val fragmentSource = """
-            #version 300 es
+            #version 310 es
             precision mediump float;
 
             in vec2 vTexCoord;
@@ -95,11 +98,11 @@ class VoxelScene : IGameScene {
             }
         """.trimIndent()
 
-        voxelShader = Shader(vertexSource, fragmentSource).apply {
+        voxelShader = Shader(vertexSource, fragmentSource, graphicsBackend).apply {
             compile()
         }
 
-        voxelMesh = VoxelMesh()
+        voxelMesh = VoxelMesh(graphicsBackend)
     }
 
     override fun update(deltaTimeSeconds: Float) {

@@ -1,6 +1,5 @@
 package com.nitrous.tessellate.graphics
 
-import com.nitrous.tessellate.core.ICamera
 import com.nitrous.tessellate.math.Matrix4
 import kotlin.math.cos
 import kotlin.math.sin
@@ -13,7 +12,7 @@ class Camera3D(
     override var fovDegrees: Float = 65f,
     override var nearPlane: Float = 0.1f,
     override var farPlane: Float = 250f
-) : ICamera {
+) : Camera {
 
     override val viewMatrix: FloatArray = Matrix4.create()
     override val projectionMatrix: FloatArray = Matrix4.create()

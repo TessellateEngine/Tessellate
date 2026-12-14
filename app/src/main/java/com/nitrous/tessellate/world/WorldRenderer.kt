@@ -4,19 +4,28 @@ import android.opengl.GLES30
 import android.util.Log
 import com.nitrous.tessellate.entity.Entity
 import com.nitrous.tessellate.graphics.Frustum
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
 import com.nitrous.tessellate.player.Player
 import com.nitrous.tessellate.texture.TexturePipeline
 import java.util.concurrent.atomic.AtomicInteger
 
+enum class ChunkRenderPass {
+    OPAQUE,
+    CUTOUT,
+    TRANSPARENT
+}
+
 /**
  * Manages chunk GPU meshes, frustum culling, empty-chunk skipping, front-to-back opaque &
- * back-to-front transparent chunk sorting, block outline highlights, entity hitboxes,
+ * cutout passes, back-to-front transparent pass, block outline highlights, entity hitboxes,
  * safe GPU resource flushing, and 12-byte packed vertex rendering.
  */
 class WorldRenderer(
-    initialWorld: World
+    initialWorld: World,
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
 ) {
     @Volatile
     var world: World = initialWorld
@@ -63,14 +72,29 @@ class WorldRenderer(
     private var syncedWorldRef: World? = null
     private var syncedTopologyVersion: Long = -1L
     private val frustum = Frustum()
-    private var worldShader: Shader? = null
+    private var opaqueShader: Shader? = null
+    private var cutoutShader: Shader? = null
+    private var transparentShader: Shader? = null
     private var highlightShader: Shader? = null
     private var highlightVaoId: Int = 0
     private var highlightVboId: Int = 0
+
+    var shaderSourceLoader: ((String) -> String?)? = null
+
     var lastVertexShaderSource: String = CHUNK_VERTEX_SHADER_SOURCE
         private set
-    var lastFragmentShaderSource: String = CHUNK_FRAGMENT_SHADER_SOURCE
+    var lastOpaqueFragmentShaderSource: String = OPAQUE_FRAGMENT_SHADER_SOURCE
         private set
+    var lastCutoutFragmentShaderSource: String = CUTOUT_FRAGMENT_SHADER_SOURCE
+        private set
+    var lastTransparentFragmentShaderSource: String = TRANSPARENT_FRAGMENT_SHADER_SOURCE
+        private set
+    var lastFragmentShaderSource: String = OPAQUE_FRAGMENT_SHADER_SOURCE
+        private set
+
+    private val renderPassOrderScratch = ArrayList<ChunkRenderPass>(3)
+    val lastRenderPassOrder: List<ChunkRenderPass>
+        get() = renderPassOrderScratch
 
     private val modelMatrix = Matrix4.create()
     private val mvpMatrix = Matrix4.create()
@@ -180,7 +204,7 @@ class WorldRenderer(
 
             for (i in 0 until loadedChunksScratch.size) {
                 val c = loadedChunksScratch[i]
-                val pos = ChunkPos(c.chunkX, c.chunkY, c.chunkZ)
+                val pos = c.pos
                 activePositionsScratch.add(pos)
                 val existing = chunkMeshMap[pos]
                 if (existing == null || existing.chunk !== c) {
@@ -189,9 +213,9 @@ class WorldRenderer(
                     }
                     val prebuilt = currentWorld.consumePrebuiltMesh(pos) as? ChunkMesh
                     val mesh = if (prebuilt != null && prebuilt.chunk === c) {
-                        prebuilt
+                        prebuilt.also { it.graphicsBackend = graphicsBackend }
                     } else {
-                        ChunkMesh(c)
+                        ChunkMesh(c, graphicsBackend)
                     }
                     if (initGlBuffers && mesh.indexCount > 0) {
                         mesh.initGl()
@@ -233,12 +257,26 @@ class WorldRenderer(
         syncWithWorld(initGlBuffers = false)
 
         val vertexSource = CHUNK_VERTEX_SHADER_SOURCE
-        val fragmentSource = CHUNK_FRAGMENT_SHADER_SOURCE
+        val opaqueFragmentSource = shaderSourceLoader?.invoke("shaders/opaque.frag")
+            ?.takeIf { it.isNotBlank() } ?: OPAQUE_FRAGMENT_SHADER_SOURCE
+        val cutoutFragmentSource = shaderSourceLoader?.invoke("shaders/cutout.frag")
+            ?.takeIf { it.isNotBlank() } ?: CUTOUT_FRAGMENT_SHADER_SOURCE
+        val transparentFragmentSource = shaderSourceLoader?.invoke("shaders/transparent.frag")
+            ?.takeIf { it.isNotBlank() } ?: TRANSPARENT_FRAGMENT_SHADER_SOURCE
 
         lastVertexShaderSource = vertexSource
-        lastFragmentShaderSource = fragmentSource
+        lastOpaqueFragmentShaderSource = opaqueFragmentSource
+        lastCutoutFragmentShaderSource = cutoutFragmentSource
+        lastTransparentFragmentShaderSource = transparentFragmentSource
+        lastFragmentShaderSource = opaqueFragmentSource
 
-        worldShader = Shader(vertexSource, fragmentSource).apply {
+        opaqueShader = Shader(vertexSource, opaqueFragmentSource, graphicsBackend).apply {
+            compile()
+        }
+        cutoutShader = Shader(vertexSource, cutoutFragmentSource, graphicsBackend).apply {
+            compile()
+        }
+        transparentShader = Shader(vertexSource, transparentFragmentSource, graphicsBackend).apply {
             compile()
         }
 
@@ -297,7 +335,7 @@ class WorldRenderer(
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
 
         val highlightVs = """
-            #version 300 es
+            #version 310 es
             layout (location = 0) in vec3 aPosition;
             uniform mat4 uMVPMatrix;
             void main() {
@@ -306,7 +344,7 @@ class WorldRenderer(
         """.trimIndent()
 
         val highlightFs = """
-            #version 300 es
+            #version 310 es
             precision mediump float;
             uniform vec4 uColor;
             out vec4 fragColor;
@@ -315,7 +353,7 @@ class WorldRenderer(
             }
         """.trimIndent()
 
-        highlightShader = Shader(highlightVs, highlightFs).apply {
+        highlightShader = Shader(highlightVs, highlightFs, graphicsBackend).apply {
             compile()
         }
     }
@@ -370,7 +408,7 @@ class WorldRenderer(
                 }
                 val finishedOutput = parallelMesher.pollCompletedMesh() ?: break
                 val finishedChunk = finishedOutput.chunk
-                val pos = ChunkPos(finishedChunk.chunkX, finishedChunk.chunkY, finishedChunk.chunkZ)
+                val pos = finishedChunk.pos
                 val activeMesh = synchronized(meshSwapLock) { chunkMeshMap[pos] }
                 if (!currentWorld.isDestroyed &&
                     activeMesh != null &&
@@ -425,10 +463,11 @@ class WorldRenderer(
 
                 var mesh = dirtyQueueScratch[i]
                 val c = mesh.chunk
-                val pos = ChunkPos(c.chunkX, c.chunkY, c.chunkZ)
+                val pos = c.pos
 
                 val prebuilt = currentWorld.consumePrebuiltMesh(pos) as? ChunkMesh
                 if (prebuilt != null && prebuilt.chunk === c && prebuilt.rebuildCount > 0 && !c.needsMeshRebuild) {
+                    prebuilt.graphicsBackend = graphicsBackend
                     synchronized(meshSwapLock) {
                         val currentInMap = chunkMeshMap[pos]
                         if (currentInMap === mesh) {
@@ -447,7 +486,7 @@ class WorldRenderer(
 
                 if (c.needsMeshRebuild) {
                     if (uploadToGpu && parallelMeshingEnabled) {
-                        if (parallelMesher.queuedCount < ParallelChunkMesher.MAX_QUEUED_CHUNKS && submittedThisFrame < MAX_SUBMISSIONS_PER_FRAME) {
+                        if (parallelMesher.canAcceptJob() && submittedThisFrame < MAX_SUBMISSIONS_PER_FRAME) {
                             if (parallelMesher.submitDirtyChunk(
                                 chunk = c,
                                 world = currentWorld,
@@ -568,9 +607,10 @@ class WorldRenderer(
     }
 
     /**
-     * Renders frustum-visible non-empty chunk meshes in two sorted passes:
-     * - Pass 1 (Opaque): front-to-back for optimal early-Z rejection (GL_BLEND disabled, depth writes on).
-     * - Pass 2 (Transparent): back-to-front via reverse iteration for clean alpha blending (depth mask off).
+     * Renders frustum-visible non-empty chunk meshes in strict Early-Z order:
+     * - Pass 1 (Opaque): front-to-back with `opaque.frag` (`layout(early_fragment_tests) in;`, no `discard`).
+     * - Pass 2 (Cutout): front-to-back with `cutout.frag` (alpha `discard` for leaves, glass, cross-models).
+     * - Pass 3 (Transparent): back-to-front via reverse iteration with `transparent.frag` (alpha blending, depth mask off).
      */
     fun render(
         viewProjectionMatrix: FloatArray,
@@ -582,6 +622,7 @@ class WorldRenderer(
     ) {
         lastFrameAtlasBindCount = 0
         lastRenderedChunksCount = 0
+        renderPassOrderScratch.clear()
         updateVisibleChunks(
             viewProjectionMatrix = viewProjectionMatrix,
             cameraX = cameraX,
@@ -592,29 +633,26 @@ class WorldRenderer(
         )
         val visibleChunks = renderVisibleScratch
 
-        val shader = worldShader ?: return
-        if (shader.programId == 0) return
+        val oShader = opaqueShader ?: return
+        val cShader = cutoutShader ?: return
+        val tShader = transparentShader ?: return
+        if (oShader.programId == 0 || cShader.programId == 0 || tShader.programId == 0) return
         val atlasHandle = texturePipeline.atlasTextureHandle
         if (atlasHandle == 0) return
 
-        shader.bind()
-
-        // Bind texture atlas strictly ONCE for all chunk geometry across both render passes
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, atlasHandle)
+        // Bind texture atlas strictly ONCE for all chunk geometry across all 3 render passes
+        graphicsBackend.activeTexture(GLES30.GL_TEXTURE0)
+        graphicsBackend.bindTexture(GLES30.GL_TEXTURE_2D, atlasHandle)
         lastFrameAtlasBindCount = 1
-        shader.setUniform1i("uTexture", 0)
         texturePipeline.copyAtlasTileRects(tileRectsScratch)
-        shader.setUniform4fv("uTileRects", TexturePipeline.MAX_ATLAS_TILES, tileRectsScratch)
-
-        // Sun direction (overhead diagonal)
-        shader.setUniform3f("uSunDir", 0.4f, 0.85f, 0.35f)
-        shader.setUniformMatrix4fv("uMVPMatrix", viewProjectionMatrix)
 
         var renderedChunks = 0
 
-        // Pass 1: Opaque blocks front-to-back (maximizes early-Z hardware culling)
-        GLES30.glDisable(GLES30.GL_BLEND)
+        // Pass 1: Opaque blocks front-to-back (Early-Z enabled, no discard, GL_BLEND disabled, depth writes on)
+        renderPassOrderScratch.add(ChunkRenderPass.OPAQUE)
+        oShader.bind()
+        bindCommonChunkUniforms(oShader, viewProjectionMatrix)
+        graphicsBackend.setBlending(false)
         GLES30.glDepthMask(true)
         for (i in 0 until visibleChunks.size) {
             val mesh = visibleChunks[i]
@@ -622,7 +660,7 @@ class WorldRenderer(
                 renderedChunks++
             }
             if (mesh.opaqueIndexCount > 0) {
-                shader.setUniform3f(
+                oShader.setUniform3f(
                     "uChunkOrigin",
                     (mesh.originX - cameraX).toFloat(),
                     (mesh.originY - cameraY).toFloat(),
@@ -631,31 +669,61 @@ class WorldRenderer(
                 mesh.renderOpaque()
             }
         }
+        oShader.unbind()
         lastRenderedChunksCount = renderedChunks
 
-        // Pass 2: Transparent & cross-model blocks back-to-front (reverse order of sorted array)
-        GLES30.glEnable(GLES30.GL_BLEND)
-        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-        GLES30.glDepthMask(false)
-        for (i in visibleChunks.size - 1 downTo 0) {
+        // Pass 2: Cutout blocks (leaves, glass, cross-models) front-to-back (discard enabled, GL_BLEND disabled, depth writes on)
+        renderPassOrderScratch.add(ChunkRenderPass.CUTOUT)
+        cShader.bind()
+        bindCommonChunkUniforms(cShader, viewProjectionMatrix)
+        graphicsBackend.setBlending(false)
+        GLES30.glDepthMask(true)
+        for (i in 0 until visibleChunks.size) {
             val mesh = visibleChunks[i]
-            if (mesh.transparentIndexCount > 0) {
-                shader.setUniform3f(
+            if (mesh.cutoutIndexCount > 0) {
+                cShader.setUniform3f(
                     "uChunkOrigin",
                     (mesh.originX - cameraX).toFloat(),
                     (mesh.originY - cameraY).toFloat(),
                     (mesh.originZ - cameraZ).toFloat()
                 )
-                mesh.renderTransparent()
+                mesh.renderCutout()
+            }
+        }
+        cShader.unbind()
+
+        // Pass 3: Translucent blocks back-to-front (reverse order of sorted array, GL_BLEND enabled, depth mask off)
+        renderPassOrderScratch.add(ChunkRenderPass.TRANSPARENT)
+        tShader.bind()
+        bindCommonChunkUniforms(tShader, viewProjectionMatrix)
+        graphicsBackend.setBlending(true)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glDepthMask(false)
+        for (i in visibleChunks.size - 1 downTo 0) {
+            val mesh = visibleChunks[i]
+            if (mesh.translucentIndexCount > 0) {
+                tShader.setUniform3f(
+                    "uChunkOrigin",
+                    (mesh.originX - cameraX).toFloat(),
+                    (mesh.originY - cameraY).toFloat(),
+                    (mesh.originZ - cameraZ).toFloat()
+                )
+                mesh.renderTranslucent()
             }
         }
         GLES30.glDepthMask(true)
-
-        shader.unbind()
+        tShader.unbind()
 
         if (targetHit != null && highlightShader != null && highlightVaoId != 0) {
             renderBlockOutline(viewProjectionMatrix, targetHit.blockPos, cameraX, cameraY, cameraZ)
         }
+    }
+
+    private fun bindCommonChunkUniforms(shader: Shader, viewProjectionMatrix: FloatArray) {
+        shader.setUniform1i("uTexture", 0)
+        shader.setUniform4fv("uTileRects", TexturePipeline.MAX_ATLAS_TILES, tileRectsScratch)
+        shader.setUniform3f("uSunDir", 0.4f, 0.85f, 0.35f)
+        shader.setUniformMatrix4fv("uMVPMatrix", viewProjectionMatrix)
     }
 
     private fun renderBlockOutline(
@@ -781,8 +849,12 @@ class WorldRenderer(
     }
 
     private fun releaseWorldShadersAndHighlight() {
-        worldShader?.release()
-        worldShader = null
+        opaqueShader?.release()
+        opaqueShader = null
+        cutoutShader?.release()
+        cutoutShader = null
+        transparentShader?.release()
+        transparentShader = null
         highlightShader?.release()
         highlightShader = null
 
@@ -825,7 +897,7 @@ class WorldRenderer(
         private const val MAX_DRAIN_BUDGET_NS = 8_000_000L // 8ms
 
         val CHUNK_VERTEX_SHADER_SOURCE: String = """
-            #version 300 es
+            #version 310 es
             layout (location = 0) in uvec3 aPacked;
 
             uniform mat4 uMVPMatrix;
@@ -880,8 +952,48 @@ class WorldRenderer(
             }
         """.trimIndent()
 
-        val CHUNK_FRAGMENT_SHADER_SOURCE: String = """
-            #version 300 es
+        val OPAQUE_FRAGMENT_SHADER_SOURCE: String = """
+            #version 310 es
+            layout(early_fragment_tests) in;
+            precision highp float;
+
+            in vec2 vTileUv;
+            in vec4 vTileRect;
+            in float vShade;
+            in float vLightBiased;
+            in vec3 vNormal;
+            in vec3 vColor;
+
+            uniform sampler2D uTexture;
+            uniform vec3 uSunDir;
+
+            out vec4 fragColor;
+
+            void main() {
+                vec2 tileSpan = vTileRect.zw - vTileRect.xy;
+                vec2 wrappedUv = vTileUv - max(ceil(vTileUv) - 1.0, 0.0);
+                vec2 atlasUv = mix(vTileRect.xy, vTileRect.zw, clamp(wrappedUv, 0.0, 1.0));
+                vec2 dx = dFdx(vTileUv) * tileSpan;
+                vec2 dy = dFdy(vTileUv) * tileSpan;
+
+                vec4 texColor = textureGrad(uTexture, atlasUv, dx, dy);
+
+                vec3 norm = normalize(vNormal);
+                vec3 sun = normalize(uSunDir);
+                float sunDiff = max(dot(norm, sun), 0.0) * 0.45;
+                float ambient = 0.55;
+                float voxelLight = clamp(vLightBiased / 32.0, 0.0, 1.0);
+
+                float totalLight = (ambient + sunDiff) * vShade * voxelLight;
+                vec3 tintedTexRgb = texColor.rgb * vColor;
+                vec3 litColor = tintedTexRgb * totalLight;
+
+                fragColor = vec4(litColor, 1.0);
+            }
+        """.trimIndent()
+
+        val CUTOUT_FRAGMENT_SHADER_SOURCE: String = """
+            #version 310 es
             precision highp float;
 
             in vec2 vTileUv;
@@ -908,7 +1020,45 @@ class WorldRenderer(
                     discard;
                 }
 
-                // Sun directional lighting + TDD-019 signed [-16..+16] voxel brightness curve
+                vec3 norm = normalize(vNormal);
+                vec3 sun = normalize(uSunDir);
+                float sunDiff = max(dot(norm, sun), 0.0) * 0.45;
+                float ambient = 0.55;
+                float voxelLight = clamp(vLightBiased / 32.0, 0.0, 1.0);
+
+                float totalLight = (ambient + sunDiff) * vShade * voxelLight;
+                vec3 tintedTexRgb = texColor.rgb * vColor;
+                vec3 litColor = tintedTexRgb * totalLight;
+
+                fragColor = vec4(litColor, 1.0);
+            }
+        """.trimIndent()
+
+        val TRANSPARENT_FRAGMENT_SHADER_SOURCE: String = """
+            #version 310 es
+            precision highp float;
+
+            in vec2 vTileUv;
+            in vec4 vTileRect;
+            in float vShade;
+            in float vLightBiased;
+            in vec3 vNormal;
+            in vec3 vColor;
+
+            uniform sampler2D uTexture;
+            uniform vec3 uSunDir;
+
+            out vec4 fragColor;
+
+            void main() {
+                vec2 tileSpan = vTileRect.zw - vTileRect.xy;
+                vec2 wrappedUv = vTileUv - max(ceil(vTileUv) - 1.0, 0.0);
+                vec2 atlasUv = mix(vTileRect.xy, vTileRect.zw, clamp(wrappedUv, 0.0, 1.0));
+                vec2 dx = dFdx(vTileUv) * tileSpan;
+                vec2 dy = dFdy(vTileUv) * tileSpan;
+
+                vec4 texColor = textureGrad(uTexture, atlasUv, dx, dy);
+
                 vec3 norm = normalize(vNormal);
                 vec3 sun = normalize(uSunDir);
                 float sunDiff = max(dot(norm, sun), 0.0) * 0.45;
@@ -923,10 +1073,18 @@ class WorldRenderer(
             }
         """.trimIndent()
 
-        /** Fast sort ascending by [ChunkMesh.sortDistSq]: insertion sort for small lists, TimSort for large. */
-        private fun sortMeshesAscendingByDistSq(list: MutableList<ChunkMesh>) {
-            if (list.size <= 32) {
-                for (i in 1 until list.size) {
+        val CHUNK_FRAGMENT_SHADER_SOURCE: String
+            get() = OPAQUE_FRAGMENT_SHADER_SOURCE
+
+        /**
+         * Allocation-free in-place sort ascending by [ChunkMesh.sortDistSq]:
+         * insertion sort for small lists (<= 32), in-place Heapsort for larger lists.
+         */
+        internal fun sortMeshesAscendingByDistSq(list: MutableList<ChunkMesh>) {
+            val n = list.size
+            if (n <= 1) return
+            if (n <= 32) {
+                for (i in 1 until n) {
                     val key = list[i]
                     val keyDist = key.sortDistSq
                     var j = i - 1
@@ -936,9 +1094,44 @@ class WorldRenderer(
                     }
                     list[j + 1] = key
                 }
-            } else {
-                list.sortBy { it.sortDistSq }
+                return
             }
+
+            // Build max-heap in place (zero allocations)
+            for (start in (n ushr 1) - 1 downTo 0) {
+                siftDownMaxHeap(list, start, n)
+            }
+            // Extract max elements into descending tail indices to produce ascending order
+            for (end in n - 1 downTo 1) {
+                val maxElem = list[0]
+                list[0] = list[end]
+                list[end] = maxElem
+                siftDownMaxHeap(list, 0, end)
+            }
+        }
+
+        private fun siftDownMaxHeap(list: MutableList<ChunkMesh>, rootIndex: Int, heapSize: Int) {
+            var root = rootIndex
+            val rootElem = list[root]
+            val rootDist = rootElem.sortDistSq
+            while (true) {
+                val left = (root shl 1) + 1
+                if (left >= heapSize) break
+                var largestChild = left
+                var largestDist = list[left].sortDistSq
+                val right = left + 1
+                if (right < heapSize) {
+                    val rightDist = list[right].sortDistSq
+                    if (rightDist > largestDist) {
+                        largestChild = right
+                        largestDist = rightDist
+                    }
+                }
+                if (rootDist >= largestDist) break
+                list[root] = list[largestChild]
+                root = largestChild
+            }
+            list[root] = rootElem
         }
     }
 }

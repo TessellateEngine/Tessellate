@@ -12,9 +12,9 @@ import javax.microedition.khronos.egl.EGLContext
 import javax.microedition.khronos.egl.EGLDisplay
 
 /**
- * Custom GLSurfaceView configured for robust OpenGL ES 3.0 runtime.
- * Implements fallback-tolerant EGL context and config selection to prevent
- * "No config chosen" or emulator-specific EGL initialization crashes.
+ * Custom GLSurfaceView configured for OpenGL ES 3.2 runtime.
+ * Requests a GLES 3.2 context (`major=3, minor=2`) and ES3 renderable config, with fallback-tolerant
+ * EGL selection to prevent "No config chosen" or emulator-specific EGL initialization crashes.
  */
 class TessellateSurfaceView @JvmOverloads constructor(
     context: Context,
@@ -24,16 +24,19 @@ class TessellateSurfaceView @JvmOverloads constructor(
     val engine = TessellateEngine(context)
 
     init {
-        // Set EGL context client version to 3 (OpenGL ES 3.0)
+        // Set EGL context client version to 3 (OpenGL ES 3.x)
         setEGLContextClientVersion(3)
 
-        // Custom resilient EGLContextFactory to ensure GLES3 context creation with error logging
+        // Custom resilient EGLContextFactory requesting OpenGL ES 3.2 with safe fallback to 3.0 / 2.0
         setEGLContextFactory(object : EGLContextFactory {
-            private val EGL_CONTEXT_CLIENT_VERSION = 0x3098
-
             override fun createContext(egl: EGL10, display: EGLDisplay, config: EGLConfig): EGLContext {
-                val attribList = intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 3, EGL10.EGL_NONE)
-                var context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, attribList)
+                val gles32Attribs = buildGles32ContextAttribs()
+                var context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, gles32Attribs)
+                if (context == null || context == EGL10.EGL_NO_CONTEXT) {
+                    Log.w(TAG, "GLES 3.2 context creation failed, falling back to GLES 3.0")
+                    val gles30Attribs = intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 3, EGL10.EGL_NONE)
+                    context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, gles30Attribs)
+                }
                 if (context == null || context == EGL10.EGL_NO_CONTEXT) {
                     Log.w(TAG, "GLES 3.0 context creation failed, attempting fallback to GLES 2.0")
                     val fallbackAttrib = intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 2, EGL10.EGL_NONE)
@@ -49,10 +52,11 @@ class TessellateSurfaceView @JvmOverloads constructor(
             }
         })
 
-        // Resilient ConfigChooser: RGBA8888 with Depth >= 16
+        // Resilient ConfigChooser: ES3 RGBA8888 with Depth >= 16
         setEGLConfigChooser(object : EGLConfigChooser {
             override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
-                val configSpec = intArrayOf(
+                val primarySpec = buildGles3ConfigSpec()
+                val rgbaDepthSpec = intArrayOf(
                     EGL10.EGL_RED_SIZE, 8,
                     EGL10.EGL_GREEN_SIZE, 8,
                     EGL10.EGL_BLUE_SIZE, 8,
@@ -65,11 +69,14 @@ class TessellateSurfaceView @JvmOverloads constructor(
                     EGL10.EGL_NONE
                 )
                 val numConfigs = IntArray(1)
-                var chosenSpec = configSpec
-                if (!egl.eglChooseConfig(display, configSpec, null, 0, numConfigs) || numConfigs[0] <= 0) {
-                    chosenSpec = fallbackSpec
-                    if (!egl.eglChooseConfig(display, fallbackSpec, null, 0, numConfigs) || numConfigs[0] <= 0) {
-                        throw IllegalStateException("No compatible EGL configs found on device")
+                var chosenSpec = primarySpec
+                if (!egl.eglChooseConfig(display, primarySpec, null, 0, numConfigs) || numConfigs[0] <= 0) {
+                    chosenSpec = rgbaDepthSpec
+                    if (!egl.eglChooseConfig(display, rgbaDepthSpec, null, 0, numConfigs) || numConfigs[0] <= 0) {
+                        chosenSpec = fallbackSpec
+                        if (!egl.eglChooseConfig(display, fallbackSpec, null, 0, numConfigs) || numConfigs[0] <= 0) {
+                            throw IllegalStateException("No compatible EGL configs found on device")
+                        }
                     }
                 }
 
@@ -107,5 +114,24 @@ class TessellateSurfaceView @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "Tessellate.SurfaceView"
+        const val EGL_CONTEXT_CLIENT_VERSION = 0x3098
+        const val EGL_CONTEXT_MINOR_VERSION_KHR = 0x30FB
+        const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
+
+        fun buildGles32ContextAttribs(): IntArray = intArrayOf(
+            EGL_CONTEXT_CLIENT_VERSION, 3,
+            EGL_CONTEXT_MINOR_VERSION_KHR, 2,
+            EGL10.EGL_NONE
+        )
+
+        fun buildGles3ConfigSpec(): IntArray = intArrayOf(
+            EGL10.EGL_RED_SIZE, 8,
+            EGL10.EGL_GREEN_SIZE, 8,
+            EGL10.EGL_BLUE_SIZE, 8,
+            EGL10.EGL_ALPHA_SIZE, 8,
+            EGL10.EGL_DEPTH_SIZE, 16,
+            EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+            EGL10.EGL_NONE
+        )
     }
 }

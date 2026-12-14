@@ -1,6 +1,8 @@
 package com.nitrous.tessellate.ui
 
-import android.opengl.GLES30
+import com.nitrous.tessellate.graphics.GlConstants
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
 import com.nitrous.tessellate.texture.HslColorUtil
@@ -16,7 +18,9 @@ import java.nio.FloatBuffer
  * per-glyph, 9-slice, and outline draw calls down to minimal GPU state changes while ensuring HSL
  * tints flush cleanly and never bleed between tool layers.
  */
-class UiBatchRenderer {
+class UiBatchRenderer(
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
+) {
 
     data class BatchRecord(
         var useTexture: Int = 0,
@@ -85,13 +89,9 @@ class UiBatchRenderer {
     fun initGl() {
         release()
 
-        val vao = IntArray(1)
-        val bufs = IntArray(2)
-        GLES30.glGenVertexArrays(1, vao, 0)
-        GLES30.glGenBuffers(2, bufs, 0)
-        vaoId = vao[0]
-        vboId = bufs[0]
-        eboId = bufs[1]
+        vaoId = graphicsBackend.createVertexArray()
+        vboId = graphicsBackend.createBuffer()
+        eboId = graphicsBackend.createBuffer()
 
         vertexBuffer = ByteBuffer.allocateDirect(MAX_QUADS * FLOATS_PER_QUAD * 4)
             .order(ByteOrder.nativeOrder())
@@ -116,39 +116,37 @@ class UiBatchRenderer {
                 position(0)
             }
 
-        GLES30.glBindVertexArray(vaoId)
+        graphicsBackend.bindVertexArray(vaoId)
 
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
-        GLES30.glBufferData(
-            GLES30.GL_ARRAY_BUFFER,
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, vboId)
+        graphicsBackend.allocateBuffer(
+            GlConstants.GL_ARRAY_BUFFER,
             MAX_QUADS * FLOATS_PER_QUAD * 4,
-            null,
-            GLES30.GL_DYNAMIC_DRAW
+            GlConstants.GL_DYNAMIC_DRAW
         )
 
-        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, eboId)
-        GLES30.glBufferData(
-            GLES30.GL_ELEMENT_ARRAY_BUFFER,
-            indices.size * 2,
+        graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId)
+        graphicsBackend.uploadBuffer(
+            GlConstants.GL_ELEMENT_ARRAY_BUFFER,
             iBuf,
-            GLES30.GL_STATIC_DRAW
+            GlConstants.GL_STATIC_DRAW
         )
 
         // Attrib 0: aPosition (vec2)
-        GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 0)
+        graphicsBackend.enableVertexAttribArray(0)
+        graphicsBackend.vertexAttribPointer(0, 2, GlConstants.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 0)
         // Attrib 1: aTexCoord (vec2)
-        GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 2 * 4)
+        graphicsBackend.enableVertexAttribArray(1)
+        graphicsBackend.vertexAttribPointer(1, 2, GlConstants.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 2 * 4)
         // Attrib 2: aColor (vec4)
-        GLES30.glEnableVertexAttribArray(2)
-        GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 4 * 4)
+        graphicsBackend.enableVertexAttribArray(2)
+        graphicsBackend.vertexAttribPointer(2, 4, GlConstants.GL_FLOAT, false, VERTEX_STRIDE_BYTES, 4 * 4)
 
-        GLES30.glBindVertexArray(0)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        graphicsBackend.bindVertexArray(0)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
 
         val vs = """
-            #version 300 es
+            #version 310 es
             layout (location = 0) in vec2 aPosition;
             layout (location = 1) in vec2 aTexCoord;
             layout (location = 2) in vec4 aColor;
@@ -166,7 +164,7 @@ class UiBatchRenderer {
 
         val fs = createFragmentShaderSource()
 
-        batchShader = Shader(vs, fs).apply {
+        batchShader = Shader(vs, fs, graphicsBackend).apply {
             compile()
         }
     }
@@ -310,26 +308,34 @@ class UiBatchRenderer {
             shader.setUniform3f("uHslShift", batchHslShiftX, batchHslShiftY, batchHslShiftZ)
 
             if (batchUseTexture == 1 && batchTextureHandle != 0) {
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, batchTextureHandle)
+                graphicsBackend.activeTexture(GlConstants.GL_TEXTURE0)
+                graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, batchTextureHandle)
                 if (batchForceNearest) {
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+                    graphicsBackend.setTextureParameteri(
+                        GlConstants.GL_TEXTURE_2D,
+                        GlConstants.GL_TEXTURE_MIN_FILTER,
+                        GlConstants.GL_NEAREST
+                    )
+                    graphicsBackend.setTextureParameteri(
+                        GlConstants.GL_TEXTURE_2D,
+                        GlConstants.GL_TEXTURE_MAG_FILTER,
+                        GlConstants.GL_NEAREST
+                    )
                 }
                 shader.setUniform1i("uTexture", 0)
             }
 
-            GLES30.glBindVertexArray(vaoId)
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
-            GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, floatCount * 4, buf)
-            GLES30.glDrawElements(
-                GLES30.GL_TRIANGLES,
+            graphicsBackend.bindVertexArray(vaoId)
+            graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, vboId)
+            graphicsBackend.uploadBufferSubData(GlConstants.GL_ARRAY_BUFFER, 0, buf)
+            graphicsBackend.drawElements(
+                GlConstants.GL_TRIANGLES,
                 activeQuadCount * INDICES_PER_QUAD,
-                GLES30.GL_UNSIGNED_SHORT,
+                GlConstants.GL_UNSIGNED_SHORT,
                 0
             )
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
-            GLES30.glBindVertexArray(0)
+            graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
+            graphicsBackend.bindVertexArray(0)
             shader.unbind()
         }
 
@@ -365,12 +371,15 @@ class UiBatchRenderer {
         batchShader?.release()
         batchShader = null
         if (vaoId != 0) {
-            GLES30.glDeleteVertexArrays(1, intArrayOf(vaoId), 0)
+            graphicsBackend.deleteVertexArray(vaoId)
             vaoId = 0
         }
-        if (vboId != 0 || eboId != 0) {
-            GLES30.glDeleteBuffers(2, intArrayOf(vboId, eboId), 0)
+        if (vboId != 0) {
+            graphicsBackend.deleteBuffer(vboId)
             vboId = 0
+        }
+        if (eboId != 0) {
+            graphicsBackend.deleteBuffer(eboId)
             eboId = 0
         }
         vertexBuffer = null
@@ -386,7 +395,7 @@ class UiBatchRenderer {
         const val INDICES_PER_QUAD = 6
 
         fun createFragmentShaderSource(): String = """
-            #version 300 es
+            #version 310 es
             precision mediump float;
 
             in vec2 vTexCoord;

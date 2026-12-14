@@ -107,7 +107,7 @@ object WorldGenRegistry {
      * - [WorldType.DEBUG]: generates a flat stone/proto-stone platform with a grid of registered blocks.
      * - [WorldType.DEFAULT]: executes all sorted Atomic Lasagna passes using [World.seed].
      */
-    fun generateChunk(chunk: Chunk, world: World) {
+    fun generateChunk(chunk: Chunk, world: World, columnContext: WorldGenColumnContext? = null) {
         RegistryBootstrap.ensureInitialized()
         when (world.session.worldType) {
             WorldType.FLAT -> generateFlatChunk(chunk)
@@ -115,7 +115,7 @@ object WorldGenRegistry {
             WorldType.DEFAULT -> {
                 val ordered = synchronized(lock) { passes.toList() }
                 for (i in 0 until ordered.size) {
-                    ordered[i].generate(chunk, world)
+                    ordered[i].generate(chunk, world, columnContext)
                 }
             }
         }

@@ -1,14 +1,17 @@
 package com.nitrous.tessellate.core
 
+import com.nitrous.tessellate.graphics.Camera
+import com.nitrous.tessellate.graphics.GraphicsBackend
+
 /**
  * High-level graphics runtime interface for Tessellate.
  * Encapsulates the graphics lifecycle and decouples game systems
  * from underlying graphics engine backends.
  */
 interface IGraphicsRuntime {
-    val backend: IRenderBackend
+    val backend: GraphicsBackend
     val texturePipeline: ITexturePipeline
-    val camera: ICamera
+    val camera: Camera
 
     fun onSurfaceCreated()
     fun onSurfaceChanged(width: Int, height: Int)
@@ -16,44 +19,6 @@ interface IGraphicsRuntime {
     fun onPause()
     fun onResume()
     fun onDestroy()
-}
-
-/**
- * Rendering backend abstraction for OpenGL ES 3.
- */
-interface IRenderBackend {
-    val apiVersion: String
-    val vendorInfo: String
-    val rendererInfo: String
-
-    fun init()
-    fun setViewport(x: Int, y: Int, width: Int, height: Int)
-    fun clear(r: Float, g: Float, b: Float, a: Float)
-    fun setDepthTest(enabled: Boolean)
-    fun setCullFace(enabled: Boolean)
-    fun setBlending(enabled: Boolean)
-    fun release()
-}
-
-/**
- * Camera interface providing view and projection transformations.
- */
-interface ICamera {
-    val viewMatrix: FloatArray
-    val projectionMatrix: FloatArray
-    val viewProjectionMatrix: FloatArray
-    var fovDegrees: Float
-    var nearPlane: Float
-    var farPlane: Float
-    var pitch: Float
-    var yaw: Float
-    var distance: Float
-
-    fun updateProjection(aspectRatio: Float)
-    fun updateView()
-    fun orbit(deltaPitch: Float, deltaYaw: Float)
-    fun zoom(deltaDistance: Float)
-    fun reset()
 }
 
 /**

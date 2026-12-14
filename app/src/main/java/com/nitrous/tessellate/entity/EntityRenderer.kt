@@ -1,9 +1,11 @@
 package com.nitrous.tessellate.entity
 
-import android.opengl.GLES30
 import com.nitrous.tessellate.core.ITexturePipeline
 import com.nitrous.tessellate.graphics.Camera3D
 import com.nitrous.tessellate.graphics.Frustum
+import com.nitrous.tessellate.graphics.GlConstants
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.item.Item
 import com.nitrous.tessellate.item.ItemRegistry
@@ -33,7 +35,9 @@ import kotlin.math.floor
  * - **Light Intended Shading:** Samples `world.getIntendedLight(pos)` and maps `(-16..+16)` into
  *   `0.0..1.0` brightness (`(light + 16) / 32`).
  */
-class EntityRenderer {
+class EntityRenderer(
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
+) {
 
     enum class FirstPersonHandMode {
         TOOL,
@@ -99,7 +103,7 @@ class EntityRenderer {
         release()
 
         val vertexSource = """
-            #version 300 es
+            #version 310 es
             layout (location = 0) in vec3 aPosition;
             layout (location = 1) in vec3 aNormal;
             layout (location = 2) in vec2 aTexCoord;
@@ -118,7 +122,7 @@ class EntityRenderer {
         val fragmentSource = createEntityFragmentShaderSource()
 
         val instancedVs = """
-            #version 300 es
+            #version 310 es
             layout (location = 0) in vec3 aPosition;
             layout (location = 1) in vec3 aNormal;
             layout (location = 2) in vec2 aTexCoord;
@@ -157,7 +161,7 @@ class EntityRenderer {
         """.trimIndent()
 
         val instancedFs = """
-            #version 300 es
+            #version 310 es
             precision mediump float;
 
             in vec2 vTexCoord;
@@ -178,24 +182,20 @@ class EntityRenderer {
             }
         """.trimIndent()
 
-        entityShader = Shader(vertexSource, fragmentSource).apply {
+        entityShader = Shader(vertexSource, fragmentSource, graphicsBackend).apply {
             compile()
         }
-        instancedShader = Shader(instancedVs, instancedFs).apply {
+        instancedShader = Shader(instancedVs, instancedFs, graphicsBackend).apply {
             compile()
         }
-        cubeMesh = VoxelMesh()
+        cubeMesh = VoxelMesh(graphicsBackend)
         initToolPlaneMesh()
     }
 
     private fun initToolPlaneMesh() {
-        val vao = IntArray(1)
-        val bufs = IntArray(2)
-        GLES30.glGenVertexArrays(1, vao, 0)
-        GLES30.glGenBuffers(2, bufs, 0)
-        toolPlaneVaoId = vao[0]
-        toolPlaneVboId = bufs[0]
-        toolPlaneEboId = bufs[1]
+        toolPlaneVaoId = graphicsBackend.createVertexArray()
+        toolPlaneVboId = graphicsBackend.createBuffer()
+        toolPlaneEboId = graphicsBackend.createBuffer()
 
         // Double-sided unit quad in XY plane (Pos vec3, Normal vec3, UV vec2)
         val vertices = floatArrayOf(
@@ -225,21 +225,21 @@ class EntityRenderer {
             .apply { put(indices); position(0) }
 
         val strideBytes = 8 * 4
-        GLES30.glBindVertexArray(toolPlaneVaoId)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, toolPlaneVboId)
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.size * 4, vBuf, GLES30.GL_STATIC_DRAW)
-        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, toolPlaneEboId)
-        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 2, iBuf, GLES30.GL_STATIC_DRAW)
+        graphicsBackend.bindVertexArray(toolPlaneVaoId)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, toolPlaneVboId)
+        graphicsBackend.uploadBuffer(GlConstants.GL_ARRAY_BUFFER, vBuf, GlConstants.GL_STATIC_DRAW)
+        graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, toolPlaneEboId)
+        graphicsBackend.uploadBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, iBuf, GlConstants.GL_STATIC_DRAW)
 
-        GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, strideBytes, 0)
-        GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, strideBytes, 3 * 4)
-        GLES30.glEnableVertexAttribArray(2)
-        GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, strideBytes, 6 * 4)
+        graphicsBackend.enableVertexAttribArray(0)
+        graphicsBackend.vertexAttribPointer(0, 3, GlConstants.GL_FLOAT, false, strideBytes, 0)
+        graphicsBackend.enableVertexAttribArray(1)
+        graphicsBackend.vertexAttribPointer(1, 3, GlConstants.GL_FLOAT, false, strideBytes, 3 * 4)
+        graphicsBackend.enableVertexAttribArray(2)
+        graphicsBackend.vertexAttribPointer(2, 2, GlConstants.GL_FLOAT, false, strideBytes, 6 * 4)
 
-        GLES30.glBindVertexArray(0)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        graphicsBackend.bindVertexArray(0)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
     }
 
     /**
@@ -484,14 +484,14 @@ class EntityRenderer {
         )
         if (totalInstances <= 0) return
 
-        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        GLES30.glDepthFunc(GLES30.GL_LEQUAL)
-        GLES30.glEnable(GLES30.GL_CULL_FACE)
-        GLES30.glFrontFace(GLES30.GL_CCW)
-        GLES30.glCullFace(GLES30.GL_BACK)
+        graphicsBackend.setDepthTest(true)
+        graphicsBackend.setDepthFunc(GlConstants.GL_LEQUAL)
+        graphicsBackend.setCullFace(true)
+        graphicsBackend.setFrontFace(GlConstants.GL_CCW)
+        graphicsBackend.setCullFaceMode(GlConstants.GL_BACK)
 
         shader.bind()
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        graphicsBackend.activeTexture(GlConstants.GL_TEXTURE0)
         shader.setUniform1i("uTexture", 0)
         shader.setUniformMatrix4fv("uViewProjMatrix", viewProjScratch)
 
@@ -502,7 +502,7 @@ class EntityRenderer {
             instanceStagingFloatBuf.put(instanceStagingArray, 0, totalFloats)
             instanceStagingFloatBuf.flip()
 
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, atlasHandle)
+            graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, atlasHandle)
             lastTextureBindCount = 1
             mesh.drawInstanced(instanceStagingFloatBuf, totalInstances)
             lastDrawCallCount = 1
@@ -530,7 +530,7 @@ class EntityRenderer {
                 instanceStagingFloatBuf.put(instanceStagingArray, floatStart, batchFloats)
                 instanceStagingFloatBuf.flip()
 
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, batchHandle)
+                graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, batchHandle)
                 bindCount++
                 mesh.drawInstanced(instanceStagingFloatBuf, batchInstances)
                 drawCalls++
@@ -575,14 +575,14 @@ class EntityRenderer {
             resolved
         }
 
-        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        GLES30.glDepthFunc(GLES30.GL_LEQUAL)
-        GLES30.glEnable(GLES30.GL_CULL_FACE)
-        GLES30.glFrontFace(GLES30.GL_CCW)
-        GLES30.glCullFace(GLES30.GL_BACK)
+        graphicsBackend.setDepthTest(true)
+        graphicsBackend.setDepthFunc(GlConstants.GL_LEQUAL)
+        graphicsBackend.setCullFace(true)
+        graphicsBackend.setFrontFace(GlConstants.GL_CCW)
+        graphicsBackend.setCullFaceMode(GlConstants.GL_BACK)
 
         shader.bind()
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        graphicsBackend.activeTexture(GlConstants.GL_TEXTURE0)
         shader.setUniform1i("uTexture", 0)
         shader.setUniform1f("uLightLevel", lightMul)
         shader.setUniform3f("uTint", spec.tintR, spec.tintG, spec.tintB)
@@ -603,11 +603,11 @@ class EntityRenderer {
                 Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
 
                 val baseHandle = texturePipeline.getTextureHandle(spec.baseTextureId)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, baseHandle)
+                graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, baseHandle)
                 shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
                 shader.setUniform3f("uHslShift", 0f, 0f, 0f)
-                GLES30.glBindVertexArray(toolPlaneVaoId)
-                GLES30.glDrawElements(GLES30.GL_TRIANGLES, 12, GLES30.GL_UNSIGNED_SHORT, 0)
+                graphicsBackend.bindVertexArray(toolPlaneVaoId)
+                graphicsBackend.drawElements(GlConstants.GL_TRIANGLES, 12, GlConstants.GL_UNSIGNED_SHORT, 0)
 
                 // 2. HSL-tinted tool head plane slightly closer to camera to prevent z-fighting
                 val headTexId = spec.headTextureId
@@ -620,12 +620,12 @@ class EntityRenderer {
                     Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
 
                     val headHandle = texturePipeline.getTextureHandle(headTexId)
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, headHandle)
+                    graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, headHandle)
                     shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
                     shader.setUniform3f("uHslShift", spec.hslShiftH, spec.hslShiftS, spec.hslShiftL)
-                    GLES30.glDrawElements(GLES30.GL_TRIANGLES, 12, GLES30.GL_UNSIGNED_SHORT, 0)
+                    graphicsBackend.drawElements(GlConstants.GL_TRIANGLES, 12, GlConstants.GL_UNSIGNED_SHORT, 0)
                 }
-                GLES30.glBindVertexArray(0)
+                graphicsBackend.bindVertexArray(0)
             }
 
             FirstPersonHandMode.BLOCK -> {
@@ -639,7 +639,7 @@ class EntityRenderer {
                     Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
 
                     val handle = texturePipeline.getTextureHandle(spec.baseTextureId)
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
+                    graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
                     shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
                     shader.setUniform3f("uHslShift", 0f, 0f, 0f)
                     mesh.drawUniformBlock(texturePipeline, shader, spec.baseTextureId, bindTexture = false)
@@ -657,7 +657,7 @@ class EntityRenderer {
                     Matrix4.multiply(mvpMatrix, projScratch, modelMatrix)
 
                     val handle = texturePipeline.getTextureHandle(spec.baseTextureId)
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
+                    graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
                     shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
                     shader.setUniform3f("uHslShift", 0f, 0f, 0f)
                     mesh.drawUniformBlock(texturePipeline, shader, spec.baseTextureId, bindTexture = false)
@@ -684,12 +684,15 @@ class EntityRenderer {
         cubeMesh?.release()
         cubeMesh = null
         if (toolPlaneVaoId != 0) {
-            GLES30.glDeleteVertexArrays(1, intArrayOf(toolPlaneVaoId), 0)
+            graphicsBackend.deleteVertexArray(toolPlaneVaoId)
             toolPlaneVaoId = 0
         }
-        if (toolPlaneVboId != 0 || toolPlaneEboId != 0) {
-            GLES30.glDeleteBuffers(2, intArrayOf(toolPlaneVboId, toolPlaneEboId), 0)
+        if (toolPlaneVboId != 0) {
+            graphicsBackend.deleteBuffer(toolPlaneVboId)
             toolPlaneVboId = 0
+        }
+        if (toolPlaneEboId != 0) {
+            graphicsBackend.deleteBuffer(toolPlaneEboId)
             toolPlaneEboId = 0
         }
     }
@@ -733,7 +736,7 @@ class EntityRenderer {
         }
 
         fun createEntityFragmentShaderSource(): String = """
-            #version 300 es
+            #version 310 es
             precision mediump float;
 
             in vec2 vTexCoord;

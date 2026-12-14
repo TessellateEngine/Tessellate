@@ -1,7 +1,6 @@
 package com.nitrous.tessellate.item
 
 import com.nitrous.tessellate.registry.ContentRegistry
-import com.nitrous.tessellate.registry.IContentRegistry
 import com.nitrous.tessellate.registry.Identifier
 import com.nitrous.tessellate.registry.Namespaces
 import com.nitrous.tessellate.registry.RegistryBootstrap
@@ -81,7 +80,7 @@ object ToolMaterialRegistry {
             return registry.size
         }
 
-    val internalRegistry: IContentRegistry<ToolMaterial>
+    val internalRegistry: ContentRegistry<ToolMaterial>
         get() {
             RegistryBootstrap.ensureInitialized()
             return registry

@@ -28,6 +28,10 @@ class SurfacePass(
 ) : WorldGenPass {
 
     override fun generate(chunk: Chunk, world: World) {
+        generate(chunk, world, null)
+    }
+
+    override fun generate(chunk: Chunk, world: World, columnContext: WorldGenColumnContext?) {
         val air = BlockType.AIR
         val baseY = chunk.chunkY * Chunk.SIZE
         if (baseY > MAX_HEIGHT) {
@@ -43,47 +47,26 @@ class SurfacePass(
 
         val baseX = chunk.chunkX * Chunk.SIZE
         val baseZ = chunk.chunkZ * Chunk.SIZE
-        var hasSky = false
-        var hasGround = false
-        val lightBuf = ByteArray(Chunk.VOLUME)
+        val useContext = columnContext != null && columnContext.matchesColumn(chunk.chunkX, chunk.chunkZ)
 
         for (lx in 0 until Chunk.SIZE) {
             val wx = baseX + lx
             for (lz in 0 until Chunk.SIZE) {
                 val wz = baseZ + lz
-                val surfaceY = computeSurfaceY(world.seed, wx, wz)
+                val surfaceY = if (useContext) {
+                    columnContext!!.getSurfaceY(lx, lz)
+                } else {
+                    computeSurfaceY(world.seed, wx, wz)
+                }
                 for (ly in 0 until Chunk.SIZE) {
                     val wy = baseY + ly
-                    val idx = (ly shl 8) or (lz shl 4) or lx
                     when {
-                        wy > surfaceY -> {
-                            chunk.setBlockRaw(lx, ly, lz, air)
-                            lightBuf[idx] = Chunk.MAX_LIGHT.toByte()
-                            hasSky = true
-                        }
-                        wy == surfaceY.toLong() -> {
-                            chunk.setBlockRaw(lx, ly, lz, grass)
-                            lightBuf[idx] = Chunk.MIN_LIGHT.toByte()
-                            hasGround = true
-                        }
-                        wy >= surfaceY - 4 -> {
-                            chunk.setBlockRaw(lx, ly, lz, dirt)
-                            lightBuf[idx] = Chunk.MIN_LIGHT.toByte()
-                            hasGround = true
-                        }
-                        else -> {
-                            lightBuf[idx] = Chunk.MIN_LIGHT.toByte()
-                            hasGround = true
-                        }
+                        wy > surfaceY -> chunk.setBlockRaw(lx, ly, lz, air)
+                        wy == surfaceY.toLong() -> chunk.setBlockRaw(lx, ly, lz, grass)
+                        wy >= surfaceY - 4 -> chunk.setBlockRaw(lx, ly, lz, dirt)
                     }
                 }
             }
-        }
-
-        when {
-            !hasGround -> chunk.markCompletelyLit()
-            !hasSky -> chunk.markCompletelyDark()
-            else -> chunk.setLightArrays(lightBuf, lightBuf)
         }
     }
 
@@ -218,6 +201,10 @@ class TreeFeaturePass(
 ) : WorldGenPass {
 
     override fun generate(chunk: Chunk, world: World) {
+        generate(chunk, world, null)
+    }
+
+    override fun generate(chunk: Chunk, world: World, columnContext: WorldGenColumnContext?) {
         val baseY = chunk.chunkY * Chunk.SIZE
         if (baseY + Chunk.SIZE - 1 < SurfacePass.MIN_HEIGHT + 1 || baseY > SurfacePass.MAX_HEIGHT + 7) {
             return
@@ -230,11 +217,18 @@ class TreeFeaturePass(
 
         val baseX = chunk.chunkX * Chunk.SIZE
         val baseZ = chunk.chunkZ * Chunk.SIZE
+        val useContext = columnContext != null && columnContext.matchesColumn(chunk.chunkX, chunk.chunkZ)
 
         // Check tree candidate root columns within horizontal canopy radius (+-1 around chunk)
         for (tx in (baseX - 1)..(baseX + Chunk.SIZE)) {
             for (tz in (baseZ - 1)..(baseZ + Chunk.SIZE)) {
-                val rootY = SurfacePass.computeSurfaceY(world.seed, tx, tz)
+                val localX = (tx - baseX).toInt()
+                val localZ = (tz - baseZ).toInt()
+                val rootY = if (useContext && localX in 0 until Chunk.SIZE && localZ in 0 until Chunk.SIZE) {
+                    columnContext!!.getSurfaceY(localX, localZ)
+                } else {
+                    SurfacePass.computeSurfaceY(world.seed, tx, tz)
+                }
 
                 // Quick vertical AABB reject: tallest tree reaches rootY + 7
                 if (rootY + 7 < baseY || rootY + 1 >= baseY + Chunk.SIZE) continue

@@ -1,6 +1,8 @@
 package com.nitrous.tessellate.desktop
 
+import com.nitrous.tessellate.desktop.graphics.DesktopGraphicsBackend
 import com.nitrous.tessellate.entity.ItemDropEntity
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.math.Vec3
 import com.nitrous.tessellate.world.BlockType
 import com.nitrous.tessellate.world.NativeBufferPool
@@ -10,6 +12,15 @@ import com.nitrous.tessellate.world.World
 fun main() {
     val testVec = Vec3(1.0, 2.0, 3.0)
     check(testVec.length() > 0.0)
+
+    val graphicsBackend: GraphicsBackend = DesktopGraphicsBackend()
+    val stubThrown = try {
+        graphicsBackend.initialize()
+        false
+    } catch (_: NotImplementedError) {
+        true
+    }
+    check(stubThrown)
 
     // Verify platform-independent TDD-022.1 systems load & execute on Desktop JVM
     val world = World(chunksX = 1, chunksY = 1, chunksZ = 1)

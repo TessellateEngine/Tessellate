@@ -297,8 +297,8 @@ class Tdd026dR8AndZeroAllocationTest {
 
             assertTrue(engine.uiRenderer.refreshThrottledHudTelemetry(force = true, sceneMode = SceneMode.WORLD))
             assertTrue(
-                "Cached RAM string must report MB telemetry, got '${engine.uiRenderer.cachedRamText}'",
-                Regex("""^RAM: \d+/\d+ MB$""").matches(engine.uiRenderer.cachedRamText)
+                "Cached RAM string must report Heap & Native MB telemetry, got '${engine.uiRenderer.cachedRamText}'",
+                Regex("""^RAM: \d+/\d+ MB \| Native: \d+ MB$""").matches(engine.uiRenderer.cachedRamText)
             )
 
             // Wait for save job and verify persistence across SettingsManager reload

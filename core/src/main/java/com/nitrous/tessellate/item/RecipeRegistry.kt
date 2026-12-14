@@ -1,7 +1,6 @@
 package com.nitrous.tessellate.item
 
 import com.nitrous.tessellate.registry.ContentRegistry
-import com.nitrous.tessellate.registry.IContentRegistry
 import com.nitrous.tessellate.registry.Identifier
 import com.nitrous.tessellate.registry.Namespaces
 import com.nitrous.tessellate.registry.RegistryBootstrap
@@ -72,7 +71,7 @@ object RecipeRegistry {
             return registry.size
         }
 
-    val internalRegistry: IContentRegistry<CraftingRecipe>
+    val internalRegistry: ContentRegistry<CraftingRecipe>
         get() {
             RegistryBootstrap.ensureInitialized()
             return registry

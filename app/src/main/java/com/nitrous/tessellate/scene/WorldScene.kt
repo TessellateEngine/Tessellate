@@ -9,6 +9,8 @@ import com.nitrous.tessellate.entity.EntityRenderer
 import com.nitrous.tessellate.entity.ItemDropEntity
 import com.nitrous.tessellate.entity.ItemDropMerger
 import com.nitrous.tessellate.graphics.Camera3D
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.input.TouchInputController
 import com.nitrous.tessellate.item.Inventory
 import com.nitrous.tessellate.item.Item
@@ -38,7 +40,9 @@ import kotlin.math.sin
  * Primary game scene coordinating first-person player physics, voxel chunk rendering,
  * raycast targeting, hardness-based block mining, block placement, and entity pickups.
  */
-class WorldScene : IGameScene {
+class WorldScene(
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
+) : IGameScene {
 
     @Volatile
     var currentSession: WorldSession? = null
@@ -64,8 +68,8 @@ class WorldScene : IGameScene {
     private var viewBobPhase: Float = 0f
     private var viewBobAmplitude: Float = 0f
 
-    val worldRenderer = WorldRenderer(world)
-    val entityRenderer = EntityRenderer()
+    val worldRenderer = WorldRenderer(world, graphicsBackend)
+    val entityRenderer = EntityRenderer(graphicsBackend)
     val player = Player()
 
     /** Currently selected item in the player's hand/hotbar */

@@ -1,6 +1,8 @@
 package com.nitrous.tessellate.world
 
-import android.opengl.GLES30
+import com.nitrous.tessellate.graphics.GlConstants
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.math.AABB
 import com.nitrous.tessellate.texture.TexturePipeline
 import java.nio.ByteBuffer
@@ -9,17 +11,18 @@ import java.nio.FloatBuffer
 import java.nio.ShortBuffer
 
 /**
- * OpenGL ES 3.0 GPU buffer container for a 16x16x16 chunk.
+ * GPU buffer container for a 16x16x16 chunk routed through [GraphicsBackend].
  *
- * Architecture (TDD-022.1):
+ * Architecture (TDD-022.1 / TDD-029):
  * - CPU geometry generation (greedy meshing + cross-models + raw [FloatArray] output) runs in
  *   `:core` via [ChunkGeometryBuilder] and [ParallelChunkMesher].
  * - Direct staging buffer pooling + 1/tick Flood GC runs in `:core` via [NativeBufferPool].
- * - [ChunkMesh] in `:app` receives raw [FloatArray] / [ShortArray] buffers and uploads them to
- *   OpenGL VBO/EBOs.
+ * - [ChunkMesh] holds raw [FloatArray] / [ShortArray] payloads and delegates GPU buffer lifecycle
+ *   and draw calls to [GraphicsBackend].
  */
 class ChunkMesh(
-    val chunk: Chunk
+    val chunk: Chunk,
+    var graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
 ) : PrebuiltChunkMesh {
     /** World-space bounding box of this 16x16x16 chunk for frustum culling. */
     val worldBounds: AABB = AABB(
@@ -48,35 +51,56 @@ class ChunkMesh(
     private var opaqueVboId: Int = 0
     private var opaqueEboId: Int = 0
 
-    // Pass 2: Transparent GPU handles
-    var transparentVaoId: Int = 0
+    // Pass 2: Cutout GPU handles (leaves, glass, cross-models)
+    var cutoutVaoId: Int = 0
         private set
-    private var transparentVboId: Int = 0
-    private var transparentEboId: Int = 0
+    private var cutoutVboId: Int = 0
+    private var cutoutEboId: Int = 0
+
+    // Pass 3: Translucent GPU handles
+    var translucentVaoId: Int = 0
+        private set
+    private var translucentVboId: Int = 0
+    private var translucentEboId: Int = 0
+
+    val transparentVaoId: Int
+        get() = if (translucentVaoId != 0) translucentVaoId else cutoutVaoId
 
     val vaoId: Int
         get() = opaqueVaoId
 
     var opaqueIndexCount: Int = 0
         private set
-    var transparentIndexCount: Int = 0
+    var cutoutIndexCount: Int = 0
         private set
+    var translucentIndexCount: Int = 0
+        private set
+    val transparentIndexCount: Int
+        get() = cutoutIndexCount + translucentIndexCount
     val indexCount: Int
-        get() = opaqueIndexCount + transparentIndexCount
+        get() = opaqueIndexCount + cutoutIndexCount + translucentIndexCount
 
     var opaqueQuadCount: Int = 0
         private set
-    var transparentQuadCount: Int = 0
+    var cutoutQuadCount: Int = 0
         private set
+    var translucentQuadCount: Int = 0
+        private set
+    val transparentQuadCount: Int
+        get() = cutoutQuadCount + translucentQuadCount
     val totalQuadCount: Int
-        get() = opaqueQuadCount + transparentQuadCount
+        get() = opaqueQuadCount + cutoutQuadCount + translucentQuadCount
 
     var opaqueFacesCount: Int = 0
         private set
-    var transparentFacesCount: Int = 0
+    var cutoutFacesCount: Int = 0
         private set
+    var translucentFacesCount: Int = 0
+        private set
+    val transparentFacesCount: Int
+        get() = cutoutFacesCount + translucentFacesCount
     val generatedFacesCount: Int
-        get() = opaqueFacesCount + transparentFacesCount
+        get() = opaqueFacesCount + cutoutFacesCount + translucentFacesCount
 
     var culledFacesCount: Int = 0
         private set
@@ -94,6 +118,11 @@ class ChunkMesh(
     private var opaqueVertexFloatLength: Int = 0
     private var opaqueIndexArrayLength: Int = 0
 
+    private var rawCutoutVertices = ChunkGeometryBuilder.EMPTY_FLOAT_ARRAY
+    private var rawCutoutIndices = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY
+    private var cutoutVertexFloatLength: Int = 0
+    private var cutoutIndexArrayLength: Int = 0
+
     private var rawTransparentVertices = ChunkGeometryBuilder.EMPTY_FLOAT_ARRAY
     private var rawTransparentIndices = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY
     private var transparentVertexFloatLength: Int = 0
@@ -105,95 +134,122 @@ class ChunkMesh(
     val hasOpaqueGpuBuffers: Boolean
         get() = opaqueVaoId != 0 || opaqueVboId != 0 || opaqueEboId != 0
 
+    val hasCutoutGpuBuffers: Boolean
+        get() = cutoutVaoId != 0 || cutoutVboId != 0 || cutoutEboId != 0
+
+    val hasTranslucentGpuBuffers: Boolean
+        get() = translucentVaoId != 0 || translucentVboId != 0 || translucentEboId != 0
+
     val hasTransparentGpuBuffers: Boolean
-        get() = transparentVaoId != 0 || transparentVboId != 0 || transparentEboId != 0
+        get() = hasCutoutGpuBuffers || hasTranslucentGpuBuffers
 
     val hasAllocatedGpuBuffers: Boolean
-        get() = hasOpaqueGpuBuffers || hasTransparentGpuBuffers
+        get() = hasOpaqueGpuBuffers || hasCutoutGpuBuffers || hasTranslucentGpuBuffers
 
     val hasTrimmedCpuArrays: Boolean
         get() = rawOpaqueVertices.isEmpty() &&
             rawOpaqueIndices.isEmpty() &&
+            rawCutoutVertices.isEmpty() &&
+            rawCutoutIndices.isEmpty() &&
             rawTransparentVertices.isEmpty() &&
             rawTransparentIndices.isEmpty()
 
-    private val glHandleScratch = IntArray(2)
-
     fun initGl() {
         if (chunk.isEmpty) return
-        if (opaqueIndexCount > 0) {
-            initOpaqueGl()
-        }
-        if (transparentIndexCount > 0) {
-            initTransparentGl()
-        }
+        if (opaqueIndexCount > 0) initOpaqueGl()
+        if (cutoutIndexCount > 0) initCutoutGl()
+        if (translucentIndexCount > 0) initTranslucentGl()
     }
 
     private fun initOpaqueGl() {
         if (opaqueVaoId == 0) {
-            GLES30.glGenVertexArrays(1, glHandleScratch, 0)
-            val allocatedVao = glHandleScratch[0]
-            GLES30.glGenBuffers(2, glHandleScratch, 0)
-            opaqueVaoId = allocatedVao
-            opaqueVboId = glHandleScratch[0]
-            opaqueEboId = glHandleScratch[1]
+            opaqueVaoId = graphicsBackend.createVertexArray()
+            opaqueVboId = graphicsBackend.createBuffer()
+            opaqueEboId = graphicsBackend.createBuffer()
             configureVao(opaqueVaoId, opaqueVboId, opaqueEboId)
         }
     }
 
-    private fun initTransparentGl() {
-        if (transparentVaoId == 0) {
-            GLES30.glGenVertexArrays(1, glHandleScratch, 0)
-            val allocatedVao = glHandleScratch[0]
-            GLES30.glGenBuffers(2, glHandleScratch, 0)
-            transparentVaoId = allocatedVao
-            transparentVboId = glHandleScratch[0]
-            transparentEboId = glHandleScratch[1]
-            configureVao(transparentVaoId, transparentVboId, transparentEboId)
+    private fun initCutoutGl() {
+        if (cutoutVaoId == 0) {
+            cutoutVaoId = graphicsBackend.createVertexArray()
+            cutoutVboId = graphicsBackend.createBuffer()
+            cutoutEboId = graphicsBackend.createBuffer()
+            configureVao(cutoutVaoId, cutoutVboId, cutoutEboId)
+        }
+    }
+
+    private fun initTranslucentGl() {
+        if (translucentVaoId == 0) {
+            translucentVaoId = graphicsBackend.createVertexArray()
+            translucentVboId = graphicsBackend.createBuffer()
+            translucentEboId = graphicsBackend.createBuffer()
+            configureVao(translucentVaoId, translucentVboId, translucentEboId)
         }
     }
 
     private fun releaseOpaqueGl() {
         if (opaqueVaoId != 0) {
-            glHandleScratch[0] = opaqueVaoId
-            GLES30.glDeleteVertexArrays(1, glHandleScratch, 0)
+            graphicsBackend.deleteVertexArray(opaqueVaoId)
             opaqueVaoId = 0
         }
-        if (opaqueVboId != 0 || opaqueEboId != 0) {
-            glHandleScratch[0] = opaqueVboId
-            glHandleScratch[1] = opaqueEboId
-            GLES30.glDeleteBuffers(2, glHandleScratch, 0)
+        if (opaqueVboId != 0) {
+            graphicsBackend.deleteBuffer(opaqueVboId)
             opaqueVboId = 0
+        }
+        if (opaqueEboId != 0) {
+            graphicsBackend.deleteBuffer(opaqueEboId)
             opaqueEboId = 0
         }
     }
 
-    private fun releaseTransparentGl() {
-        if (transparentVaoId != 0) {
-            glHandleScratch[0] = transparentVaoId
-            GLES30.glDeleteVertexArrays(1, glHandleScratch, 0)
-            transparentVaoId = 0
+    private fun releaseCutoutGl() {
+        if (cutoutVaoId != 0) {
+            graphicsBackend.deleteVertexArray(cutoutVaoId)
+            cutoutVaoId = 0
         }
-        if (transparentVboId != 0 || transparentEboId != 0) {
-            glHandleScratch[0] = transparentVboId
-            glHandleScratch[1] = transparentEboId
-            GLES30.glDeleteBuffers(2, glHandleScratch, 0)
-            transparentVboId = 0
-            transparentEboId = 0
+        if (cutoutVboId != 0) {
+            graphicsBackend.deleteBuffer(cutoutVboId)
+            cutoutVboId = 0
+        }
+        if (cutoutEboId != 0) {
+            graphicsBackend.deleteBuffer(cutoutEboId)
+            cutoutEboId = 0
+        }
+    }
+
+    private fun releaseTranslucentGl() {
+        if (translucentVaoId != 0) {
+            graphicsBackend.deleteVertexArray(translucentVaoId)
+            translucentVaoId = 0
+        }
+        if (translucentVboId != 0) {
+            graphicsBackend.deleteBuffer(translucentVboId)
+            translucentVboId = 0
+        }
+        if (translucentEboId != 0) {
+            graphicsBackend.deleteBuffer(translucentEboId)
+            translucentEboId = 0
         }
     }
 
     private fun configureVao(vao: Int, vbo: Int, ebo: Int) {
-        GLES30.glBindVertexArray(vao)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
-        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ebo)
+        graphicsBackend.bindVertexArray(vao)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, vbo)
+        graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, ebo)
 
         // Single 12-byte packed uvec3 attribute (fed as 3 raw floats / 12 bytes)
-        GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribIPointer(0, FLOATS_PER_VERTEX, GLES30.GL_UNSIGNED_INT, VERTEX_STRIDE_BYTES, 0)
+        graphicsBackend.enableVertexAttribArray(0)
+        graphicsBackend.vertexAttribIPointer(
+            0,
+            FLOATS_PER_VERTEX,
+            GlConstants.GL_UNSIGNED_INT,
+            VERTEX_STRIDE_BYTES,
+            0
+        )
 
-        GLES30.glBindVertexArray(0)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        graphicsBackend.bindVertexArray(0)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
     }
 
     /**
@@ -214,7 +270,7 @@ class ChunkMesh(
         if (texturePipeline != null) {
             lastTexturePipeline = texturePipeline
         }
-        val hadGeometry = opaqueIndexCount > 0 || transparentIndexCount > 0
+        val hadGeometry = opaqueIndexCount > 0 || cutoutIndexCount > 0 || translucentIndexCount > 0
 
         rawOpaqueVertices = output.opaqueVertices
         opaqueVertexFloatLength = output.opaqueVertexFloatLength
@@ -224,27 +280,48 @@ class ChunkMesh(
         opaqueQuadCount = output.opaqueQuadCount
         opaqueFacesCount = output.opaqueFacesCount
 
+        rawCutoutVertices = output.cutoutVertices
+        cutoutVertexFloatLength = output.cutoutVertexFloatLength
+        rawCutoutIndices = output.cutoutIndices
+        cutoutIndexArrayLength = output.cutoutIndexLength
+        cutoutIndexCount = output.cutoutIndexLength
+        cutoutQuadCount = output.cutoutQuadCount
+        cutoutFacesCount = output.cutoutFacesCount
+
         rawTransparentVertices = output.transparentVertices
         transparentVertexFloatLength = output.transparentVertexFloatLength
         rawTransparentIndices = output.transparentIndices
         transparentIndexArrayLength = output.transparentIndexLength
-        transparentIndexCount = output.transparentIndexLength
-        transparentQuadCount = output.transparentQuadCount
-        transparentFacesCount = output.transparentFacesCount
+        translucentIndexCount = output.transparentIndexLength
+        translucentQuadCount = output.transparentQuadCount
+        translucentFacesCount = output.transparentFacesCount
 
         culledFacesCount = output.culledFacesCount
         rebuildCount++
-        hasPendingGpuUpload = (opaqueIndexCount > 0 || transparentIndexCount > 0 || hadGeometry)
+        hasPendingGpuUpload = (opaqueIndexCount > 0 || cutoutIndexCount > 0 || translucentIndexCount > 0 || hadGeometry)
     }
 
     /**
      * Returns a snapshot of generated (u, v) atlas pairs from current CPU vertex [FloatArray] data.
      */
     fun getGeneratedUvs(transparentPass: Boolean): List<Pair<Float, Float>> {
-        val arr = if (transparentPass) rawTransparentVertices else rawOpaqueVertices
-        val floatLen = if (transparentPass) transparentVertexFloatLength else opaqueVertexFloatLength
         val pipeline = lastTexturePipeline
-        val result = ArrayList<Pair<Float, Float>>(floatLen / FLOATS_PER_VERTEX)
+        val result = ArrayList<Pair<Float, Float>>()
+        if (!transparentPass) {
+            appendDecodedUvs(rawOpaqueVertices, opaqueVertexFloatLength, pipeline, result)
+        } else {
+            appendDecodedUvs(rawCutoutVertices, cutoutVertexFloatLength, pipeline, result)
+            appendDecodedUvs(rawTransparentVertices, transparentVertexFloatLength, pipeline, result)
+        }
+        return result
+    }
+
+    private fun appendDecodedUvs(
+        arr: FloatArray,
+        floatLen: Int,
+        pipeline: TexturePipeline?,
+        out: MutableList<Pair<Float, Float>>
+    ) {
         var i = 0
         while (i + 2 < floatLen) {
             val w1 = arr[i + 1].toRawBits()
@@ -258,33 +335,43 @@ class ChunkMesh(
                 val vNorm = tileV.toFloat().coerceIn(0f, 1f)
                 val u = rect.uMin + (rect.uMax - rect.uMin) * uNorm
                 val v = rect.vMin + (rect.vMax - rect.vMin) * vNorm
-                result.add(Pair(u, v))
+                out.add(Pair(u, v))
             } else {
-                result.add(Pair(tileU.toFloat(), tileV.toFloat()))
+                out.add(Pair(tileU.toFloat(), tileV.toFloat()))
             }
             i += FLOATS_PER_VERTEX
         }
-        return result
     }
 
     /**
      * Returns a snapshot of decoded `(r, g, b)` vertex tint colors from current CPU vertex data.
      */
     fun getGeneratedVertexColors(transparentPass: Boolean = false): List<Triple<Float, Float, Float>> {
-        val arr = if (transparentPass) rawTransparentVertices else rawOpaqueVertices
-        val floatLen = if (transparentPass) transparentVertexFloatLength else opaqueVertexFloatLength
-        val result = ArrayList<Triple<Float, Float, Float>>(floatLen / FLOATS_PER_VERTEX)
-        var i = 0
-        while (i + 2 < floatLen) {
-            val w2 = arr[i + 2].toRawBits()
-            result.add(ChunkGeometryBuilder.decodeVertexColor(w2))
-            i += FLOATS_PER_VERTEX
+        val result = ArrayList<Triple<Float, Float, Float>>()
+        if (!transparentPass) {
+            appendDecodedColors(rawOpaqueVertices, opaqueVertexFloatLength, result)
+        } else {
+            appendDecodedColors(rawCutoutVertices, cutoutVertexFloatLength, result)
+            appendDecodedColors(rawTransparentVertices, transparentVertexFloatLength, result)
         }
         return result
     }
 
+    private fun appendDecodedColors(
+        arr: FloatArray,
+        floatLen: Int,
+        out: MutableList<Triple<Float, Float, Float>>
+    ) {
+        var i = 0
+        while (i + 2 < floatLen) {
+            val w2 = arr[i + 2].toRawBits()
+            out.add(ChunkGeometryBuilder.decodeVertexColor(w2))
+            i += FLOATS_PER_VERTEX
+        }
+    }
+
     /**
-     * Uploads raw [FloatArray] / [ShortArray] mesh buffers to OpenGL ES 3.0 VBO/EBOs.
+     * Uploads raw [FloatArray] / [ShortArray] mesh buffers to OpenGL ES 3.2 VBO/EBOs.
      * `:core`'s [NativeBufferPool] owns DirectByteBuffer staging and 1/tick Flood GC lifecycle;
      * `:app` strictly binds buffers to OpenGL.
      */
@@ -312,14 +399,34 @@ class ChunkMesh(
             releaseOpaqueGl()
         }
 
-        if (transparentIndexCount > 0 && transparentVertexFloatLength > 0) {
-            if (transparentVaoId == 0) {
-                initTransparentGl()
+        if (cutoutIndexCount > 0 && cutoutVertexFloatLength > 0) {
+            if (cutoutVaoId == 0) {
+                initCutoutGl()
             }
-            if (transparentVboId != 0 && transparentEboId != 0) {
+            if (cutoutVboId != 0 && cutoutEboId != 0) {
                 uploadPassToGpu(
-                    vboId = transparentVboId,
-                    eboId = transparentEboId,
+                    vboId = cutoutVboId,
+                    eboId = cutoutEboId,
+                    vertices = rawCutoutVertices,
+                    vertexFloatLength = cutoutVertexFloatLength,
+                    indices = rawCutoutIndices,
+                    indexLength = cutoutIndexArrayLength,
+                    bufferPool = bufferPool,
+                    currentFrameIndex = currentFrameIndex
+                )
+            }
+        } else if (hasCutoutGpuBuffers) {
+            releaseCutoutGl()
+        }
+
+        if (translucentIndexCount > 0 && transparentVertexFloatLength > 0) {
+            if (translucentVaoId == 0) {
+                initTranslucentGl()
+            }
+            if (translucentVboId != 0 && translucentEboId != 0) {
+                uploadPassToGpu(
+                    vboId = translucentVboId,
+                    eboId = translucentEboId,
                     vertices = rawTransparentVertices,
                     vertexFloatLength = transparentVertexFloatLength,
                     indices = rawTransparentIndices,
@@ -328,8 +435,8 @@ class ChunkMesh(
                     currentFrameIndex = currentFrameIndex
                 )
             }
-        } else if (hasTransparentGpuBuffers) {
-            releaseTransparentGl()
+        } else if (hasTranslucentGpuBuffers) {
+            releaseTranslucentGl()
         }
 
         trimCpuArrays()
@@ -341,6 +448,11 @@ class ChunkMesh(
         rawOpaqueIndices = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY
         opaqueVertexFloatLength = 0
         opaqueIndexArrayLength = 0
+
+        rawCutoutVertices = ChunkGeometryBuilder.EMPTY_FLOAT_ARRAY
+        rawCutoutIndices = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY
+        cutoutVertexFloatLength = 0
+        cutoutIndexArrayLength = 0
 
         rawTransparentVertices = ChunkGeometryBuilder.EMPTY_FLOAT_ARRAY
         rawTransparentIndices = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY
@@ -376,67 +488,84 @@ class ChunkMesh(
         val vBytes = vertexFloatLength * 4
         val pooledV = bufferPool?.borrowAndStageFloats(vertices, vertexFloatLength)
         if (pooledV != null) {
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
-            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vBytes, pooledV, GLES30.GL_STATIC_DRAW)
+            graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, vboId)
+            graphicsBackend.uploadBuffer(GlConstants.GL_ARRAY_BUFFER, pooledV, GlConstants.GL_STATIC_DRAW)
             bufferPool.markUploaded(pooledV, currentFrameIndex)
         } else {
             val vBuf = staging.ensureVertexBuffer(vBytes)
             vBuf.clear()
             vBuf.put(vertices, 0, vertexFloatLength)
             vBuf.flip()
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
-            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vBytes, vBuf, GLES30.GL_STATIC_DRAW)
+            graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, vboId)
+            graphicsBackend.uploadBuffer(GlConstants.GL_ARRAY_BUFFER, vBuf, GlConstants.GL_STATIC_DRAW)
         }
 
         val iBytes = indexLength * 2
         val pooledI = bufferPool?.borrowAndStageShorts(indices, indexLength)
         if (pooledI != null) {
-            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, eboId)
-            GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, iBytes, pooledI, GLES30.GL_STATIC_DRAW)
+            graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId)
+            graphicsBackend.uploadBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, pooledI, GlConstants.GL_STATIC_DRAW)
             bufferPool.markUploaded(pooledI, currentFrameIndex)
         } else {
             val iBuf = staging.ensureIndexBuffer(iBytes)
             iBuf.clear()
             iBuf.put(indices, 0, indexLength)
             iBuf.flip()
-            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, eboId)
-            GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, iBytes, iBuf, GLES30.GL_STATIC_DRAW)
+            graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId)
+            graphicsBackend.uploadBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, iBuf, GlConstants.GL_STATIC_DRAW)
         }
 
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
-        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
+        graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, 0)
     }
 
     fun renderOpaque() {
         if (opaqueIndexCount <= 0 || opaqueVaoId == 0) return
-        GLES30.glBindVertexArray(opaqueVaoId)
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, opaqueIndexCount, GLES30.GL_UNSIGNED_SHORT, 0)
-        GLES30.glBindVertexArray(0)
+        graphicsBackend.bindVertexArray(opaqueVaoId)
+        graphicsBackend.drawElements(GlConstants.GL_TRIANGLES, opaqueIndexCount, GlConstants.GL_UNSIGNED_SHORT, 0)
+        graphicsBackend.bindVertexArray(0)
+    }
+
+    fun renderCutout() {
+        if (cutoutIndexCount <= 0 || cutoutVaoId == 0) return
+        graphicsBackend.bindVertexArray(cutoutVaoId)
+        graphicsBackend.drawElements(GlConstants.GL_TRIANGLES, cutoutIndexCount, GlConstants.GL_UNSIGNED_SHORT, 0)
+        graphicsBackend.bindVertexArray(0)
+    }
+
+    fun renderTranslucent() {
+        if (translucentIndexCount <= 0 || translucentVaoId == 0) return
+        graphicsBackend.bindVertexArray(translucentVaoId)
+        graphicsBackend.drawElements(GlConstants.GL_TRIANGLES, translucentIndexCount, GlConstants.GL_UNSIGNED_SHORT, 0)
+        graphicsBackend.bindVertexArray(0)
     }
 
     fun renderTransparent() {
-        if (transparentIndexCount <= 0 || transparentVaoId == 0) return
-        GLES30.glBindVertexArray(transparentVaoId)
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, transparentIndexCount, GLES30.GL_UNSIGNED_SHORT, 0)
-        GLES30.glBindVertexArray(0)
+        renderCutout()
+        renderTranslucent()
     }
 
     fun render() {
         renderOpaque()
-        renderTransparent()
+        renderCutout()
+        renderTranslucent()
     }
 
     fun release() {
         releaseOpaqueGl()
-        releaseTransparentGl()
+        releaseCutoutGl()
+        releaseTranslucentGl()
         trimCpuArrays()
 
         opaqueIndexCount = 0
-        transparentIndexCount = 0
+        cutoutIndexCount = 0
+        translucentIndexCount = 0
         opaqueQuadCount = 0
-        transparentQuadCount = 0
+        cutoutQuadCount = 0
+        translucentQuadCount = 0
         opaqueFacesCount = 0
-        transparentFacesCount = 0
+        cutoutFacesCount = 0
+        translucentFacesCount = 0
     }
 
     private class StagingScratch {

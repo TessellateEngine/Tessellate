@@ -7,14 +7,16 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.opengl.GLES30
-import android.opengl.GLUtils
 import android.os.SystemClock
 import android.view.MotionEvent
 import com.nitrous.tessellate.core.AppState
 import com.nitrous.tessellate.core.IGraphicsRuntime
 import com.nitrous.tessellate.core.SceneMode
 import com.nitrous.tessellate.core.TessellateEngine
+import com.nitrous.tessellate.graphics.BitmapTextureHelper
+import com.nitrous.tessellate.graphics.GlConstants
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
 import com.nitrous.tessellate.item.Inventory
@@ -23,6 +25,9 @@ import com.nitrous.tessellate.item.ItemType
 import com.nitrous.tessellate.texture.HslColorUtil
 import com.nitrous.tessellate.texture.TextureConstants
 import com.nitrous.tessellate.texture.TexturePipeline
+import com.nitrous.tessellate.ui.model.ButtonUiLayout
+import com.nitrous.tessellate.ui.model.UiLayoutConfig
+import com.nitrous.tessellate.ui.model.UiUvRect
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -35,7 +40,8 @@ import kotlin.math.roundToInt
  */
 class TexturedUiRenderer(
     private val context: Context,
-    private val engine: TessellateEngine
+    private val engine: TessellateEngine,
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
 ) {
 
     private var uiShader: Shader? = null
@@ -54,8 +60,8 @@ class TexturedUiRenderer(
         private set
 
     // Data-driven crisp bitmap font renderer (loads textures/UI_font.json + UI_font_ascii.png)
-    val bitmapFontRenderer = BitmapFontRenderer(context)
-    val uiBatchRenderer = UiBatchRenderer()
+    val bitmapFontRenderer = BitmapFontRenderer(context, graphicsBackend)
+    val uiBatchRenderer = UiBatchRenderer(graphicsBackend)
 
     // Settings screen UI & persistence wiring
     val settingsScreen = SettingsScreen(engine)
@@ -120,6 +126,7 @@ class TexturedUiRenderer(
     // Dynamic HUD canvas & GL texture (compact landscape size)
     private var hudBitmap: Bitmap? = null
     private var hudCanvas: Canvas? = null
+    private var hudPixelBuffer: ByteBuffer? = null
     private var hudTextureHandle: Int = 0
     private var hudTextureAllocated: Boolean = false
     private val hudWidth: Int = 600
@@ -141,7 +148,7 @@ class TexturedUiRenderer(
     var cachedCoordText: String = "XYZ: 0.0, 0.0, 0.0"
         private set
     @Volatile
-    var cachedRamText: String = "RAM: 0/0 MB"
+    var cachedRamText: String = "RAM: 0/0 MB | Native: 0 MB"
         private set
     @Volatile
     var cachedProfilerText: String = ""
@@ -294,13 +301,8 @@ class TexturedUiRenderer(
         release()
         reloadUiLayout()
 
-        val vao = IntArray(1)
-        val vbo = IntArray(1)
-        GLES30.glGenVertexArrays(1, vao, 0)
-        GLES30.glGenBuffers(1, vbo, 0)
-
-        quadVaoId = vao[0]
-        quadVboId = vbo[0]
+        quadVaoId = graphicsBackend.createVertexArray()
+        quadVboId = graphicsBackend.createBuffer()
 
         // Unit quad: [0, 1] x [0, 1]
         val quadVertices = floatArrayOf(
@@ -320,21 +322,21 @@ class TexturedUiRenderer(
                 position(0)
             }
 
-        GLES30.glBindVertexArray(quadVaoId)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, quadVboId)
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quadVertices.size * 4, buffer, GLES30.GL_STATIC_DRAW)
+        graphicsBackend.bindVertexArray(quadVaoId)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, quadVboId)
+        graphicsBackend.uploadBuffer(GlConstants.GL_ARRAY_BUFFER, buffer, GlConstants.GL_STATIC_DRAW)
 
-        GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 4 * 4, 0)
+        graphicsBackend.enableVertexAttribArray(0)
+        graphicsBackend.vertexAttribPointer(0, 2, GlConstants.GL_FLOAT, false, 4 * 4, 0)
 
-        GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 4 * 4, 2 * 4)
+        graphicsBackend.enableVertexAttribArray(1)
+        graphicsBackend.vertexAttribPointer(1, 2, GlConstants.GL_FLOAT, false, 4 * 4, 2 * 4)
 
-        GLES30.glBindVertexArray(0)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        graphicsBackend.bindVertexArray(0)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
 
         val vertexSource = """
-            #version 300 es
+            #version 310 es
             layout (location = 0) in vec2 aPosition;
             layout (location = 1) in vec2 aTexCoord;
 
@@ -349,7 +351,7 @@ class TexturedUiRenderer(
         """.trimIndent()
 
         val fragmentSource = """
-            #version 300 es
+            #version 310 es
             precision mediump float;
 
             in vec2 vTexCoord;
@@ -380,7 +382,7 @@ class TexturedUiRenderer(
             }
         """.trimIndent()
 
-        uiShader = Shader(vertexSource, fragmentSource).apply {
+        uiShader = Shader(vertexSource, fragmentSource, graphicsBackend).apply {
             compile()
         }
 
@@ -391,15 +393,29 @@ class TexturedUiRenderer(
     }
 
     private fun initHudTexture() {
-        val tex = IntArray(1)
-        GLES30.glGenTextures(1, tex, 0)
-        hudTextureHandle = tex[0]
+        hudTextureHandle = graphicsBackend.createTexture()
 
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hudTextureHandle)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, hudTextureHandle)
+        graphicsBackend.setTextureParameteri(
+            GlConstants.GL_TEXTURE_2D,
+            GlConstants.GL_TEXTURE_MIN_FILTER,
+            GlConstants.GL_NEAREST
+        )
+        graphicsBackend.setTextureParameteri(
+            GlConstants.GL_TEXTURE_2D,
+            GlConstants.GL_TEXTURE_MAG_FILTER,
+            GlConstants.GL_NEAREST
+        )
+        graphicsBackend.setTextureParameteri(
+            GlConstants.GL_TEXTURE_2D,
+            GlConstants.GL_TEXTURE_WRAP_S,
+            GlConstants.GL_CLAMP_TO_EDGE
+        )
+        graphicsBackend.setTextureParameteri(
+            GlConstants.GL_TEXTURE_2D,
+            GlConstants.GL_TEXTURE_WRAP_T,
+            GlConstants.GL_CLAMP_TO_EDGE
+        )
 
         if (hudBitmap == null || hudBitmap?.isRecycled == true) {
             hudBitmap = Bitmap.createBitmap(hudWidth, hudHeight, Bitmap.Config.ARGB_8888)
@@ -409,7 +425,7 @@ class TexturedUiRenderer(
         refreshThrottledHudTelemetry(force = true, sceneMode = engine.currentSceneMode)
         hudBitmapDirty = false
         updateHudBitmap(engine.currentSceneMode)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
     }
 
     fun invalidateHud() {
@@ -459,11 +475,9 @@ class TexturedUiRenderer(
         }
 
         if (showRamUsage) {
-            val rt = Runtime.getRuntime()
-            val usedMb = ((rt.totalMemory() - rt.freeMemory()) / BYTES_PER_MIB).coerceAtLeast(0L)
-            val maxMb = (rt.maxMemory() / BYTES_PER_MIB).coerceAtLeast(1L)
+            engine.memoryProfiler.sampleIfDue(nowMs = nowMs)
             sb.setLength(0)
-            sb.append("RAM: ").append(usedMb).append('/').append(maxMb).append(" MB")
+            engine.memoryProfiler.appendHudRamText(sb)
             cachedRamText = sb.toString()
         }
 
@@ -834,7 +848,7 @@ class TexturedUiRenderer(
 
         uiBatchRenderer.endFrame()
         shader.unbind()
-        GLES30.glBindVertexArray(0)
+        graphicsBackend.bindVertexArray(0)
     }
 
     private fun renderMainMenu(shader: Shader, pipeline: com.nitrous.tessellate.core.ITexturePipeline) {
@@ -1088,20 +1102,34 @@ class TexturedUiRenderer(
             return 0
         }
 
-        val tex = IntArray(1)
-        GLES30.glGenTextures(1, tex, 0)
-        val handle = tex[0]
+        val handle = graphicsBackend.createTexture()
         if (handle == 0) {
             bmp.recycle()
             return 0
         }
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
+        graphicsBackend.setTextureParameteri(
+            GlConstants.GL_TEXTURE_2D,
+            GlConstants.GL_TEXTURE_MIN_FILTER,
+            GlConstants.GL_NEAREST
+        )
+        graphicsBackend.setTextureParameteri(
+            GlConstants.GL_TEXTURE_2D,
+            GlConstants.GL_TEXTURE_MAG_FILTER,
+            GlConstants.GL_NEAREST
+        )
+        graphicsBackend.setTextureParameteri(
+            GlConstants.GL_TEXTURE_2D,
+            GlConstants.GL_TEXTURE_WRAP_S,
+            GlConstants.GL_CLAMP_TO_EDGE
+        )
+        graphicsBackend.setTextureParameteri(
+            GlConstants.GL_TEXTURE_2D,
+            GlConstants.GL_TEXTURE_WRAP_T,
+            GlConstants.GL_CLAMP_TO_EDGE
+        )
+        BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bmp)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
         bmp.recycle()
 
         modIconTextureHandles[modId] = handle
@@ -2042,14 +2070,20 @@ class TexturedUiRenderer(
             }
         }
 
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hudTextureHandle)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, hudTextureHandle)
         if (!hudTextureAllocated) {
-            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
+            hudPixelBuffer = BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bmp, hudPixelBuffer)
             hudTextureAllocated = true
         } else {
-            GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, bmp)
+            hudPixelBuffer = BitmapTextureHelper.uploadBitmapSubImage2D(
+                backend = graphicsBackend,
+                bitmap = bmp,
+                xOffset = 0,
+                yOffset = 0,
+                reuseBuffer = hudPixelBuffer
+            )
         }
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
     }
 
     private fun drawQuad(
@@ -2074,8 +2108,8 @@ class TexturedUiRenderer(
         shader.setUniform1i("uWhiteOverlay", 0)
         shader.setUniform3f("uHslShift", 0f, 0f, 0f)
 
-        GLES30.glBindVertexArray(quadVaoId)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
+        graphicsBackend.bindVertexArray(quadVaoId)
+        graphicsBackend.drawArrays(GlConstants.GL_TRIANGLES, 0, 6)
     }
 
     private fun drawOutline(
@@ -2148,16 +2182,24 @@ class TexturedUiRenderer(
         shader.setUniform1i("uWhiteOverlay", if (whiteOverlay) 1 else 0)
         shader.setUniform3f("uHslShift", hslShiftH, hslShiftS, hslShiftL)
 
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureHandle)
+        graphicsBackend.activeTexture(GlConstants.GL_TEXTURE0)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, textureHandle)
         if (forceNearest) {
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+            graphicsBackend.setTextureParameteri(
+                GlConstants.GL_TEXTURE_2D,
+                GlConstants.GL_TEXTURE_MIN_FILTER,
+                GlConstants.GL_NEAREST
+            )
+            graphicsBackend.setTextureParameteri(
+                GlConstants.GL_TEXTURE_2D,
+                GlConstants.GL_TEXTURE_MAG_FILTER,
+                GlConstants.GL_NEAREST
+            )
         }
         shader.setUniform1i("uTexture", 0)
 
-        GLES30.glBindVertexArray(quadVaoId)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
+        graphicsBackend.bindVertexArray(quadVaoId)
+        graphicsBackend.drawArrays(GlConstants.GL_TRIANGLES, 0, 6)
     }
 
     fun onInventoryTouchEvent(event: MotionEvent): Boolean {
@@ -2317,31 +2359,30 @@ class TexturedUiRenderer(
         bitmapFontRenderer.release()
 
         if (quadVaoId != 0) {
-            val vaoArr = intArrayOf(quadVaoId)
-            GLES30.glDeleteVertexArrays(1, vaoArr, 0)
+            graphicsBackend.deleteVertexArray(quadVaoId)
             quadVaoId = 0
         }
 
         if (quadVboId != 0) {
-            val vboArr = intArrayOf(quadVboId)
-            GLES30.glDeleteBuffers(1, vboArr, 0)
+            graphicsBackend.deleteBuffer(quadVboId)
             quadVboId = 0
         }
 
         if (hudTextureHandle != 0) {
-            val texArr = intArrayOf(hudTextureHandle)
-            GLES30.glDeleteTextures(1, texArr, 0)
+            graphicsBackend.deleteTexture(hudTextureHandle)
             hudTextureHandle = 0
             hudTextureAllocated = false
         }
 
         if (modIconTextureHandles.isNotEmpty()) {
-            val arr = modIconTextureHandles.values.toIntArray()
-            GLES30.glDeleteTextures(arr.size, arr, 0)
+            for (handle in modIconTextureHandles.values) {
+                graphicsBackend.deleteTexture(handle)
+            }
             modIconTextureHandles.clear()
         }
         modIconFailedIds.clear()
 
+        hudPixelBuffer = null
         hudCanvas = null
         hudBitmap?.let { if (!it.isRecycled) it.recycle() }
         hudBitmap = null
