@@ -27,7 +27,8 @@ class TessellateIoLib(
     private val baseFilesDir: JFile,
     private val internalFilesDir: JFile,
     private val modsDir: JFile,
-    private val hasCapability: (String) -> Boolean
+    private val hasCapability: (String) -> Boolean,
+    private val authorizer: ModFilesystemAuthorizer = ModFilesystemAuthorizer(baseFilesDir, internalFilesDir, modsDir)
 ) : IoLib() {
 
     private val modSandboxDir: JFile = JFile(modsDir, modId)
@@ -59,29 +60,47 @@ class TessellateIoLib(
         updateMode: Boolean,
         binaryMode: Boolean
     ): File {
-        val hasFilesIo = hasCapability(ModCapabilities.FILES_IO)
-        val hasOtherMods = hasCapability(ModCapabilities.FILES_IO_OTHERMODS)
-        val hasExtra = hasCapability(ModCapabilities.FILES_IO_EXTRA)
-        val hasSymlinks = hasCapability(ModCapabilities.FILES_IO_SYMLINKS)
+        val isReadOnly = readMode && !appendMode && !updateMode
+        val prelimOp = if (isReadOnly) ModFsOperation.READ else ModFsOperation.WRITE
 
-        if (!hasFilesIo && !hasOtherMods && !hasExtra && !hasSymlinks) {
-            throw LuaError("Permission Denied: ${ModCapabilities.FILES_IO} required.")
+        // 1. Pre-open authorization: normalizes alternate paths, resolves symlinks, blocks protected files
+        //    BEFORE RandomAccessFile("rw") can create or touch protected files or symlink targets on disk.
+        val preAuth = authorizer.authorize(
+            modId = modId,
+            operation = prelimOp,
+            rawPath = filename,
+            hasCapability = hasCapability
+        )
+        if (!preAuth.allowed) {
+            throw LuaError(preAuth.denialReason ?: "Permission Denied: File access blocked.")
         }
 
-        val rawCandidate = JFile(filename)
-        val targetFile = if (rawCandidate.isAbsolute) {
-            rawCandidate
-        } else {
-            if (!readMode || appendMode || updateMode) {
-                if (!modSandboxDir.exists() && !hasSymlinkSegment(modsDir, modSandboxDir)) {
-                    modSandboxDir.mkdirs()
+        val targetFile = preAuth.normalizedPath.toFile()
+        if (!isReadOnly) {
+            val parent = targetFile.parentFile
+            if (parent != null && !parent.exists()) {
+                val hasSymlinks = hasCapability(ModCapabilities.FILES_IO_SYMLINKS)
+                if (hasSymlinks || !hasSymlinkSegment(modsDir, parent)) {
+                    parent.mkdirs()
                 }
             }
-            JFile(modSandboxDir, filename)
         }
 
         val existedBefore = targetFile.exists()
-        val rafMode = if (readMode && !appendMode && !updateMode) "r" else "rw"
+        val effectiveOp = if (!isReadOnly && !existedBefore) ModFsOperation.CREATE else prelimOp
+        if (effectiveOp != prelimOp) {
+            val createAuth = authorizer.authorize(
+                modId = modId,
+                operation = ModFsOperation.CREATE,
+                rawPath = filename,
+                hasCapability = hasCapability
+            )
+            if (!createAuth.allowed) {
+                throw LuaError(createAuth.denialReason ?: "Permission Denied: File creation blocked.")
+            }
+        }
+
+        val rafMode = if (isReadOnly) "r" else "rw"
         val raf = try {
             RandomAccessFile(targetFile, rafMode)
         } catch (ioe: IOException) {
@@ -89,13 +108,15 @@ class TessellateIoLib(
         }
 
         try {
-            if (!hasSymlinks) {
-                validateOpenedPathPostOpen(
-                    targetFile = targetFile,
-                    hasFilesIo = hasFilesIo,
-                    hasOtherMods = hasOtherMods,
-                    hasExtra = hasExtra
-                )
+            // 2. Post-open verification (C-3 TOCTOU protection & live revocation guard)
+            val postAuth = authorizer.authorize(
+                modId = modId,
+                operation = effectiveOp,
+                rawPath = filename,
+                hasCapability = hasCapability
+            )
+            if (!postAuth.allowed) {
+                throw LuaError(postAuth.denialReason ?: "Permission Denied: File access blocked.")
             }
 
             if (appendMode) {
@@ -120,98 +141,13 @@ class TessellateIoLib(
         }
     }
 
-    private fun validateOpenedPathPostOpen(
-        targetFile: JFile,
-        hasFilesIo: Boolean,
-        hasOtherMods: Boolean,
-        hasExtra: Boolean
-    ) {
-        val canonicalTarget = targetFile.canonicalFile.path
-        val modSandboxCanonical = modSandboxDir.canonicalFile.path
-        val modsDirCanonical = modsDir.canonicalFile.path
-        val baseFilesCanonical = baseFilesDir.canonicalFile.path
-        val internalFilesCanonical = internalFilesDir.canonicalFile.path
-
-        val inModSandbox = isInsideDirectory(canonicalTarget, modSandboxCanonical)
-        val inModsDir = isInsideDirectory(canonicalTarget, modsDirCanonical)
-        val inAppFiles = isInsideDirectory(canonicalTarget, baseFilesCanonical) ||
-            isInsideDirectory(canonicalTarget, internalFilesCanonical)
-
-        // Check symlinks via NOFOLLOW_LINKS on target and along unresolved path inside app roots
-        val stopRoots = setOf(
-            modSandboxDir.toPath().toAbsolutePath().normalize(),
-            modsDir.toPath().toAbsolutePath().normalize(),
-            baseFilesDir.toPath().toAbsolutePath().normalize(),
-            internalFilesDir.toPath().toAbsolutePath().normalize(),
-            modSandboxDir.canonicalFile.toPath(),
-            modsDir.canonicalFile.toPath(),
-            baseFilesDir.canonicalFile.toPath(),
-            internalFilesDir.canonicalFile.toPath()
-        )
-        if (containsSymbolicLink(targetFile.toPath().toAbsolutePath().normalize(), stopRoots)) {
-            throw LuaError(
-                "Permission Denied: Symlink traversal blocked (${ModCapabilities.FILES_IO_SYMLINKS} required)."
-            )
-        }
-
-        when {
-            inModSandbox -> {
-                if (!hasFilesIo && !hasOtherMods && !hasExtra) {
-                    throw LuaError("Permission Denied: ${ModCapabilities.FILES_IO} required.")
-                }
-            }
-            inModsDir -> {
-                if (!hasOtherMods && !hasExtra) {
-                    throw LuaError("Permission Denied: ${ModCapabilities.FILES_IO_OTHERMODS} required.")
-                }
-            }
-            inAppFiles -> {
-                if (!hasExtra) {
-                    throw LuaError("Permission Denied: ${ModCapabilities.FILES_IO_EXTRA} required.")
-                }
-            }
-            else -> {
-                throw LuaError("Permission Denied: ${ModCapabilities.FILES_IO_EXTRA} required.")
-            }
-        }
-    }
-
-    private fun isInsideDirectory(canonicalFilePath: String, canonicalDirPath: String): Boolean {
-        return canonicalFilePath == canonicalDirPath ||
-            canonicalFilePath.startsWith(canonicalDirPath + JFile.separator)
-    }
-
     private fun hasSymlinkSegment(root: JFile, child: JFile): Boolean {
         return try {
             val stop = setOf(root.toPath().toAbsolutePath().normalize())
-            containsSymbolicLink(child.toPath().toAbsolutePath().normalize(), stop)
+            authorizer.containsSymbolicLink(child.toPath().toAbsolutePath().normalize(), stop)
         } catch (_: Throwable) {
             false
         }
-    }
-
-    private fun containsSymbolicLink(targetPath: Path, stopRoots: Set<Path>): Boolean {
-        var cur: Path? = targetPath
-        while (cur != null) {
-            try {
-                if (Files.exists(cur, LinkOption.NOFOLLOW_LINKS)) {
-                    val attrs = Files.readAttributes(
-                        cur,
-                        BasicFileAttributes::class.java,
-                        LinkOption.NOFOLLOW_LINKS
-                    )
-                    if (attrs.isSymbolicLink) {
-                        return true
-                    }
-                }
-            } catch (_: Throwable) {
-                // If attributes cannot be read safely with NOFOLLOW_LINKS, deny conservatively
-                return true
-            }
-            if (stopRoots.contains(cur)) break
-            cur = cur.parent
-        }
-        return false
     }
 
     private inner class DummyStdFile : File() {

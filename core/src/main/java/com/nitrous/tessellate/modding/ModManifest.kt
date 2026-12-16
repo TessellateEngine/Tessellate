@@ -44,21 +44,27 @@ data class ModManifestPermissions(
     val allowFileIo: Boolean = false,
     val grantedScopes: Set<String> = emptySet(),
     val rawFlags: Map<String, Boolean> = emptyMap(),
-    val capabilities: Set<String> = emptySet()
+    val capabilities: Set<String> = emptySet(),
+    val reasons: Map<String, String> = emptyMap(),
+    val unknownCapabilities: Set<String> = emptySet()
 ) {
     fun hasPermission(key: String): Boolean {
         val trimmed = key.trim()
-        if (capabilities.contains(trimmed)) return true
+        if (ModCapabilities.isKnownCapability(trimmed) && capabilities.contains(trimmed)) return true
         return when (trimmed.lowercase()) {
             KEY_ALLOW_OS_QUIT -> allowOsQuit
             KEY_ALLOW_FILE_IO -> allowFileIo
-            else -> rawFlags[trimmed] == true || grantedScopes.contains(trimmed)
+            else -> false
         }
     }
 
     fun hasCapability(capability: String): Boolean {
-        return capabilities.contains(capability)
+        val trimmed = capability.trim()
+        if (!ModCapabilities.isKnownCapability(trimmed)) return false
+        return capabilities.contains(trimmed)
     }
+
+    fun reasonFor(capability: String): String? = reasons[capability.trim()]
 
     fun requiresConsentPrompt(): Boolean = capabilities.isNotEmpty()
 

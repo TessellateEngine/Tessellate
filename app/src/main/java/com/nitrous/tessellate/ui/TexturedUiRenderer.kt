@@ -879,6 +879,8 @@ class TexturedUiRenderer(
             }
         }
 
+        renderModAlertToasts(shader)
+
         uiBatchRenderer.endFrame()
         shader.unbind()
         graphicsBackend.bindVertexArray(0)
@@ -1449,6 +1451,51 @@ class TexturedUiRenderer(
                 )
             }
         }
+    }
+
+    private fun renderModAlertToasts(shader: Shader) {
+        val activeAlerts = engine.modAlertManager.getActiveAlerts()
+        if (activeAlerts.isEmpty()) return
+
+        val screenW = screenWidth.toFloat().coerceAtLeast(1f)
+        val scale = 2
+        val lineH = bitmapFontRenderer.measureHeight(scale)
+        var toastY = 18f
+        val maxBoxW = (screenW * 0.56f).coerceIn(280f, 760f)
+
+        for (alert in activeAlerts.take(5)) {
+            val label = "[${alert.modName}] ${alert.message}"
+            val textW = bitmapFontRenderer.measureWidth(label, scale)
+            val boxW = (textW + 28f).coerceAtMost(maxBoxW).coerceAtLeast(240f)
+            val boxH = (lineH + 16f).coerceAtLeast(34f)
+            val boxX = (screenW - boxW) * 0.5f
+
+            drawQuad(shader, boxX, toastY, boxW, boxH, 0.08f, 0.12f, 0.16f, 0.88f)
+            drawOutline(shader, boxX, toastY, boxW, boxH, 2f, 0.42f, 0.86f, 0.96f, 0.95f)
+            bitmapFontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = trimToastTextToWidth(label, boxW - 20f, scale),
+                centerX = boxX + boxW * 0.5f,
+                centerY = toastY + boxH * 0.5f,
+                scale = scale,
+                r = 0.95f, g = 0.98f, b = 1.0f, a = 1f,
+                shadow = true
+            )
+            toastY += boxH + 8f
+        }
+    }
+
+    private fun trimToastTextToWidth(text: String, maxWidthPx: Float, scale: Int): String {
+        if (bitmapFontRenderer.measureWidth(text, scale) <= maxWidthPx) return text
+        val suffix = "..."
+        val suffixW = bitmapFontRenderer.measureWidth(suffix, scale)
+        var end = text.length
+        while (end > 0 && bitmapFontRenderer.measureWidth(text.substring(0, end), scale) + suffixW > maxWidthPx) {
+            end--
+        }
+        return if (end <= 0) suffix else text.substring(0, end) + suffix
     }
 
     private fun drawWidgetButton(

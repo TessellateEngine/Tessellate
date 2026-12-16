@@ -1,5 +1,6 @@
 package com.nitrous.tessellate.modding
 
+import android.os.Build
 import android.util.Log
 import com.nitrous.tessellate.command.CommandRegistry
 import com.nitrous.tessellate.core.TessellateEngine
@@ -51,6 +52,8 @@ import org.luaj.vm2.lib.VarArgFunction
 import org.luaj.vm2.lib.ZeroArgFunction
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -114,8 +117,30 @@ class LuaModRuntime(
     private val modDisabled = ConcurrentHashMap<String, Boolean>()
     private val modErrors = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val modManifestPermissions = ConcurrentHashMap<String, ModManifestPermissions>()
+    private val modDisplayNames = ConcurrentHashMap<String, String>()
+    private val revokedCapabilitiesByMod = ConcurrentHashMap<String, MutableSet<String>>()
     private val modScratchpads = ConcurrentHashMap<String, LuaTable>()
+    private val worldScratchpads = ConcurrentHashMap<String, LuaTable>()
     private val activeSettingsByMod = ConcurrentHashMap<String, MutableList<String>>()
+    private val activeWorldLock = Any()
+
+    @Volatile
+    private var activeWorldId: String? = null
+
+    val loggingManager: ModLoggingManager = ModLoggingManager(
+        baseFilesDir = WorldSaveManager.getBaseFilesDir(engine.appContext)
+    )
+
+    val filesystemAuthorizer: ModFilesystemAuthorizer by lazy {
+        val baseFilesDir = WorldSaveManager.getBaseFilesDir(engine.appContext)
+        val internalFilesDir = engine.appContext.filesDir
+        val modsDir = File(baseFilesDir, ModScanner.MODS_DIR_NAME)
+        ModFilesystemAuthorizer(
+            baseFilesDir = baseFilesDir,
+            internalFilesDir = internalFilesDir,
+            modsDir = modsDir
+        )
+    }
 
     private val dynamicContentMutex = Any()
     private val dynamicSessionCounts = HashMap<String, Int>()
@@ -181,6 +206,8 @@ class LuaModRuntime(
         val errors = CopyOnWriteArrayList<String>()
         modErrors[cleanModId] = errors
         modDisabled[cleanModId] = false
+        revokedCapabilitiesByMod.remove(cleanModId)
+        modDisplayNames[cleanModId] = displayName.ifBlank { cleanModId }
         if (manifestPermissions != null) {
             modManifestPermissions[cleanModId] = manifestPermissions
         } else {
@@ -211,8 +238,13 @@ class LuaModRuntime(
         val registeredSettings = mutableListOf<String>()
         activeSettingsByMod[cleanModId] = registeredSettings
 
-        // Load or initialize persistent scratchpad for this mod
+        // Load or initialize persistent scratchpad (and active world scratchpad if a world is open)
         modScratchpads[cleanModId] = loadScratchpadFromDisk(cleanModId)
+        getActiveWorldId()?.let { wId ->
+            synchronized(activeWorldLock) {
+                worldScratchpads[cleanModId] = loadWorldScratchpadFromDisk(wId, cleanModId)
+            }
+        }
 
         val scriptList = CopyOnWriteArrayList<ScriptExecutionState>()
         modScripts[cleanModId] = scriptList
@@ -482,7 +514,32 @@ class LuaModRuntime(
     }
 
     fun hasCapability(modId: String, capability: String): Boolean {
-        return modManifestPermissions[modId]?.hasCapability(capability) == true
+        val cleanCap = capability.trim()
+        if (!ModCapabilities.isKnownCapability(cleanCap)) return false
+        val revoked = revokedCapabilitiesByMod[modId]
+        if (revoked != null && (revoked.contains(REVOKED_ALL_MARKER) || revoked.contains(cleanCap))) {
+            return false
+        }
+        return modManifestPermissions[modId]?.hasCapability(cleanCap) == true
+    }
+
+    fun revokeCapability(modId: String, capability: String) {
+        val cleanCap = capability.trim()
+        if (cleanCap.isEmpty()) return
+        revokedCapabilitiesByMod
+            .computeIfAbsent(modId) { ConcurrentHashMap.newKeySet() }
+            .add(cleanCap)
+    }
+
+    fun revokeAllCapabilities(modId: String) {
+        revokedCapabilitiesByMod
+            .computeIfAbsent(modId) { ConcurrentHashMap.newKeySet() }
+            .add(REVOKED_ALL_MARKER)
+    }
+
+    fun restoreCapabilities(modId: String, permissions: ModManifestPermissions) {
+        revokedCapabilitiesByMod.remove(modId)
+        modManifestPermissions[modId] = permissions
     }
 
     private fun requireCapability(modId: String, capability: String) {
@@ -502,7 +559,7 @@ class LuaModRuntime(
         val internalFilesDir = engine.appContext.filesDir
         val modsDir = File(baseFilesDir, ModScanner.MODS_DIR_NAME)
 
-        // Explicit TDD-031 Section 2 standard library allowlist ONLY
+        // Explicit TDD-031 / TDD-032.5 standard library allowlist ONLY
         globals.load(BaseLib())
         globals.load(StringLib())
         globals.load(MathLib())
@@ -512,7 +569,9 @@ class LuaModRuntime(
         globals.load(
             TessellateOsLib(
                 hasOsQuit = { hasCapability(modId, ModCapabilities.OS_QUIT) },
-                onQuitRequested = { engine.requestGracefulQuit() }
+                onQuitRequested = { engine.requestGracefulQuit() },
+                hasOsInfoRead = { hasCapability(modId, ModCapabilities.OS_INFO_READ) },
+                osInfoProvider = { buildOsInfoLuaTable() }
             )
         )
         globals.load(
@@ -521,7 +580,8 @@ class LuaModRuntime(
                 baseFilesDir = baseFilesDir,
                 internalFilesDir = internalFilesDir,
                 modsDir = modsDir,
-                hasCapability = { cap -> hasCapability(modId, cap) }
+                hasCapability = { cap -> hasCapability(modId, cap) },
+                authorizer = filesystemAuthorizer
             )
         )
         LoadState.install(globals)
@@ -535,10 +595,13 @@ class LuaModRuntime(
         globals.set("debug", LuaValue.NIL)
         globals.set("require", LuaValue.NIL)
 
-        // Lowercase TDD-031 namespaces (C-2 strict primitive / fresh LuaTable boundary)
+        // Native LuaKT globals (TDD-031 + TDD-032.5 Section 6 without tessellate. prefix)
         globals.set("world", buildLowercaseWorldApiTable(modId))
         globals.set("player", buildLowercasePlayerApiTable(modId))
         globals.set("camera", buildLowercaseCameraApiTable(modId))
+        globals.set("settings", buildLowercaseSettingsApiTable(modId))
+        globals.set("game", buildGameInfoApiTable(modId))
+        globals.set("logging", buildLoggingApiTable(modId))
         val tessTbl = buildTessellateApiTable(modId, scriptStateProvider)
         globals.set("tessellate", tessTbl)
 
@@ -968,6 +1031,19 @@ class LuaModRuntime(
             }
         })
 
+        table.set("getWorldScratchpad", object : ZeroArgFunction() {
+            override fun call(): LuaValue {
+                return getOrLoadWorldScratchpad(modId)
+            }
+        })
+
+        table.set("saveWorldScratchpad", object : ZeroArgFunction() {
+            override fun call(): LuaValue {
+                saveWorldScratchpad(modId)
+                return LuaValue.TRUE
+            }
+        })
+
         table.set("iAmCritical", object : ZeroArgFunction() {
             override fun call(): LuaValue {
                 scriptStateProvider().isCore = true
@@ -1130,12 +1206,70 @@ class LuaModRuntime(
     }
 
     // =========================================================================
-    // C-6: Persistent Mod Scratchpad
+    // C-6 & TDD-032.5: Persistent Global & World-Scoped Mod Scratchpads
     // =========================================================================
 
     fun getScratchpadFile(modId: String): File {
         val modsDir = File(WorldSaveManager.getBaseFilesDir(engine.appContext), ModScanner.MODS_DIR_NAME)
-        return File(File(modsDir, modId), SCRATCHPAD_FILE_NAME)
+        return File(File(modsDir, sanitizePathComponent(modId)), SCRATCHPAD_FILE_NAME)
+    }
+
+    fun getWorldScratchpadFile(worldId: String, modId: String): File {
+        val savesDir = File(WorldSaveManager.getBaseFilesDir(engine.appContext), "saves")
+        val worldModsDir = File(File(savesDir, sanitizePathComponent(worldId)), ModScanner.MODS_DIR_NAME)
+        return File(File(worldModsDir, sanitizePathComponent(modId)), SCRATCHPAD_FILE_NAME)
+    }
+
+    fun getActiveWorldId(): String? {
+        synchronized(activeWorldLock) {
+            val fromScene = engine.worldScene.saveManager?.worldDir?.name?.trim()?.takeIf { it.isNotEmpty() }
+            if (activeWorldId == null && fromScene != null) {
+                activeWorldId = fromScene
+            }
+            return activeWorldId ?: fromScene
+        }
+    }
+
+    fun onWorldOpened(worldId: String) {
+        val cleanWorldId = worldId.trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(activeWorldLock) {
+            activeWorldId = cleanWorldId
+            worldScratchpads.clear()
+            for (modId in modScripts.keys) {
+                worldScratchpads[modId] = loadWorldScratchpadFromDisk(cleanWorldId, modId)
+            }
+        }
+    }
+
+    fun onWorldClosed() {
+        synchronized(activeWorldLock) {
+            activeWorldId = null
+            worldScratchpads.clear()
+        }
+    }
+
+    fun getOrLoadWorldScratchpad(modId: String): LuaValue {
+        val worldId = getActiveWorldId() ?: return LuaValue.NIL
+        return synchronized(activeWorldLock) {
+            worldScratchpads.getOrPut(modId) {
+                loadWorldScratchpadFromDisk(worldId, modId)
+            }
+        }
+    }
+
+    fun saveWorldScratchpad(modId: String) {
+        val worldId = getActiveWorldId()
+            ?: throw LuaError("No active world loaded for world scratchpad.")
+        val table = synchronized(activeWorldLock) {
+            worldScratchpads[modId] ?: return
+        }
+        val maxBytes = MAX_SCRATCHPAD_DEFAULT_BYTES
+        val json = serializeScratchpadValidated(table, maxBytes = maxBytes)
+        val jsonBytes = json.toByteArray(Charsets.UTF_8)
+        if (jsonBytes.size > maxBytes) {
+            throw LuaError("World scratchpad exceeds max serialized size ($maxBytes bytes).")
+        }
+        writeBytesAtomically(getWorldScratchpadFile(worldId, modId), jsonBytes)
     }
 
     fun saveScratchpad(modId: String) {
@@ -1150,18 +1284,7 @@ class LuaModRuntime(
         if (jsonBytes.size > maxBytes) {
             throw LuaError("Scratchpad exceeds max serialized size ($maxBytes bytes).")
         }
-
-        val target = getScratchpadFile(modId)
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "$SCRATCHPAD_FILE_NAME.tmp")
-        tmp.writeBytes(jsonBytes)
-        if (target.exists()) {
-            target.delete()
-        }
-        if (!tmp.renameTo(target)) {
-            target.writeBytes(jsonBytes)
-            tmp.delete()
-        }
+        writeBytesAtomically(getScratchpadFile(modId), jsonBytes)
     }
 
     fun saveAllScratchpads(): List<String> {
@@ -1177,19 +1300,65 @@ class LuaModRuntime(
                 failedMods.add(modId)
             }
         }
+        if (getActiveWorldId() != null) {
+            val worldModIds = synchronized(activeWorldLock) { worldScratchpads.keys.sorted() }
+            for (modId in worldModIds) {
+                if (modDisabled[modId] == true) continue
+                try {
+                    saveWorldScratchpad(modId)
+                } catch (t: Throwable) {
+                    val msg = t.message ?: t::class.java.simpleName
+                    modErrors[modId]?.add("World scratchpad save error: $msg")
+                    Log.w(TAG, "Refused saving world scratchpad for mod '$modId': $msg")
+                    if (!failedMods.contains(modId)) {
+                        failedMods.add(modId)
+                    }
+                }
+            }
+        }
         return failedMods
+    }
+
+    private fun writeBytesAtomically(target: File, bytes: ByteArray) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeBytes(bytes)
+        try {
+            Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (_: Throwable) {
+            if (target.exists()) {
+                target.delete()
+            }
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun loadWorldScratchpadFromDisk(worldId: String, modId: String): LuaTable {
+        val file = getWorldScratchpadFile(worldId, modId)
+        return loadScratchpadFileSafe(file, modId, MAX_SCRATCHPAD_DEFAULT_BYTES)
     }
 
     private fun loadScratchpadFromDisk(modId: String): LuaTable {
         val file = getScratchpadFile(modId)
-        if (!file.isFile) return LuaTable()
         val maxBytes = if (hasCapability(modId, ModCapabilities.CONTENT_MORE_SCRATCHPAD)) {
             MAX_SCRATCHPAD_ESCALATED_BYTES
         } else {
             MAX_SCRATCHPAD_DEFAULT_BYTES
         }
+        return loadScratchpadFileSafe(file, modId, maxBytes)
+    }
+
+    private fun loadScratchpadFileSafe(file: File, modId: String, maxBytes: Int): LuaTable {
+        if (!file.isFile) return LuaTable()
         if (file.length() > maxBytes) {
-            Log.w(TAG, "Scratchpad file for '$modId' exceeds limit (${file.length()} bytes); starting fresh")
+            Log.w(TAG, "Scratchpad file '${file.name}' for '$modId' exceeds limit (${file.length()} bytes); starting fresh")
             return LuaTable()
         }
         return try {
@@ -1199,9 +1368,14 @@ class LuaModRuntime(
             val counter = IntArray(1)
             jsonObjectToLuaTableValidated(obj, depth = 0, entryCount = counter)
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed loading scratchpad for '$modId': ${t.message}")
+            Log.w(TAG, "Failed loading scratchpad for '$modId' at '${file.absolutePath}': ${t.message}")
             LuaTable()
         }
+    }
+
+    private fun sanitizePathComponent(raw: String): String {
+        val cleaned = raw.trim().replace('/', '_').replace('\\', '_').replace("..", "_")
+        return cleaned.ifBlank { "_default" }
     }
 
     private fun serializeScratchpadValidated(root: LuaTable, maxBytes: Int): String {
@@ -1379,6 +1553,351 @@ class LuaModRuntime(
             tbl.set(i + 1, luaVal)
         }
         return tbl
+    }
+
+    // =========================================================================
+    // TDD-032.5 Section 6 Native LuaKT Globals (`settings`, `os.getInfo`, `game`, `logging`)
+    // =========================================================================
+
+    private fun isProtectedSetting(def: SettingDefinition): Boolean {
+        if (PROTECTED_SETTING_IDS.contains(def.id)) return true
+        if (def.controlType == SettingControlType.BUTTON) return true
+        val ref = settingsRegistry.references.get(def.referenceId)
+        if (ref != null && (ref.valueType == ReferenceValueType.COMMAND || ref.valueType == ReferenceValueType.ACTION)) {
+            return true
+        }
+        return false
+    }
+
+    private fun buildLowercaseSettingsApiTable(modId: String): LuaTable {
+        val table = LuaTable()
+
+        table.set("get", object : OneArgFunction() {
+            override fun call(arg: LuaValue): LuaValue {
+                val settingId = arg.checkjstring().trim()
+                val def = settingsRegistry.getSetting(settingId)
+                if (def == null) {
+                    if (!hasCapability(modId, ModCapabilities.SETTINGS_READ) &&
+                        !hasCapability(modId, ModCapabilities.SETTINGS_DEBUG_READ)
+                    ) {
+                        throw PermissionDeniedLuaError("Permission Denied: ${ModCapabilities.SETTINGS_READ} required.")
+                    }
+                    return LuaValue.NIL
+                }
+                if (def.screen == SettingScreenTarget.DEBUG_OPTIONS) {
+                    requireCapability(modId, ModCapabilities.SETTINGS_DEBUG_READ)
+                } else {
+                    requireCapability(modId, ModCapabilities.SETTINGS_READ)
+                }
+                return toLuaValue(settingsRegistry.getValue(settingId))
+            }
+        })
+
+        table.set("set", object : TwoArgFunction() {
+            override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue {
+                val settingId = arg1.checkjstring().trim()
+                val def = settingsRegistry.getSetting(settingId)
+                if (def == null) {
+                    if (!hasCapability(modId, ModCapabilities.SETTINGS_MODIFY) &&
+                        !hasCapability(modId, ModCapabilities.SETTINGS_DEBUG_MODIFY)
+                    ) {
+                        throw PermissionDeniedLuaError("Permission Denied: ${ModCapabilities.SETTINGS_MODIFY} required.")
+                    }
+                    throw LuaError("Unknown setting '$settingId'.")
+                }
+                if (isProtectedSetting(def)) {
+                    throw PermissionDeniedLuaError("Permission Denied: Protected setting '$settingId' cannot be modified.")
+                }
+                if (def.screen == SettingScreenTarget.DEBUG_OPTIONS) {
+                    requireCapability(modId, ModCapabilities.SETTINGS_DEBUG_MODIFY)
+                } else {
+                    requireCapability(modId, ModCapabilities.SETTINGS_MODIFY)
+                }
+                if (def.isModSetting && def.ownerModId != modId) {
+                    throw PermissionDeniedLuaError("Permission Denied: Mod '$modId' cannot modify setting '$settingId' owned by '${def.ownerModId}'.")
+                }
+
+                val kotlinVal: Any = when (def.controlType) {
+                    SettingControlType.TOGGLE -> {
+                        if (!arg2.isboolean()) {
+                            throw LuaError("Invalid value for toggle setting '$settingId': expected boolean.")
+                        }
+                        arg2.toboolean()
+                    }
+                    SettingControlType.SLIDER -> {
+                        if (!arg2.isnumber() || arg2.isboolean()) {
+                            throw LuaError("Invalid value for slider setting '$settingId': expected finite number.")
+                        }
+                        val num = arg2.todouble()
+                        if (!num.isFinite()) {
+                            throw LuaError("Invalid value for slider setting '$settingId': non-finite number.")
+                        }
+                        val min = def.min
+                        val max = def.max
+                        if ((min != null && num < min) || (max != null && num > max)) {
+                            throw LuaError("Value $num out of valid range [$min, $max] for setting '$settingId'.")
+                        }
+                        num
+                    }
+                    SettingControlType.SELECTOR -> {
+                        if (arg2.isnil() || arg2.istable() || arg2.isfunction()) {
+                            throw LuaError("Invalid value for selector setting '$settingId'.")
+                        }
+                        if (arg2.isint()) arg2.toint().toString()
+                        else if (arg2.isnumber()) {
+                            val d = arg2.todouble()
+                            if (d == d.toLong().toDouble()) d.toLong().toString() else d.toString()
+                        } else {
+                            arg2.tojstring()
+                        }
+                    }
+                    SettingControlType.BUTTON -> {
+                        throw PermissionDeniedLuaError("Permission Denied: Button control '$settingId' cannot be assigned.")
+                    }
+                }
+
+                val result = settingsRegistry.setValue(settingId, kotlinVal, persist = true)
+                if (!result.isValid) {
+                    throw LuaError(result.errorMessage ?: "Invalid setting value for '$settingId'.")
+                }
+                return LuaValue.TRUE
+            }
+        })
+
+        table.set("list", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs {
+                val scopeArg = if (args.narg() >= 1 && !args.arg1().isnil()) {
+                    args.checkjstring(1).trim().lowercase()
+                } else {
+                    "ordinary"
+                }
+                val wantDebug = scopeArg == "debug" || scopeArg == "all"
+                val wantOrdinary = scopeArg == "ordinary" || scopeArg == "all"
+                if (!wantDebug && !wantOrdinary) {
+                    if (!hasCapability(modId, ModCapabilities.SETTINGS_READ) &&
+                        !hasCapability(modId, ModCapabilities.SETTINGS_DEBUG_READ)
+                    ) {
+                        throw PermissionDeniedLuaError("Permission Denied: ${ModCapabilities.SETTINGS_READ} required.")
+                    }
+                    throw LuaError("Invalid settings scope '$scopeArg'; expected 'ordinary', 'debug', or 'all'.")
+                }
+                if (wantOrdinary) requireCapability(modId, ModCapabilities.SETTINGS_READ)
+                if (wantDebug) requireCapability(modId, ModCapabilities.SETTINGS_DEBUG_READ)
+
+                val out = LuaTable()
+                var idx = 1
+                for (def in settingsRegistry.getAllSettings()) {
+                    val isDebug = def.screen == SettingScreenTarget.DEBUG_OPTIONS
+                    if ((isDebug && wantDebug) || (!isDebug && wantOrdinary)) {
+                        val entry = LuaTable()
+                        entry.set("id", LuaValue.valueOf(def.id))
+                        entry.set("label", LuaValue.valueOf(def.label))
+                        entry.set("type", LuaValue.valueOf(def.controlType.name.lowercase()))
+                        entry.set("debug", LuaValue.valueOf(isDebug))
+                        entry.set("protected", LuaValue.valueOf(isProtectedSetting(def)))
+                        entry.set("value", toLuaValue(settingsRegistry.getValue(def.id)))
+                        out.set(idx++, entry)
+                    }
+                }
+                return out
+            }
+        })
+
+        return table
+    }
+
+    private fun buildOsInfoLuaTable(): LuaTable {
+        val out = LuaTable()
+        val osVersion = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() }
+            ?: System.getProperty("os.version")
+            ?: "unknown"
+        val osArch = System.getProperty("os.arch")?.takeIf { it.isNotBlank() } ?: "unknown"
+        out.set("name", LuaValue.valueOf("Android"))
+        out.set("version", LuaValue.valueOf(osVersion))
+        out.set("apiLevel", LuaValue.valueOf(Build.VERSION.SDK_INT))
+        out.set("architecture", LuaValue.valueOf(osArch))
+        out.set("runtime", LuaValue.valueOf("LuaKT (Android ART)"))
+        out.set("processors", LuaValue.valueOf(Runtime.getRuntime().availableProcessors()))
+        return out
+    }
+
+    private fun buildGameInfoApiTable(modId: String): LuaTable {
+        val table = LuaTable()
+
+        fun populateBasicInfo(out: LuaTable) {
+            val appVersion = try {
+                @Suppress("DEPRECATION")
+                engine.appContext.packageManager
+                    .getPackageInfo(engine.appContext.packageName, 0)
+                    ?.versionName
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "1.0.0"
+            } catch (_: Throwable) {
+                "1.0.0"
+            }
+            val inWorld = !engine.worldScene.world.isDestroyed && engine.worldScene.currentSession != null
+            out.set("gameVersion", LuaValue.valueOf(appVersion))
+            out.set("engineVersion", LuaValue.valueOf("Tessellate Engine"))
+            out.set("luaRuntime", LuaValue.valueOf("LuaKT"))
+            out.set("platform", LuaValue.valueOf("Android"))
+            out.set("gameState", LuaValue.valueOf(engine.currentAppState.name))
+            out.set("sceneMode", LuaValue.valueOf(engine.currentSceneMode.name))
+            out.set("isPaused", LuaValue.valueOf(engine.isPaused))
+            out.set("inWorld", LuaValue.valueOf(inWorld))
+        }
+
+        table.set("getInfo", object : ZeroArgFunction() {
+            override fun call(): LuaValue {
+                if (!hasCapability(modId, ModCapabilities.GAME_INFO_READ) &&
+                    !hasCapability(modId, ModCapabilities.GAME_INFO_FULL_READ)
+                ) {
+                    throw PermissionDeniedLuaError("Permission Denied: ${ModCapabilities.GAME_INFO_READ} required.")
+                }
+                val out = LuaTable()
+                populateBasicInfo(out)
+                return out
+            }
+        })
+
+        table.set("getFullInfo", object : ZeroArgFunction() {
+            override fun call(): LuaValue {
+                requireCapability(modId, ModCapabilities.GAME_INFO_FULL_READ)
+                val out = LuaTable()
+                populateBasicInfo(out)
+                out.set("renderDistance", LuaValue.valueOf(engine.currentSettings.renderDistance))
+                out.set("maxFps", LuaValue.valueOf(engine.currentSettings.maxFps))
+                out.set("fov", LuaValue.valueOf(engine.currentSettings.fov.toDouble()))
+
+                val rendererTbl = LuaTable()
+                rendererTbl.set("apiVersion", LuaValue.valueOf(engine.backend.apiVersion))
+                rendererTbl.set("vendor", LuaValue.valueOf(engine.backend.vendorInfo))
+                rendererTbl.set("renderer", LuaValue.valueOf(engine.backend.rendererInfo))
+                out.set("renderer", rendererTbl)
+
+                val session = engine.worldScene.currentSession
+                if (session != null && !engine.worldScene.world.isDestroyed) {
+                    val worldTbl = LuaTable()
+                    worldTbl.set("worldId", LuaValue.valueOf(getActiveWorldId().orEmpty()))
+                    worldTbl.set("name", LuaValue.valueOf(session.name))
+                    worldTbl.set("gamemode", LuaValue.valueOf(session.gamemode.name))
+                    worldTbl.set("worldType", LuaValue.valueOf(session.worldType.name))
+                    worldTbl.set("loadedChunks", LuaValue.valueOf(engine.worldScene.world.getAllChunks().size))
+                    out.set("world", worldTbl)
+                } else {
+                    out.set("world", LuaValue.NIL)
+                }
+
+                out.set("loadedModCount", LuaValue.valueOf(engine.modRegistry.getLoadedMods().size))
+                out.set("registeredBlocks", LuaValue.valueOf(GameRegistries.BLOCKS.getRegisteredIdentifiers().size))
+                out.set("registeredItems", LuaValue.valueOf(GameRegistries.ITEMS.getRegisteredIdentifiers().size))
+                return out
+            }
+        })
+
+        return table
+    }
+
+    private fun buildLoggingApiTable(modId: String): LuaTable {
+        val table = LuaTable()
+
+        fun writeLevel(level: ModLogLevel, arg: LuaValue): Varargs {
+            requireCapability(modId, ModCapabilities.LOGS_WRITE)
+            val msg = arg.checkjstring()
+            val res = loggingManager.writeLog(modId, level, msg)
+            return if (res.success) {
+                LuaValue.TRUE
+            } else {
+                LuaValue.varargsOf(arrayOf(LuaValue.FALSE, LuaValue.valueOf(res.error ?: "Log write failed.")))
+            }
+        }
+
+        table.set("info", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs = writeLevel(ModLogLevel.INFO, args.arg1())
+        })
+
+        table.set("warn", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs = writeLevel(ModLogLevel.WARN, args.arg1())
+        })
+
+        table.set("error", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs = writeLevel(ModLogLevel.ERROR, args.arg1())
+        })
+
+        table.set("read", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs {
+                requireCapability(modId, ModCapabilities.LOGS_READ)
+                val maxLines = if (args.narg() >= 1 && !args.arg1().isnil()) {
+                    args.checkint(1)
+                } else {
+                    ModLoggingManager.DEFAULT_READ_LINES
+                }
+                val lines = loggingManager.readStoredLogs(modId, maxLines)
+                val out = LuaTable()
+                for ((i, line) in lines.withIndex()) {
+                    out.set(i + 1, LuaValue.valueOf(line))
+                }
+                return out
+            }
+        })
+
+        table.set("readLive", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs {
+                requireCapability(modId, ModCapabilities.LOGS_READ_LIVE)
+                val maxLines = if (args.narg() >= 1 && !args.arg1().isnil()) {
+                    args.checkint(1)
+                } else {
+                    ModLoggingManager.DEFAULT_READ_LINES
+                }
+                val lines = loggingManager.readLiveLogs(modId, maxLines)
+                val out = LuaTable()
+                for ((i, line) in lines.withIndex()) {
+                    out.set(i + 1, LuaValue.valueOf(line))
+                }
+                return out
+            }
+        })
+
+        table.set("alert", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs {
+                requireCapability(modId, ModCapabilities.UI_ALERT)
+                val msg = args.arg1().checkjstring()
+                val modName = modDisplayNames[modId] ?: modId
+                val result = engine.modAlertManager.postAlert(modId, modName, msg)
+                if (!result.accepted) {
+                    return LuaValue.varargsOf(
+                        arrayOf(LuaValue.FALSE, LuaValue.valueOf(result.error ?: "Alert rejected."))
+                    )
+                }
+                if (hasCapability(modId, ModCapabilities.LOGS_WRITE)) {
+                    loggingManager.recordAlertBestEffort(modId, result.alert?.message ?: msg)
+                }
+                return LuaValue.TRUE
+            }
+        })
+
+        table.set("readLogcat", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs {
+                requireCapability(modId, ModCapabilities.LOGCAT_READ_LIVE)
+                val maxLines = if (args.narg() >= 1 && !args.arg1().isnil()) {
+                    args.checkint(1)
+                } else {
+                    ModLoggingManager.DEFAULT_READ_LINES
+                }
+                val snap = loggingManager.readLiveLogcat(engine.logcatReader, maxLines)
+                val out = LuaTable()
+                for ((i, line) in snap.lines.withIndex()) {
+                    out.set(i + 1, LuaValue.valueOf(line))
+                }
+                val status = LuaTable()
+                status.set("available", LuaValue.valueOf(snap.available))
+                if (snap.error != null) {
+                    status.set("error", LuaValue.valueOf(snap.error))
+                }
+                return LuaValue.varargsOf(arrayOf(out, status))
+            }
+        })
+
+        return table
     }
 
     // =========================================================================
@@ -1909,6 +2428,7 @@ class LuaModRuntime(
 
     companion object {
         private const val TAG = "ModLoader.Lua"
+        private const val REVOKED_ALL_MARKER = "*"
         const val SCRATCHPAD_FILE_NAME = "scratchpad.json"
         const val MAX_SCRATCHPAD_DEFAULT_BYTES = 4 * 1024 * 1024
         const val MAX_SCRATCHPAD_ESCALATED_BYTES = 32 * 1024 * 1024
@@ -1918,5 +2438,21 @@ class LuaModRuntime(
         const val MAX_DYNAMIC_JSON_ESCALATED_BYTES = 2 * 1024 * 1024
         const val MAX_DYNAMIC_FILES_DEFAULT = 50
         const val MAX_DYNAMIC_FILES_ESCALATED = 500
+
+        val PROTECTED_SETTING_IDS = setOf(
+            "tessellate:enable_debug_options",
+            "tessellate:open_debug_options",
+            "tessellate:open_app_folder",
+            "tessellate:clear_cache",
+            "tessellate:reset_settings",
+            "tessellate:debug_flight",
+            "tessellate:debug_instamine",
+            "tessellate:debug_give_dirt",
+            "tessellate:debug_vaporize_chunk",
+            "tessellate:debug_flush_gpu",
+            "tessellate:debug_panorama_1080",
+            "tessellate:debug_panorama_2048",
+            "tessellate:debug_share_memory_profile"
+        )
     }
 }

@@ -7,15 +7,19 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Persists user consent decisions as SHA-256 hashes of each mod's canonical sorted capability set
- * (`mod_consents.json`), while strictly enforcing C-9: humiliation-tier capabilities are NEVER
- * cached across app launches or disable/re-enable cycles.
+ * (`mod_consents.json`), while strictly enforcing C-9 & TDD-032.5: humiliation-tier and Ultra-tier
+ * capabilities are NEVER cached across app launches or disable/re-enable cycles, and permission
+ * revocation takes effect immediately.
  */
 class ModConsentStore(
     val consentsFile: File
 ) {
     private val lock = Any()
     private val persistedHashes = ConcurrentHashMap<String, String>()
-    private val sessionHumiliationGrants = ConcurrentHashMap<String, String>()
+    private val sessionOnlyGrants = ConcurrentHashMap<String, String>()
+    private val revokedCapabilitiesByMod = ConcurrentHashMap<String, MutableSet<String>>()
+
+    var onRevocationChanged: ((modId: String, capability: String?) -> Unit)? = null
 
     init {
         loadFromDisk()
@@ -24,20 +28,29 @@ class ModConsentStore(
     fun getStoredHash(modId: String): String? = persistedHashes[modId]
 
     fun requiresConsent(modId: String, capabilities: Set<String>): Boolean {
-        if (capabilities.isEmpty()) return false
-        val currentHash = ModCapabilities.computeConsentHash(capabilities)
-        if (ModCapabilities.containsHumiliation(capabilities)) {
-            return sessionHumiliationGrants[modId] != currentHash
+        val knownCaps = capabilities.map { it.trim() }.filter { ModCapabilities.isKnownCapability(it) }.toSet()
+        if (knownCaps.isEmpty()) return false
+        val currentHash = ModCapabilities.computeConsentHash(knownCaps)
+        if (ModCapabilities.requiresSessionOnlyConsent(knownCaps)) {
+            // Ensure no stale persisted hash on disk can ever satisfy or linger for session-only grants
+            synchronized(lock) {
+                if (persistedHashes.remove(modId) != null) {
+                    writeToDiskLocked()
+                }
+            }
+            return sessionOnlyGrants[modId] != currentHash
         }
         return persistedHashes[modId] != currentHash
     }
 
     fun recordConsent(modId: String, capabilities: Set<String>) {
-        if (capabilities.isEmpty()) return
-        val hash = ModCapabilities.computeConsentHash(capabilities)
-        if (ModCapabilities.containsHumiliation(capabilities)) {
-            // C-9: Never cache humiliation-tier consent on disk
-            sessionHumiliationGrants[modId] = hash
+        val knownCaps = capabilities.map { it.trim() }.filter { ModCapabilities.isKnownCapability(it) }.toSet()
+        if (knownCaps.isEmpty()) return
+        revokedCapabilitiesByMod.remove(modId)
+        val hash = ModCapabilities.computeConsentHash(knownCaps)
+        if (ModCapabilities.requiresSessionOnlyConsent(knownCaps)) {
+            // Never cache humiliation-tier or Ultra-tier consent on disk
+            sessionOnlyGrants[modId] = hash
             synchronized(lock) {
                 if (persistedHashes.remove(modId) != null) {
                     writeToDiskLocked()
@@ -51,21 +64,46 @@ class ModConsentStore(
         }
     }
 
-    fun clearSessionGrant(modId: String) {
-        sessionHumiliationGrants.remove(modId)
+    fun isCapabilityRevoked(modId: String, capability: String): Boolean {
+        val revoked = revokedCapabilitiesByMod[modId] ?: return false
+        return revoked.contains(ALL_MARKER) || revoked.contains(capability.trim())
     }
 
-    fun revokeConsent(modId: String) {
-        sessionHumiliationGrants.remove(modId)
+    fun clearSessionGrant(modId: String) {
+        sessionOnlyGrants.remove(modId)
+    }
+
+    fun revokeCapability(modId: String, capability: String) {
+        val cleanCap = capability.trim()
+        if (cleanCap.isEmpty()) return
+        revokedCapabilitiesByMod
+            .computeIfAbsent(modId) { ConcurrentHashMap.newKeySet() }
+            .add(cleanCap)
+        sessionOnlyGrants.remove(modId)
         synchronized(lock) {
             if (persistedHashes.remove(modId) != null) {
                 writeToDiskLocked()
             }
         }
+        onRevocationChanged?.invoke(modId, cleanCap)
+    }
+
+    fun revokeConsent(modId: String) {
+        revokedCapabilitiesByMod
+            .computeIfAbsent(modId) { ConcurrentHashMap.newKeySet() }
+            .add(ALL_MARKER)
+        sessionOnlyGrants.remove(modId)
+        synchronized(lock) {
+            if (persistedHashes.remove(modId) != null) {
+                writeToDiskLocked()
+            }
+        }
+        onRevocationChanged?.invoke(modId, null)
     }
 
     fun reload() {
-        sessionHumiliationGrants.clear()
+        sessionOnlyGrants.clear()
+        revokedCapabilitiesByMod.clear()
         loadFromDisk()
     }
 
@@ -77,11 +115,14 @@ class ModConsentStore(
                 val raw = consentsFile.readText(Charsets.UTF_8).trim()
                 if (raw.isEmpty()) return
                 val root = JSONObject(raw)
-                val keys = root.keys()
+                // Support both legacy flat modId -> hash and optional wrapped {"grants": {...}} format
+                val sourceObj = root.optJSONObject("grants") ?: root
+                val keys = sourceObj.keys()
                 while (keys.hasNext()) {
                     val modId = keys.next()
-                    val hash = root.optString(modId, "").trim()
-                    if (modId.isNotBlank() && hash.isNotEmpty()) {
+                    if (modId == "schemaVersion") continue
+                    val hash = (sourceObj.opt(modId) as? String)?.trim()?.lowercase().orEmpty()
+                    if (modId.isNotBlank() && isValidSha256Hex(hash)) {
                         persistedHashes[modId] = hash
                     }
                 }
@@ -112,8 +153,14 @@ class ModConsentStore(
         }
     }
 
+    private fun isValidSha256Hex(value: String): Boolean {
+        if (value.length != 64) return false
+        return value.all { (it in '0'..'9') || (it in 'a'..'f') }
+    }
+
     companion object {
         private const val TAG = "ModLoader.Consent"
+        private const val ALL_MARKER = "*"
         const val CONSENTS_FILE_NAME = "mod_consents.json"
     }
 }

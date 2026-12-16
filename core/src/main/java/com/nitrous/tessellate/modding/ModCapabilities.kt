@@ -5,7 +5,8 @@ import java.security.MessageDigest
 enum class ConsentTier {
     NORMAL,
     WARNING,
-    DANGER
+    DANGER,
+    ULTRA
 }
 
 data class CapabilityDescriptor(
@@ -16,7 +17,7 @@ data class CapabilityDescriptor(
 )
 
 /**
- * Canonical capability definitions, tier classification, and SHA-256 consent hashing for LuaKT (TDD-031).
+ * Canonical capability definitions, tier classification, and SHA-256 consent hashing for LuaKT (TDD-031 / TDD-032.5).
  */
 object ModCapabilities {
     const val WORLD_READ = "world.read"
@@ -30,10 +31,28 @@ object ModCapabilities {
     const val FILES_IO_EXTRA = "files.io.extra"
     const val FILES_IO_OTHERMODS = "files.io.othermods"
 
+    // TDD-032.5 Settings, OS/Game Info, Logging, UI Alerts & Logcat
+    const val SETTINGS_READ = "settings.read"
+    const val SETTINGS_MODIFY = "settings.modify"
+    const val SETTINGS_DEBUG_READ = "settings.debug.read"
+    const val SETTINGS_DEBUG_MODIFY = "settings.debug.modify"
+    const val OS_INFO_READ = "os.info.read"
+    const val GAME_INFO_READ = "game.info.read"
+    const val GAME_INFO_FULL_READ = "game.info.full.read"
+    const val LOGS_WRITE = "logs.write"
+    const val LOGS_READ = "logs.read"
+    const val LOGS_READ_LIVE = "logs.read.live"
+    const val UI_ALERT = "ui.alert"
+    const val LOGCAT_READ_LIVE = "logcat.read.live"
+
     // Humiliation / escalation tier (exact names preserved per C-9)
     const val FILES_IO_SYMLINKS = "files.io.pleaseNitrousIWantSymlinksINeedThemPlease"
     const val CONTENT_MORE_PROGRAMMATIC = "content.pleaseNitrousMoreProgrammaticContent"
     const val CONTENT_MORE_SCRATCHPAD = "content.pleaseNitrousMoreScratchpad"
+
+    // TDD-032.5 Ultra-tier permission (exact identifier; never shorten, rename, wildcard, or alias)
+    const val ULTRA_PROTECTED_FILES =
+        "reallypowerfuldonotconsentifyouwantsocialsecurity.ibegyounitrousirequirethisamountofpoweriamalardwhorequiresthispleasegivemeibeg"
 
     val NORMAL_CAPABILITIES = setOf(
         WORLD_READ,
@@ -44,7 +63,26 @@ object ModCapabilities {
         CONTENT_REGISTER,
         FILES_IO,
         FILES_IO_EXTRA,
-        FILES_IO_OTHERMODS
+        FILES_IO_OTHERMODS,
+        SETTINGS_READ,
+        OS_INFO_READ,
+        GAME_INFO_READ,
+        LOGS_WRITE,
+        LOGS_READ,
+        LOGS_READ_LIVE,
+        UI_ALERT
+    )
+
+    val WARNING_CAPABILITIES = setOf(
+        OS_QUIT,
+        SETTINGS_MODIFY,
+        SETTINGS_DEBUG_READ,
+        GAME_INFO_FULL_READ
+    )
+
+    val DANGER_ONLY_CAPABILITIES = setOf(
+        SETTINGS_DEBUG_MODIFY,
+        LOGCAT_READ_LIVE
     )
 
     val HUMILIATION_CAPABILITIES = setOf(
@@ -53,7 +91,20 @@ object ModCapabilities {
         CONTENT_MORE_SCRATCHPAD
     )
 
-    val ALL_CAPABILITIES = NORMAL_CAPABILITIES + OS_QUIT + HUMILIATION_CAPABILITIES
+    val ULTRA_CAPABILITIES = setOf(
+        ULTRA_PROTECTED_FILES
+    )
+
+    val ALL_CAPABILITIES =
+        NORMAL_CAPABILITIES +
+            WARNING_CAPABILITIES +
+            DANGER_ONLY_CAPABILITIES +
+            HUMILIATION_CAPABILITIES +
+            ULTRA_CAPABILITIES
+
+    fun isKnownCapability(capability: String): Boolean {
+        return ALL_CAPABILITIES.contains(capability.trim())
+    }
 
     fun isHumiliationTier(capability: String): Boolean {
         return HUMILIATION_CAPABILITIES.contains(capability)
@@ -63,10 +114,23 @@ object ModCapabilities {
         return capabilities.any { isHumiliationTier(it) }
     }
 
+    fun isUltraTier(capability: String): Boolean {
+        return ULTRA_CAPABILITIES.contains(capability)
+    }
+
+    fun containsUltra(capabilities: Collection<String>): Boolean {
+        return capabilities.any { isUltraTier(it) }
+    }
+
+    fun requiresSessionOnlyConsent(capabilities: Collection<String>): Boolean {
+        return containsHumiliation(capabilities) || containsUltra(capabilities)
+    }
+
     fun tierFor(capability: String): ConsentTier {
         return when {
-            isHumiliationTier(capability) -> ConsentTier.DANGER
-            capability == OS_QUIT -> ConsentTier.WARNING
+            isUltraTier(capability) -> ConsentTier.ULTRA
+            isHumiliationTier(capability) || DANGER_ONLY_CAPABILITIES.contains(capability) -> ConsentTier.DANGER
+            WARNING_CAPABILITIES.contains(capability) -> ConsentTier.WARNING
             else -> ConsentTier.NORMAL
         }
     }
@@ -118,6 +182,71 @@ object ModCapabilities {
                 tier = ConsentTier.NORMAL,
                 description = "Read and write files across all mod directories."
             )
+            SETTINGS_READ -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Read ordinary game settings values."
+            )
+            SETTINGS_MODIFY -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.WARNING,
+                description = "Modify ordinary game settings through validated engine controls.",
+                warningText = "This mod can alter your ordinary game settings."
+            )
+            SETTINGS_DEBUG_READ -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.WARNING,
+                description = "Read debug settings values.",
+                warningText = "This mod can inspect internal debug configuration values."
+            )
+            SETTINGS_DEBUG_MODIFY -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.DANGER,
+                description = "Modify debug settings values through validated engine controls.",
+                warningText = "This mod can alter internal debug flags and diagnostics."
+            )
+            OS_INFO_READ -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Read basic operating system name, version, architecture, and runtime info."
+            )
+            GAME_INFO_READ -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Read basic game version, engine version, platform, and current game state."
+            )
+            GAME_INFO_FULL_READ -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.WARNING,
+                description = "Read all game-information telemetry exposed by the engine API.",
+                warningText = "Exposes detailed runtime telemetry, active world info, and render state."
+            )
+            LOGS_WRITE -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Write log entries to this mod's own log directory and stream."
+            )
+            LOGS_READ -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Read this mod's own stored log files."
+            )
+            LOGS_READ_LIVE -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Read this mod's own live log stream."
+            )
+            UI_ALERT -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Display brief in-game toast notifications."
+            )
+            LOGCAT_READ_LIVE -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.DANGER,
+                description = "Read live filtered Android Logcat output while running.",
+                warningText = "Significantly broader than mod logs: exposes live application log output."
+            )
             OS_QUIT -> CapabilityDescriptor(
                 capability = capability,
                 tier = ConsentTier.WARNING,
@@ -142,10 +271,17 @@ object ModCapabilities {
                 description = "Escalate persistent scratchpad size limit to 32MB.",
                 warningText = "This mod can store up to 32MB in persistent scratchpad storage."
             )
+            ULTRA_PROTECTED_FILES -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.ULTRA,
+                description = "Bypass protected mod-security file restrictions (Permissions.json, manifest.yml, granted.json, consent.json).",
+                warningText = "ULTRA-TIER RISK: Protected mod-security files become accessible and potentially modifiable by this mod. Only consent if you completely trust the author."
+            )
             else -> CapabilityDescriptor(
                 capability = capability,
-                tier = ConsentTier.NORMAL,
-                description = "Custom capability: $capability"
+                tier = ConsentTier.WARNING,
+                description = "Unrecognized capability: $capability",
+                warningText = "Unknown capability — fails closed and will not be granted."
             )
         }
     }

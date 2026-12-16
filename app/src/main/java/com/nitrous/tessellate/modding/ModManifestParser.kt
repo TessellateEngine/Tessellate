@@ -13,6 +13,8 @@ import java.io.File
  */
 object PermissionsJsonParser {
 
+    const val MAX_REASON_LENGTH = 280
+
     fun parse(jsonText: String?): ModManifestPermissions {
         if (jsonText.isNullOrBlank()) return ModManifestPermissions()
         val stripped = stripComments(jsonText).trim()
@@ -22,29 +24,15 @@ object PermissionsJsonParser {
             val rawFlags = LinkedHashMap<String, Boolean>()
             val scopes = LinkedHashSet<String>()
             val capabilities = LinkedHashSet<String>()
+            val reasons = LinkedHashMap<String, String>()
+            val unknownCapabilities = LinkedHashSet<String>()
 
-            if (stripped.startsWith("[")) {
-                val arr = JSONArray(stripped)
-                for (i in 0 until arr.length()) {
-                    val cap = arr.optString(i, "").trim()
-                    if (cap.isNotEmpty()) {
-                        capabilities.add(cap)
-                        scopes.add(cap)
-                        rawFlags[cap] = true
-                    }
-                }
-                return ModManifestPermissions(
-                    allowOsQuit = false,
-                    allowFileIo = false,
-                    grantedScopes = scopes,
-                    rawFlags = rawFlags,
-                    capabilities = capabilities
-                )
+            fun recordReason(cap: String, rawReason: Any?) {
+                val cleaned = sanitizeReason(rawReason) ?: return
+                reasons[cap] = cleaned
             }
 
-            val root = JSONObject(stripped)
-
-            fun addCapability(cap: String) {
+            fun addCapability(cap: String, rawReason: Any? = null) {
                 val trimmed = cap.trim()
                 if (trimmed.isEmpty()) return
                 if (trimmed.equals(ModManifestPermissions.KEY_ALLOW_OS_QUIT, ignoreCase = true) ||
@@ -53,18 +41,44 @@ object PermissionsJsonParser {
                     val lower = trimmed.lowercase()
                     rawFlags[lower] = true
                     scopes.add(lower)
-                } else {
+                    recordReason(lower, rawReason)
+                } else if (ModCapabilities.isKnownCapability(trimmed)) {
                     capabilities.add(trimmed)
                     scopes.add(trimmed)
                     rawFlags[trimmed] = true
+                    recordReason(trimmed, rawReason)
+                } else {
+                    unknownCapabilities.add(trimmed)
+                    recordReason(trimmed, rawReason)
                 }
             }
 
             fun parseArray(arr: JSONArray) {
                 for (i in 0 until arr.length()) {
-                    val cap = arr.optString(i, "").trim()
-                    if (cap.isNotEmpty()) {
-                        addCapability(cap)
+                    val item = arr.opt(i)
+                    when (item) {
+                        is String -> {
+                            val cap = item.trim()
+                            if (cap.isNotEmpty()) {
+                                addCapability(cap)
+                            }
+                        }
+                        is JSONObject -> {
+                            val rawId = item.opt("id") ?: item.opt("capability")
+                            if (rawId is String) {
+                                val cap = rawId.trim()
+                                val grantedVal = when {
+                                    item.has("granted") -> item.opt("granted") as? Boolean ?: false
+                                    item.has("enabled") -> item.opt("enabled") as? Boolean ?: false
+                                    item.has("allow") -> item.opt("allow") as? Boolean ?: false
+                                    else -> true
+                                }
+                                if (cap.isNotEmpty() && grantedVal) {
+                                    addCapability(cap, item.opt("reason"))
+                                }
+                            }
+                        }
+                        // Malformed non-string / non-object entries are ignored safely (fail closed)
                     }
                 }
             }
@@ -74,14 +88,51 @@ object PermissionsJsonParser {
                 while (keys.hasNext()) {
                     val key = keys.next()
                     val value = obj.opt(key)
-                    if (value is Boolean) {
-                        rawFlags[key] = value
-                        if (value) {
-                            addCapability(key)
+                    when (value) {
+                        is Boolean -> {
+                            if (ModCapabilities.isKnownCapability(key.trim()) ||
+                                key.equals(ModManifestPermissions.KEY_ALLOW_OS_QUIT, ignoreCase = true) ||
+                                key.equals(ModManifestPermissions.KEY_ALLOW_FILE_IO, ignoreCase = true)
+                            ) {
+                                rawFlags[key] = value
+                                if (value) {
+                                    addCapability(key)
+                                }
+                            } else if (value) {
+                                unknownCapabilities.add(key.trim())
+                            }
                         }
+                        is JSONObject -> {
+                            val grantedVal = when {
+                                value.has("granted") -> value.opt("granted") as? Boolean ?: false
+                                value.has("enabled") -> value.opt("enabled") as? Boolean ?: false
+                                value.has("allow") -> value.opt("allow") as? Boolean ?: false
+                                else -> true
+                            }
+                            if (grantedVal) {
+                                addCapability(key, value.opt("reason"))
+                            }
+                        }
+                        // Malformed values (numbers, arrays, raw strings) do not grant access
                     }
                 }
             }
+
+            if (stripped.startsWith("[")) {
+                val arr = JSONArray(stripped)
+                parseArray(arr)
+                return ModManifestPermissions(
+                    allowOsQuit = rawFlags[ModManifestPermissions.KEY_ALLOW_OS_QUIT] ?: false,
+                    allowFileIo = rawFlags[ModManifestPermissions.KEY_ALLOW_FILE_IO] ?: false,
+                    grantedScopes = scopes,
+                    rawFlags = rawFlags,
+                    capabilities = capabilities,
+                    reasons = reasons,
+                    unknownCapabilities = unknownCapabilities
+                )
+            }
+
+            val root = JSONObject(stripped)
 
             val keys = root.keys()
             while (keys.hasNext()) {
@@ -94,23 +145,37 @@ object PermissionsJsonParser {
                     (key == "permissions" || key == "capabilities") && value is JSONObject -> {
                         parseObject(value)
                     }
+                    key == "reasons" && value is JSONObject -> {
+                        val rKeys = value.keys()
+                        while (rKeys.hasNext()) {
+                            val rKey = rKeys.next().trim()
+                            if (rKey.isNotEmpty()) {
+                                recordReason(rKey, value.opt(rKey))
+                            }
+                        }
+                    }
                     value is Boolean -> {
-                        rawFlags[key] = value
-                        if (value) {
-                            addCapability(key)
+                        if (ModCapabilities.isKnownCapability(key.trim()) ||
+                            key.equals(ModManifestPermissions.KEY_ALLOW_OS_QUIT, ignoreCase = true) ||
+                            key.equals(ModManifestPermissions.KEY_ALLOW_FILE_IO, ignoreCase = true)
+                        ) {
+                            rawFlags[key] = value
+                            if (value) {
+                                addCapability(key)
+                            }
+                        } else if (value) {
+                            unknownCapabilities.add(key.trim())
                         }
                     }
                 }
             }
 
-            val allowOsQuit = root.optBoolean(
-                ModManifestPermissions.KEY_ALLOW_OS_QUIT,
-                rawFlags[ModManifestPermissions.KEY_ALLOW_OS_QUIT] ?: false
-            )
-            val allowFileIo = root.optBoolean(
-                ModManifestPermissions.KEY_ALLOW_FILE_IO,
-                rawFlags[ModManifestPermissions.KEY_ALLOW_FILE_IO] ?: false
-            )
+            val allowOsQuit = root.opt(ModManifestPermissions.KEY_ALLOW_OS_QUIT) as? Boolean
+                ?: rawFlags[ModManifestPermissions.KEY_ALLOW_OS_QUIT]
+                ?: false
+            val allowFileIo = root.opt(ModManifestPermissions.KEY_ALLOW_FILE_IO) as? Boolean
+                ?: rawFlags[ModManifestPermissions.KEY_ALLOW_FILE_IO]
+                ?: false
 
             rawFlags[ModManifestPermissions.KEY_ALLOW_OS_QUIT] = allowOsQuit
             rawFlags[ModManifestPermissions.KEY_ALLOW_FILE_IO] = allowFileIo
@@ -122,10 +187,43 @@ object PermissionsJsonParser {
                 allowFileIo = allowFileIo,
                 grantedScopes = scopes,
                 rawFlags = rawFlags,
-                capabilities = capabilities
+                capabilities = capabilities,
+                reasons = reasons,
+                unknownCapabilities = unknownCapabilities
             )
         } catch (t: Throwable) {
             throw IllegalArgumentException("Invalid Permissions.json: ${t.message}", t)
+        }
+    }
+
+    fun sanitizeReason(raw: Any?): String? {
+        if (raw !is String) return null
+        val sb = StringBuilder(raw.length.coerceAtMost(MAX_REASON_LENGTH + 16))
+        var prevSpace = false
+        for (ch in raw) {
+            val mapped = when {
+                ch == '\r' || ch == '\n' || ch == '\t' -> ' '
+                ch < ' ' || ch == '\u007F' -> continue // strip control characters
+                ch.isWhitespace() -> ' '
+                else -> ch
+            }
+            if (mapped == ' ') {
+                if (!prevSpace && sb.isNotEmpty()) {
+                    sb.append(' ')
+                }
+                prevSpace = true
+            } else {
+                sb.append(mapped)
+                prevSpace = false
+            }
+            if (sb.length > MAX_REASON_LENGTH + 8) break
+        }
+        val trimmed = sb.toString().trim()
+        if (trimmed.isEmpty()) return null
+        return if (trimmed.length > MAX_REASON_LENGTH) {
+            trimmed.substring(0, MAX_REASON_LENGTH - 1).trimEnd() + "…"
+        } else {
+            trimmed
         }
     }
 

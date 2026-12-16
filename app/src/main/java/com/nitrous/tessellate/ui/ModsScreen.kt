@@ -17,11 +17,12 @@ data class ModConsentItemSnapshot(
     val capability: String,
     val tier: ConsentTier,
     val description: String,
-    val warningText: String?
+    val warningText: String?,
+    val modReason: String? = null
 )
 
 /**
- * Immutable modal snapshot for TDD-031 permission consent prompt.
+ * Immutable modal snapshot for TDD-031 / TDD-032.5 permission consent prompt.
  */
 data class ModConsentModalSnapshot(
     val modId: String,
@@ -29,7 +30,8 @@ data class ModConsentModalSnapshot(
     val modalRect: RectF,
     val items: List<ModConsentItemSnapshot>,
     val allowButton: UiButton,
-    val denyButton: UiButton
+    val denyButton: UiButton,
+    val hasUltraTier: Boolean = false
 )
 
 /**
@@ -402,8 +404,8 @@ class ModsScreen(
         val modalSnapshot = activeConsentModId?.let { cId ->
             val cMod = engine.modRegistry.getMod(cId)
             if (cMod != null && cMod.manifest.permissions.capabilities.isNotEmpty()) {
-                val modalW = (w * 0.72f).coerceIn(480f, 960f)
-                val modalH = (h * 0.76f).coerceIn(360f, 720f)
+                val modalW = (w * 0.78f).coerceIn(500f, 1080f)
+                val modalH = (h * 0.84f).coerceIn(400f, 820f)
                 val modalL = (w - modalW) * 0.5f
                 val modalT = (h - modalH) * 0.5f
                 val modalRect = RectF(modalL, modalT, modalL + modalW, modalT + modalH)
@@ -414,9 +416,11 @@ class ModsScreen(
                         capability = cap,
                         tier = desc.tier,
                         description = desc.description,
-                        warningText = desc.warningText
+                        warningText = desc.warningText,
+                        modReason = cMod.manifest.permissions.reasonFor(cap)
                     )
                 }
+                val hasUltraTier = items.any { it.tier == ConsentTier.ULTRA }
 
                 val btnW = 180f
                 val btnH = 50f
@@ -444,7 +448,8 @@ class ModsScreen(
                     modalRect = modalRect,
                     items = items,
                     allowButton = allowBtn,
-                    denyButton = denyBtn
+                    denyButton = denyBtn,
+                    hasUltraTier = hasUltraTier
                 )
             } else {
                 null
@@ -1068,71 +1073,175 @@ class ModsScreen(
         val modal = snap.consentModal
         if (modal != null) {
             // 1. Semi-transparent dark background dimming
-            drawQuadFn(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat(), 0f, 0f, 0f, 0.78f)
+            drawQuadFn(0f, 0f, surfaceWidth.toFloat(), surfaceHeight.toFloat(), 0f, 0f, 0f, 0.80f)
 
-            // 2. Draw modal panel
+            // 2. Draw modal panel (prominent red frame when Ultra-tier permission is present)
             drawPanelFn(modal.modalRect)
-            drawOutlineFn(modal.modalRect.left, modal.modalRect.top, modal.modalRect.width(), modal.modalRect.height(), 2f, 0.45f, 0.50f, 0.48f, 1f)
+            if (modal.hasUltraTier) {
+                drawOutlineFn(modal.modalRect.left, modal.modalRect.top, modal.modalRect.width(), modal.modalRect.height(), 4f, 1.0f, 0.16f, 0.16f, 1f)
+            } else {
+                drawOutlineFn(modal.modalRect.left, modal.modalRect.top, modal.modalRect.width(), modal.modalRect.height(), 2f, 0.45f, 0.50f, 0.48f, 1f)
+            }
 
-            // 3. Header title
+            // 3. Header title with full mod identity (name + ID)
+            val identityLabel = "${modal.modName} (${modal.modId})"
             fontRenderer.drawTextCentered(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
-                text = "PERMISSION CONSENT: ${truncateToWidth(modal.modName, modal.modalRect.width() - 40f, bScale, fontRenderer)}",
+                text = "PERMISSION CONSENT: ${truncateToWidth(identityLabel, modal.modalRect.width() - 48f, bScale, fontRenderer)}",
                 centerX = modal.modalRect.centerX(),
-                centerY = modal.modalRect.top + 28f,
+                centerY = modal.modalRect.top + 26f,
                 scale = bScale,
-                r = 0.98f, g = 0.98f, b = 0.98f, a = 1f,
+                r = if (modal.hasUltraTier) 1.0f else 0.98f,
+                g = if (modal.hasUltraTier) 0.42f else 0.98f,
+                b = if (modal.hasUltraTier) 0.42f else 0.98f,
+                a = 1f,
                 shadow = true
             )
 
-            // 4. Capability rows
-            var itemY = modal.modalRect.top + 62f
-            val itemLineH = fontRenderer.measureHeight(bScale)
-            val descLineH = fontRenderer.measureHeight(1)
-            for (item in modal.items.take(8)) {
+            var itemY = modal.modalRect.top + 52f
+            val contentLeft = modal.modalRect.left + 24f
+            val contentMaxW = (modal.modalRect.width() - 48f).coerceAtLeast(160f)
+            val contentBottomLimit = modal.allowButton.rect.top - 10f
+            val idLineH = fontRenderer.measureHeight(1)
+
+            // 3b. Prominent Red Ultra-tier Warning Banner
+            if (modal.hasUltraTier) {
+                val ultraWarnText = "RED WARNING [ULTRA TIER]: Protected mod-security files (Permissions.json, manifest.yml, granted.json, consent.json) become accessible!"
+                val warnLines = wrapText(ultraWarnText, contentMaxW - 20f, 1, fontRenderer)
+                val warnBoxH = (warnLines.size * (idLineH + 3f) + 12f).coerceAtLeast(30f)
+                drawQuadFn(contentLeft, itemY, contentMaxW, warnBoxH, 0.52f, 0.05f, 0.06f, 0.96f)
+                drawOutlineFn(contentLeft, itemY, contentMaxW, warnBoxH, 2f, 1.0f, 0.20f, 0.20f, 1f)
+                var warnY = itemY + 6f
+                for (wLine in warnLines) {
+                    fontRenderer.drawText(
+                        shader = shader,
+                        orthoMatrix = orthoMatrix,
+                        quadVaoId = quadVaoId,
+                        text = wLine,
+                        x = contentLeft + 10f,
+                        y = warnY,
+                        scale = 1,
+                        r = 1.0f, g = 0.85f, b = 0.85f, a = 1f,
+                        shadow = true
+                    )
+                    warnY += idLineH + 3f
+                }
+                itemY += warnBoxH + 10f
+            }
+
+            // 4. Capability rows (always render full unwrapped identifier, tier, description, warning, and untrusted mod reason)
+            for (item in modal.items) {
+                if (itemY + idLineH * 2f > contentBottomLimit) break
                 val (r, g, b) = when (item.tier) {
-                    ConsentTier.DANGER -> Triple(1.0f, 0.28f, 0.28f)
+                    ConsentTier.ULTRA -> Triple(1.0f, 0.16f, 0.16f)
+                    ConsentTier.DANGER -> Triple(1.0f, 0.38f, 0.28f)
                     ConsentTier.WARNING -> Triple(1.0f, 0.88f, 0.25f)
-                    ConsentTier.NORMAL -> Triple(0.85f, 0.88f, 0.85f)
+                    ConsentTier.NORMAL -> Triple(0.85f, 0.90f, 0.86f)
                 }
                 val tierPrefix = when (item.tier) {
+                    ConsentTier.ULTRA -> "[ULTRA RED ALERT] "
                     ConsentTier.DANGER -> "[DANGER] "
                     ConsentTier.WARNING -> "[WARNING] "
-                    ConsentTier.NORMAL -> ""
+                    ConsentTier.NORMAL -> "[NORMAL] "
                 }
-                fontRenderer.drawText(
-                    shader = shader,
-                    orthoMatrix = orthoMatrix,
-                    quadVaoId = quadVaoId,
-                    text = truncateToWidth("$tierPrefix${item.capability}", modal.modalRect.width() - 48f, bScale, fontRenderer),
-                    x = modal.modalRect.left + 24f,
-                    y = itemY,
-                    scale = bScale,
-                    r = r, g = g, b = b, a = 1f,
-                    shadow = true
-                )
-                itemY += itemLineH + 4f
-                val desc = item.warningText ?: item.description
-                fontRenderer.drawText(
-                    shader = shader,
-                    orthoMatrix = orthoMatrix,
-                    quadVaoId = quadVaoId,
-                    text = truncateToWidth(desc, modal.modalRect.width() - 60f, 1, fontRenderer),
-                    x = modal.modalRect.left + 36f,
-                    y = itemY,
-                    scale = 1,
-                    r = r * 0.92f, g = g * 0.92f, b = b * 0.92f, a = 1f,
-                    shadow = true
-                )
-                itemY += descLineH + 8f
+                val capLines = wrapIdentifierOrText("$tierPrefix${item.capability}", contentMaxW, 1, fontRenderer)
+                for (cLine in capLines) {
+                    if (itemY + idLineH > contentBottomLimit) break
+                    fontRenderer.drawText(
+                        shader = shader,
+                        orthoMatrix = orthoMatrix,
+                        quadVaoId = quadVaoId,
+                        text = cLine,
+                        x = contentLeft,
+                        y = itemY,
+                        scale = 1,
+                        r = r, g = g, b = b, a = 1f,
+                        shadow = true
+                    )
+                    itemY += idLineH + 2f
+                }
+
+                val detailText = buildString {
+                    append(item.description)
+                    if (!item.warningText.isNullOrBlank()) {
+                        append(" Warning: ").append(item.warningText)
+                    }
+                }
+                for (dLine in wrapText(detailText, contentMaxW - 14f, 1, fontRenderer)) {
+                    if (itemY + idLineH > contentBottomLimit) break
+                    fontRenderer.drawText(
+                        shader = shader,
+                        orthoMatrix = orthoMatrix,
+                        quadVaoId = quadVaoId,
+                        text = dLine,
+                        x = contentLeft + 14f,
+                        y = itemY,
+                        scale = 1,
+                        r = (r * 0.92f).coerceIn(0.65f, 1f),
+                        g = (g * 0.92f).coerceIn(0.65f, 1f),
+                        b = (b * 0.92f).coerceIn(0.65f, 1f),
+                        a = 1f,
+                        shadow = true
+                    )
+                    itemY += idLineH + 2f
+                }
+
+                if (!item.modReason.isNullOrBlank()) {
+                    val reasonLabel = "Mod reason (untrusted): ${item.modReason}"
+                    for (rLine in wrapText(reasonLabel, contentMaxW - 14f, 1, fontRenderer)) {
+                        if (itemY + idLineH > contentBottomLimit) break
+                        fontRenderer.drawText(
+                            shader = shader,
+                            orthoMatrix = orthoMatrix,
+                            quadVaoId = quadVaoId,
+                            text = rLine,
+                            x = contentLeft + 14f,
+                            y = itemY,
+                            scale = 1,
+                            r = 0.72f, g = 0.86f, b = 0.96f, a = 1f,
+                            shadow = true
+                        )
+                        itemY += idLineH + 2f
+                    }
+                }
+                itemY += 6f
             }
 
             // 5. Draw Allow and Deny buttons
             drawButtonFn(modal.allowButton, bScale)
             drawButtonFn(modal.denyButton, bScale)
         }
+    }
+
+    private fun wrapIdentifierOrText(
+        text: String,
+        maxWidthPx: Float,
+        scale: Int,
+        fontRenderer: BitmapFontRenderer
+    ): List<String> {
+        val wordWrapped = wrapText(text, maxWidthPx, scale, fontRenderer)
+        val out = mutableListOf<String>()
+        for (line in wordWrapped) {
+            if (fontRenderer.measureWidth(line, scale) <= maxWidthPx) {
+                out.add(line)
+            } else {
+                val chunk = StringBuilder()
+                for (ch in line) {
+                    val next = chunk.toString() + ch
+                    if (fontRenderer.measureWidth(next, scale) > maxWidthPx && chunk.isNotEmpty()) {
+                        out.add(chunk.toString())
+                        chunk.setLength(0)
+                    }
+                    chunk.append(ch)
+                }
+                if (chunk.isNotEmpty()) {
+                    out.add(chunk.toString())
+                }
+            }
+        }
+        return out
     }
 
     private fun wrapText(

@@ -25,7 +25,15 @@ class ModRegistry(
 
     val consentStore: ModConsentStore = ModConsentStore(
         File(WorldSaveManager.getBaseFilesDir(context), ModConsentStore.CONSENTS_FILE_NAME)
-    )
+    ).apply {
+        onRevocationChanged = { modId, capability ->
+            if (capability == null) {
+                luaModRuntime?.revokeAllCapabilities(modId)
+            } else {
+                luaModRuntime?.revokeCapability(modId, capability)
+            }
+        }
+    }
 
     val mods: List<LoadedMod>
         get() = _mods.toList()
@@ -260,6 +268,7 @@ class ModRegistry(
         val mod = getMod(cleanId) ?: return false
         val caps = mod.manifest.permissions.capabilities
         consentStore.recordConsent(cleanId, caps)
+        luaModRuntime?.restoreCapabilities(cleanId, mod.manifest.permissions)
         synchronized(lock) {
             val idx = _mods.indexOfFirst { it.manifest.id == cleanId }
             if (idx >= 0) {
@@ -272,7 +281,7 @@ class ModRegistry(
 
     fun denyConsent(id: String): Boolean {
         val cleanId = id.trim()
-        val mod = getMod(cleanId) ?: return false
+        getMod(cleanId) ?: return false
         consentStore.revokeConsent(cleanId)
         synchronized(lock) {
             val idx = _mods.indexOfFirst { it.manifest.id == cleanId }
@@ -282,6 +291,21 @@ class ModRegistry(
             }
         }
         return toggleMod(cleanId, false)
+    }
+
+    fun revokeCapability(id: String, capability: String): Boolean {
+        val cleanId = id.trim()
+        getMod(cleanId) ?: return false
+        consentStore.revokeCapability(cleanId, capability)
+        synchronized(lock) {
+            val idx = _mods.indexOfFirst { it.manifest.id == cleanId }
+            if (idx >= 0) {
+                val cur = _mods[idx]
+                _mods[idx] = cur.copy(pendingConsent = true)
+            }
+        }
+        onRestartStateChanged?.invoke()
+        return true
     }
 
     fun getAllMods(): List<LoadedMod> = _mods.toList()

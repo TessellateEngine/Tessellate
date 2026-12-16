@@ -232,6 +232,7 @@ class TessellateEngine(
     var onModConfigInputFocusChanged: ((String?) -> Unit)? = null
 
     val logcatReader = TessellateLogcatReader()
+    val modAlertManager = com.nitrous.tessellate.modding.ModAlertManager()
     val memoryProfiler = MemoryProfiler()
     val panoramaCapture = PanoramaCapture(
         context = context,
@@ -282,6 +283,12 @@ class TessellateEngine(
         }
         worldScene.onSaveWorldListener = {
             luaModRuntimeOrNull()?.saveAllScratchpads()
+        }
+        worldScene.onWorldOpenedListener = { worldId ->
+            luaModRuntimeOrNull()?.onWorldOpened(worldId)
+        }
+        worldScene.onWorldClosedListener = {
+            luaModRuntimeOrNull()?.onWorldClosed()
         }
         modRegistry = ModRegistry(context, _luaModRuntime)
         uiRenderer = TexturedUiRenderer(context, this, backend, autoLoadDiskResources = autoInitialize)

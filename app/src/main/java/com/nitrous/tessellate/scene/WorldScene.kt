@@ -101,6 +101,8 @@ class WorldScene(
     var onBlockBrokenListener: ((Long, Long, Long, String) -> Unit)? = null
     var onPlayerInteractListener: ((Long, Long, Long, String, String) -> Boolean)? = null
     var onSaveWorldListener: (() -> Unit)? = null
+    var onWorldOpenedListener: ((String) -> Unit)? = null
+    var onWorldClosedListener: (() -> Unit)? = null
 
     // Mining system state
     var miningBlockPos: BlockPos? = null
@@ -229,6 +231,7 @@ class WorldScene(
             buildWorldSaveData()?.let { initialData ->
                 saveStorage.saveLevelDataSync(initialData)
             }
+            onWorldOpenedListener?.invoke(saveStorage.worldDir.name)
         }
     }
 
@@ -296,6 +299,7 @@ class WorldScene(
             forceCheck = true
         )
         storage.cleanupOrphanedMastersAsync()
+        onWorldOpenedListener?.invoke(storage.worldDir.name)
     }
 
     /**
@@ -386,6 +390,7 @@ class WorldScene(
         } else {
             prepared.saveManager.cleanupOrphanedMastersAsync()
         }
+        onWorldOpenedListener?.invoke(prepared.saveManager.worldDir.name)
     }
 
     /**
@@ -486,6 +491,7 @@ class WorldScene(
         saveManager = null
         world.destroy()
         worldRenderer.replaceWorld(world)
+        onWorldClosedListener?.invoke()
     }
 
     private fun populateCreativeHotbar() {
