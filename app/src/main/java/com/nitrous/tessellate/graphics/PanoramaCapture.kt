@@ -217,12 +217,18 @@ class PanoramaCapture(
             return PanoramaStepOutcome.Packaging
         }
 
-        val savedCamera = camera.captureSnapshot()
-        val savedGl = backend.captureGlState()
         val face = PanoramaFace.entries[session.nextFaceIndex]
-        var releasedSlotOnError = false
+        var savedCamera: Camera3D.Snapshot? = null
+        var savedGl: GlStateSnapshot? = null
+        // Once an encoder job is launched, that job owns releasing the semaphore slot.
+        var slotOwnedByEncoder = false
 
         try {
+            // These calls can fail too. Keep them inside the protected region so every
+            // acquired slot is released and a successfully captured camera state is restored.
+            savedCamera = camera.captureSnapshot()
+            savedGl = backend.captureGlState()
+
             val maxSize = backend.queryMaxRenderTargetSize()
             if (session.resolution > maxSize) {
                 throw IllegalStateException(
@@ -281,6 +287,7 @@ class PanoramaCapture(
                 }
             }
             session.encodeJobs.add(job)
+            slotOwnedByEncoder = true
             session.nextFaceIndex++
 
             val completed = session.nextFaceIndex
@@ -293,16 +300,16 @@ class PanoramaCapture(
             }
             return PanoramaStepOutcome.CapturedFace(face, completed, total)
         } catch (t: Throwable) {
-            if (!releasedSlotOnError) {
+            if (!slotOwnedByEncoder) {
                 session.inFlightSlots.release()
-                releasedSlotOnError = true
             }
             Log.e(TAG, "Panorama capture failed during face ${face.label}", t)
             session.cancelled = true
             session.finished = true
-            cleanupGlSession(session)
+            runCatching { cleanupGlSession(session) }
+                .onFailure { Log.e(TAG, "Failed releasing panorama GL resources after capture error", it) }
             session.encodeJobs.forEach { it.cancel() }
-            session.workDir.deleteRecursively()
+            deleteWorkDirAfterEncoders(session)
             synchronized(sessionLock) {
                 if (activeSession === session) {
                     activeSession = null
@@ -311,9 +318,14 @@ class PanoramaCapture(
             session.onComplete(Result.failure(t))
             return PanoramaStepOutcome.Failed(t)
         } finally {
-            camera.restoreSnapshot(savedCamera)
-            if (savedGl != null) {
-                backend.restoreGlState(savedGl)
+            // Restoration must not mask the original capture failure.
+            savedCamera?.let { snapshot ->
+                runCatching { camera.restoreSnapshot(snapshot) }
+                    .onFailure { Log.e(TAG, "Failed restoring camera after panorama capture", it) }
+            }
+            savedGl?.let { snapshot ->
+                runCatching { backend.restoreGlState(snapshot) }
+                    .onFailure { Log.e(TAG, "Failed restoring GL state after panorama capture", it) }
             }
         }
     }
@@ -339,9 +351,7 @@ class PanoramaCapture(
             cleanupGlSession(session)
         }
         session.encodeJobs.forEach { it.cancel() }
-        scope.launch {
-            session.workDir.deleteRecursively()
-        }
+        deleteWorkDirAfterEncoders(session)
         session.onComplete(Result.failure(InterruptedException("Panorama capture cancelled.")))
     }
 
@@ -353,7 +363,18 @@ class PanoramaCapture(
         session.finished = true
         cleanupGlSession(session)
         session.encodeJobs.forEach { it.cancel() }
-        session.workDir.deleteRecursively()
+        deleteWorkDirAfterEncoders(session)
+    }
+
+    /**
+     * Bitmap compression is blocking and may not stop immediately when its coroutine is
+     * cancelled. Wait for every encoder to leave the file before deleting its work directory.
+     */
+    private fun deleteWorkDirAfterEncoders(session: ActiveSession) {
+        scope.launch {
+            session.encodeJobs.forEach { it.join() }
+            session.workDir.deleteRecursively()
+        }
     }
 
     private fun initRenderTarget(session: ActiveSession) {
