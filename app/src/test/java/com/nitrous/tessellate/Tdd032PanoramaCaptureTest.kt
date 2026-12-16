@@ -80,6 +80,7 @@ class Tdd032PanoramaCaptureTest {
         var packAlign = 1
 
         var maxRenderTargetSize = 4096
+        var failNextGlStateCapture = false
 
         // Track software RGBA pixels for current bound FBO
         private var framebufferPixels: ByteArray = ByteArray(0)
@@ -236,6 +237,10 @@ class Tdd032PanoramaCaptureTest {
         }
 
         override fun captureGlState(): GlStateSnapshot {
+            if (failNextGlStateCapture) {
+                failNextGlStateCapture = false
+                throw IllegalStateException("Induced GL state snapshot failure")
+            }
             return GlStateSnapshot(
                 drawFramebuffer = drawFbo,
                 readFramebuffer = readFbo,
@@ -586,6 +591,47 @@ class Tdd032PanoramaCaptureTest {
         assertEquals(initialCam.yaw, camera.yaw, 0.001f)
         assertTrue("FBOs must be freed after failure", backend.activeFbos.isEmpty())
         assertTrue("RBOs must be freed after failure", backend.activeRbos.isEmpty())
+    }
+
+    @Test
+    fun `GL state snapshot failure releases capture slot and completes with failure`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val backend = SoftwarePanoramaBackend()
+        val outDir = tempFolder.newFolder("panoramas_snapshot_fail")
+        val camera = Camera3D(fovDegrees = 82f).apply {
+            updateProjection(4f / 3f)
+            setFirstPersonView(-10.0, 20.0, 30.0, 12f, 95f)
+        }
+        val initialCam = camera.captureSnapshot()
+        val capture = PanoramaCapture(
+            context = context,
+            backend = backend,
+            ioDispatcher = Dispatchers.IO,
+            outputDirProvider = { outDir }
+        )
+        val latch = CountDownLatch(1)
+        var failureResult: Result<PanoramaCaptureResult>? = null
+
+        capture.requestCapture(
+            resolution = PanoramaCapture.RES_1080,
+            camera = camera,
+            rendererScene = {},
+            onComplete = { result ->
+                failureResult = result
+                latch.countDown()
+            }
+        )
+        backend.failNextGlStateCapture = true
+
+        val outcome = capture.stepGlCapture(camera)
+        assertTrue(outcome is PanoramaStepOutcome.Failed)
+        assertTrue(latch.await(10, TimeUnit.SECONDS))
+        assertTrue(failureResult!!.isFailure)
+        assertFalse(capture.isCaptureInProgress)
+        assertEquals(initialCam.eyeX, camera.eyeX, 0.0001)
+        assertEquals(initialCam.eyeY, camera.eyeY, 0.0001)
+        assertEquals(initialCam.eyeZ, camera.eyeZ, 0.0001)
+        assertTrue("No FBO should remain after snapshot failure", backend.activeFbos.isEmpty())
     }
 
     @Test
