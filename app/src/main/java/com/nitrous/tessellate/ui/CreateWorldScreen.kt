@@ -305,7 +305,7 @@ class CreateWorldScreen(
             }
             MenuButtonId.CREATE_WORLD_CREATE -> {
                 val session = buildSession()
-                engine.startWorldSession(session)
+                engine.requestCreateWorldAsync(session)
                 true
             }
             MenuButtonId.CREATE_WORLD_CANCEL -> {

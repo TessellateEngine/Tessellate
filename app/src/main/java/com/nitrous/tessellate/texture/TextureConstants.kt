@@ -78,8 +78,20 @@ object TextureConstants {
 
     val ALL_ASSET_IDS = ALL_PROTOTYPE_IDS + ALL_BLOCK_IDS + ALL_CONTROLLER_IDS + ALL_UI_IDS + ALL_TOOL_IDS
 
+    /**
+     * Static large/UI assets eligible for optional ASTC hardware compression.
+     * The block/item texture atlas remains PNG.
+     */
+    val ASTC_CANDIDATE_IDS: Set<String> = ALL_UI_IDS.toSet()
+
+    fun isAstcCandidate(id: String): Boolean = ASTC_CANDIDATE_IDS.contains(id)
+
     fun getAssetPath(id: String): String {
         return "textures/$id.png"
+    }
+
+    fun getAstcAssetPath(id: String): String {
+        return "textures/$id.astc"
     }
 
     fun getDescription(id: String): String = when (id) {

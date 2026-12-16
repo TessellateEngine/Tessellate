@@ -47,6 +47,9 @@ class Chunk(
     val blockDataMap = HashMap<Int, Map<String, TypedValue>>()
     private val blockDataLock = Any()
 
+    @Volatile
+    private var hasBlockDataEntries: Boolean = false
+
     /**
      * Lazyprop dual-layer light buffers (`-16..+16` per voxel).
      * Stay `null` while the chunk is uniformly dark (`-16`, [isCompletelyDark]) or uniformly lit
@@ -138,6 +141,7 @@ class Chunk(
                 hashMapOf(key to value)
             }
             blockDataMap[index] = updated
+            hasBlockDataEntries = true
         }
         meshDirtyEpoch++
         needsMeshRebuild = true
@@ -151,7 +155,7 @@ class Chunk(
     }
 
     fun getBlockDataAtIndex(index: Int, key: String): TypedValue? {
-        if (blockDataMap.isEmpty()) return null
+        if (!hasBlockDataEntries) return null
         return synchronized(blockDataLock) {
             blockDataMap[index]?.get(key)
         }
@@ -168,14 +172,18 @@ class Chunk(
     }
 
     fun isDevPainted(lx: Int, ly: Int, lz: Int): Boolean {
-        if (blockDataMap.isEmpty()) return false
+        if (!hasBlockDataEntries) return false
         if (lx !in 0 until SIZE || ly !in 0 until SIZE || lz !in 0 until SIZE) return false
         return isDevPaintedAtIndex(getIndex(lx, ly, lz))
     }
 
     fun removeBlockDataAtIndex(index: Int): Boolean {
         val removed = synchronized(blockDataLock) {
-            blockDataMap.remove(index) != null
+            val didRemove = blockDataMap.remove(index) != null
+            if (didRemove) {
+                hasBlockDataEntries = blockDataMap.isNotEmpty()
+            }
+            didRemove
         }
         if (removed) {
             meshDirtyEpoch++
@@ -187,9 +195,10 @@ class Chunk(
     }
 
     fun snapshotBlockData(): Map<Int, Map<String, TypedValue>> {
-        if (blockDataMap.isEmpty()) return emptyMap()
+        if (!hasBlockDataEntries) return emptyMap()
         return synchronized(blockDataLock) {
             if (blockDataMap.isEmpty()) {
+                hasBlockDataEntries = false
                 emptyMap()
             } else {
                 HashMap<Int, Map<String, TypedValue>>(blockDataMap.size).apply {
@@ -211,6 +220,7 @@ class Chunk(
                     blockDataMap[idx] = HashMap(entries)
                 }
             }
+            hasBlockDataEntries = blockDataMap.isNotEmpty()
         }
     }
 
@@ -246,9 +256,10 @@ class Chunk(
         val oldId = blocks[idx]
         if (oldId != type.id) {
             blocks[idx] = type.id
-            if (blockDataMap.isNotEmpty()) {
+            if (hasBlockDataEntries) {
                 synchronized(blockDataLock) {
                     blockDataMap.remove(idx)
+                    hasBlockDataEntries = blockDataMap.isNotEmpty()
                 }
             }
             meshDirtyEpoch++
@@ -296,9 +307,10 @@ class Chunk(
      */
     fun fill(type: BlockType) {
         blocks.fill(type.id)
-        if (blockDataMap.isNotEmpty()) {
+        if (hasBlockDataEntries) {
             synchronized(blockDataLock) {
                 blockDataMap.clear()
+                hasBlockDataEntries = false
             }
         }
         isEmpty = (type == BlockType.AIR)

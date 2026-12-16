@@ -54,7 +54,8 @@ class World private constructor(
     val isInfinite: Boolean,
     val saveStorage: WorldChunkStorage? = null,
     private val initialCenterX: Double = 24.5,
-    private val initialCenterZ: Double = 24.5
+    private val initialCenterZ: Double = 24.5,
+    deferTerrainGeneration: Boolean = false
 ) {
     /**
      * Creates an infinite procedural world configured by a player's [WorldSession] and optional save storage.
@@ -65,7 +66,8 @@ class World private constructor(
         heightChunks: Int = 8,
         saveStorage: WorldChunkStorage? = null,
         initialCenterX: Double = 24.5,
-        initialCenterZ: Double = 24.5
+        initialCenterZ: Double = 24.5,
+        deferTerrainGeneration: Boolean = false
     ) : this(
         session = session,
         seed = session.seed,
@@ -76,7 +78,8 @@ class World private constructor(
         isInfinite = true,
         saveStorage = saveStorage,
         initialCenterX = initialCenterX,
-        initialCenterZ = initialCenterZ
+        initialCenterZ = initialCenterZ,
+        deferTerrainGeneration = deferTerrainGeneration
     )
 
     /**
@@ -85,7 +88,8 @@ class World private constructor(
     constructor(
         seed: Long = 1337L,
         renderDistance: Int = 4,
-        heightChunks: Int = 8
+        heightChunks: Int = 8,
+        deferTerrainGeneration: Boolean = false
     ) : this(
         session = WorldSession(
             name = WorldSession.DEFAULT_WORLD_NAME,
@@ -94,7 +98,8 @@ class World private constructor(
             seed = seed
         ),
         renderDistance = renderDistance,
-        heightChunks = heightChunks
+        heightChunks = heightChunks,
+        deferTerrainGeneration = deferTerrainGeneration
     )
 
     /**
@@ -116,7 +121,8 @@ class World private constructor(
         chunksX = chunksX,
         chunksY = chunksY,
         chunksZ = chunksZ,
-        isInfinite = false
+        isInfinite = false,
+        deferTerrainGeneration = false
     )
 
     val sizeX: Int = chunksX * Chunk.SIZE
@@ -183,9 +189,28 @@ class World private constructor(
     private val entityLock = Any()
     private var isTickingEntities = false
 
+    @Volatile
+    private var terrainInitialized: Boolean = false
+    private val terrainInitLock = Any()
+
     init {
-        RegistryBootstrap.ensureInitialized()
-        generateTerrain()
+        if (!deferTerrainGeneration) {
+            ensureTerrainGenerated()
+        }
+    }
+
+    /**
+     * Ensures registries are initialized and initial terrain chunks exist. Safe and idempotent
+     * when deferred startup completes under watchdog supervision.
+     */
+    fun ensureTerrainGenerated() {
+        if (terrainInitialized || isDestroyed) return
+        synchronized(terrainInitLock) {
+            if (terrainInitialized || isDestroyed) return
+            RegistryBootstrap.ensureInitialized()
+            generateTerrain()
+            terrainInitialized = true
+        }
     }
 
     fun getChunk(cx: Long, cy: Long, cz: Long): Chunk? {
@@ -232,6 +257,12 @@ class World private constructor(
 
     fun consumePrebuiltMesh(pos: ChunkPos): PrebuiltChunkMesh? {
         return prebuiltMeshes.remove(pos)
+    }
+
+    fun putPrebuiltMesh(pos: ChunkPos, mesh: PrebuiltChunkMesh) {
+        if (!isDestroyed) {
+            prebuiltMeshes[pos] = mesh
+        }
     }
 
     fun stepLighting(
@@ -413,6 +444,32 @@ class World private constructor(
             }
         }
         lastChunkGenMs = (System.nanoTime() - genStartNs) / 1_000_000f
+        chunkTopologyVersion.incrementAndGet()
+    }
+
+    /**
+     * Inserts a CPU-prepared chunk into an offline/loading [World] and initializes its lighting.
+     * Must only be called before the world is published to the active scene/renderer.
+     */
+    fun insertPreparedSpawnChunk(
+        chunk: Chunk,
+        restoredEntities: List<Entity> = emptyList()
+    ) {
+        if (isDestroyed) return
+        synchronized(chunkLock) {
+            chunks[chunk.pos] = chunk
+            if (canPackChunkKey(chunk.chunkX, chunk.chunkY, chunk.chunkZ)) {
+                fastChunks.put(packChunkKey(chunk.chunkX, chunk.chunkY, chunk.chunkZ), chunk)
+            }
+        }
+        lightEngine.initializeChunkLighting(chunk, this)
+        for (entity in restoredEntities) {
+            spawnEntity(entity)
+        }
+    }
+
+    fun markSpawnTerrainPrepared() {
+        terrainInitialized = true
         chunkTopologyVersion.incrementAndGet()
     }
 

@@ -79,6 +79,11 @@ class Shader(
         }
     }
 
+    fun invalidate() {
+        programId = 0
+        uniformLocations.clear()
+    }
+
     fun release() {
         if (programId != 0) {
             backend.deleteProgram(programId)

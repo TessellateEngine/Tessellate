@@ -623,7 +623,7 @@ class Tdd016SettingsAndModdingTest {
                 end
                 function Helper.tryOverwriteVanilla()
                     local ok, err = pcall(function()
-                        Settings.registerCategory("video", { label = "Hacked" })
+                        Settings.registerReference("tessellate:fov", { type = "number", value = 90 })
                     end)
                     if not ok then Helper.overwriteError = tostring(err) end
                 end

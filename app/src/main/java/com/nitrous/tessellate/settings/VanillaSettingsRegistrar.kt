@@ -341,6 +341,14 @@ object VanillaSettingsRegistrar {
             engine.shareMemoryProfile()
         }
 
+        refs.registerAction(id = "Debug.capturePanorama1080") {
+            engine.requestPanoramaCapture(com.nitrous.tessellate.graphics.PanoramaCapture.RES_1080)
+        }
+
+        refs.registerAction(id = "Debug.capturePanorama2048") {
+            engine.requestPanoramaCapture(com.nitrous.tessellate.graphics.PanoramaCapture.RES_2048)
+        }
+
         // 3. Register Vanilla Settings Definitions (ONLY existing engine functionality)
         val defaults = GameSettings()
 
@@ -759,6 +767,34 @@ object VanillaSettingsRegistrar {
                 persist = false,
                 screen = SettingScreenTarget.DEBUG_OPTIONS,
                 order = 30
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_panorama_1080",
+                label = "Panorama 1080x1080",
+                description = "Captures a 6-face 1080x1080 cubemap panorama ZIP from camera origin",
+                controlType = SettingControlType.BUTTON,
+                referenceId = "Debug.capturePanorama1080",
+                categoryId = CAT_DEBUG_ACTIONS,
+                persist = false,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 40
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_panorama_2048",
+                label = "Panorama 2048x2048",
+                description = "Captures a 6-face 2048x2048 cubemap panorama ZIP from camera origin",
+                controlType = SettingControlType.BUTTON,
+                referenceId = "Debug.capturePanorama2048",
+                categoryId = CAT_DEBUG_ACTIONS,
+                persist = false,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 45
             )
         )
 

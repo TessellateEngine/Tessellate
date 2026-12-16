@@ -587,12 +587,28 @@ object RegistryBootstrap {
                     lastActiveSnapshot = previousSnapshot
                     state = State.INITIALIZED
                 } else {
+                    clearRegistriesForBootstrap()
+                    lastActiveSnapshot = null
                     state = State.UNINITIALIZED
                 }
             } else if (!preserveExistingOnFailure) {
                 state = State.UNINITIALIZED
             }
             throw t
+        }
+    }
+
+    /**
+     * Resets any half-populated registry entries when an initialization attempt fails or is aborted.
+     * Already-initialized frozen registries are left untouched unless [force] is true.
+     */
+    fun resetAfterFailedInitialization(force: Boolean = false) {
+        synchronized(bootstrapLock) {
+            if (force || state != State.INITIALIZED) {
+                clearRegistriesForBootstrap()
+                lastActiveSnapshot = null
+                state = State.UNINITIALIZED
+            }
         }
     }
 

@@ -20,6 +20,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -60,12 +63,52 @@ class WorldSaveManager(
     private val levelLock = Any()
     private val migrationLock = Any()
 
+    enum class AtomicWriteStage {
+        BEFORE_TMP_CREATE,
+        DURING_TMP_WRITE,
+        BEFORE_SYNC,
+        AFTER_SYNC_BEFORE_SWAP,
+        DURING_BACKUP_STAGE,
+        DURING_TARGET_RENAME,
+        BEFORE_BACKUP_CLEANUP,
+        DURING_BACKUP_RESTORE
+    }
+
+    enum class LevelDataSource {
+        PRIMARY,
+        BACKUP
+    }
+
+    data class LevelLoadResult(
+        val data: WorldSaveData,
+        val source: LevelDataSource
+    )
+
+    sealed class ChunkReadOutcome {
+        data object Missing : ChunkReadOutcome()
+        data class Valid(val bytes: ByteArray) : ChunkReadOutcome()
+        data class Corrupt(val reason: String) : ChunkReadOutcome()
+    }
+
     /**
      * Optional test hook invoked during [writeBytesAtomically] after syncing the `.tmp` file and before
      * renaming it to the target file. Allows deterministic simulation of write failures without partial writes.
      */
     @Volatile
     internal var testAtomicWriteStageHook: ((targetFile: File, tmpFile: File) -> Unit)? = null
+
+    /**
+     * Optional fine-grained test hook invoked across all persistence protocol boundaries.
+     */
+    @Volatile
+    internal var testWriteBoundaryHook: ((stage: AtomicWriteStage, targetFile: File, tmpFile: File) -> Unit)? = null
+
+    /**
+     * When true, forces [renameReplacing] to exercise the rename-through-backup recovery path
+     * even on filesystems where `tmpFile.renameTo(targetFile)` would overwrite directly.
+     */
+    @Volatile
+    internal var testForceBackupSwapFallback: Boolean = false
 
     /**
      * Optional test hook invoked at named stages of [migrateLegacyChunkFilenames] to verify crash recovery.
@@ -77,6 +120,24 @@ class WorldSaveManager(
     private data class PendingBlockDataWrite(val version: Long, val blockData: Map<Int, Map<String, TypedValue>>)
     private data class PendingEntityWrite(val version: Long, val entities: List<SavedEntityData>)
 
+    enum class SaveOperationState {
+        NOT_REQUESTED,
+        QUEUED,
+        IN_PROGRESS,
+        COMPLETED,
+        FAILED
+    }
+
+    data class SaveOperationStatus(
+        val state: SaveOperationState = SaveOperationState.NOT_REQUESTED,
+        val errorMessage: String? = null,
+        val completedAtMs: Long = 0L,
+        val sequenceId: Long = 0L
+    )
+
+    @Volatile
+    internal var testFailOnTargetRename: Boolean = false
+
     private data class QueuedChunkTask(
         val chunk: Chunk?,
         val epochAtStart: Int,
@@ -87,7 +148,7 @@ class WorldSaveManager(
         val dataVer: Long,
         val serializedEntities: List<SavedEntityData>,
         val entityVer: Long,
-        val waiters: MutableList<CompletableDeferred<Unit>> = mutableListOf()
+        val waiters: MutableList<CompletableDeferred<Boolean>> = mutableListOf()
     )
 
     private data class QueuedLevelTask(
@@ -123,6 +184,7 @@ class WorldSaveManager(
     )
 
     private val writeVersionGen = AtomicLong(0L)
+    private val saveStatusSeqGen = AtomicLong(0L)
     private val pendingChunkWrites = ConcurrentHashMap<ChunkPos, PendingChunkWrite>()
     private val pendingBlockDataWrites = ConcurrentHashMap<ChunkPos, PendingBlockDataWrite>()
     private val pendingEntityWrites = ConcurrentHashMap<ChunkPos, PendingEntityWrite>()
@@ -135,9 +197,21 @@ class WorldSaveManager(
     val totalChunkDiskWrites = AtomicInteger(0)
     val coalescedChunkSaves = AtomicInteger(0)
 
+    private val _saveStatusFlow = MutableStateFlow(SaveOperationStatus())
+    val saveStatusFlow: StateFlow<SaveOperationStatus> = _saveStatusFlow.asStateFlow()
+
+    @Volatile
+    var saveOperationStatus: SaveOperationStatus = SaveOperationStatus()
+        private set
+
     @Volatile
     var lastSaveJob: Job? = null
         private set
+
+    private fun updateSaveOperationStatus(status: SaveOperationStatus) {
+        saveOperationStatus = status
+        _saveStatusFlow.value = status
+    }
 
     fun chunkFileFor(pos: ChunkPos): File =
         File(chunksDir, ChunkFilenameCodec.encodeChunkFilename(pos))
@@ -493,7 +567,7 @@ class WorldSaveManager(
     private fun enqueueChunkTaskLocked(
         chunk: Chunk,
         serializedEntities: List<SavedEntityData>
-    ): CompletableDeferred<Unit> {
+    ): CompletableDeferred<Boolean> {
         val epochAtStart = chunk.saveEpoch
         val pos = ChunkPos(chunk.chunkX, chunk.chunkY, chunk.chunkZ)
         val bytesCopy: ByteArray? = if (isAllAir(chunk.blocks)) null else chunk.blocks.copyOf()
@@ -506,7 +580,7 @@ class WorldSaveManager(
         pendingBlockDataWrites[pos] = PendingBlockDataWrite(dataVer, blockDataCopy)
         pendingEntityWrites[pos] = PendingEntityWrite(entityVer, serializedEntities)
 
-        val deferred = CompletableDeferred<Unit>()
+        val deferred = CompletableDeferred<Boolean>()
         synchronized(queueLock) {
             val existing = queuedChunks[pos]
             val waiters = if (existing != null) {
@@ -527,6 +601,14 @@ class WorldSaveManager(
                 entityVer = entityVer,
                 waiters = waiters
             )
+            if (saveOperationStatus.state != SaveOperationState.IN_PROGRESS) {
+                updateSaveOperationStatus(
+                    SaveOperationStatus(
+                        state = SaveOperationState.QUEUED,
+                        sequenceId = saveStatusSeqGen.incrementAndGet()
+                    )
+                )
+            }
         }
         return deferred
     }
@@ -599,6 +681,12 @@ class WorldSaveManager(
 
             if (levelTask != null) {
                 val task = levelTask!!
+                updateSaveOperationStatus(
+                    SaveOperationStatus(
+                        state = SaveOperationState.IN_PROGRESS,
+                        sequenceId = saveStatusSeqGen.incrementAndGet()
+                    )
+                )
                 var ok = false
                 try {
                     ok = writeLevelDataInternal(task.data)
@@ -611,12 +699,39 @@ class WorldSaveManager(
                     for (w in task.waiters) {
                         w.complete(ok)
                     }
+                    if (!ok) {
+                        updateSaveOperationStatus(
+                            SaveOperationStatus(
+                                state = SaveOperationState.FAILED,
+                                errorMessage = "Failed writing level metadata",
+                                completedAtMs = System.currentTimeMillis(),
+                                sequenceId = saveStatusSeqGen.incrementAndGet()
+                            )
+                        )
+                    } else if (synchronized(queueLock) { queuedLevelData == null && queuedChunks.isEmpty() }) {
+                        updateSaveOperationStatus(
+                            SaveOperationStatus(
+                                state = SaveOperationState.COMPLETED,
+                                completedAtMs = System.currentTimeMillis(),
+                                sequenceId = saveStatusSeqGen.incrementAndGet()
+                            )
+                        )
+                    }
                 }
             } else if (chunkTask != null) {
                 val task = chunkTask!!
+                if (saveOperationStatus.state == SaveOperationState.QUEUED) {
+                    updateSaveOperationStatus(
+                        SaveOperationStatus(
+                            state = SaveOperationState.IN_PROGRESS,
+                            sequenceId = saveStatusSeqGen.incrementAndGet()
+                        )
+                    )
+                }
+                var ok = false
                 try {
                     ensureBase36Migrated()
-                    val ok = writeChunkAndEntitiesInternal(
+                    ok = writeChunkAndEntitiesInternal(
                         task.pos,
                         task.bytesCopy,
                         task.chunkVer,
@@ -629,13 +744,23 @@ class WorldSaveManager(
                         task.chunk.needsSave = false
                     }
                 } catch (e: CancellationException) {
-                    for (w in task.waiters) w.complete(Unit)
+                    for (w in task.waiters) w.complete(false)
                     throw e
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed queued chunk/entity write for ${task.pos}", t)
                 } finally {
                     for (w in task.waiters) {
-                        w.complete(Unit)
+                        w.complete(ok)
+                    }
+                    if (!ok) {
+                        updateSaveOperationStatus(
+                            SaveOperationStatus(
+                                state = SaveOperationState.FAILED,
+                                errorMessage = "Failed writing chunk ${task.pos}",
+                                completedAtMs = System.currentTimeMillis(),
+                                sequenceId = saveStatusSeqGen.incrementAndGet()
+                            )
+                        )
                     }
                 }
             } else if (cleanupTask != null) {
@@ -736,10 +861,32 @@ class WorldSaveManager(
         return true
     }
 
+    /**
+     * Atomically writes `level.json` with retained previous-version backup (`level.json.bak`).
+     *
+     * Trade-off documented per persistence audit:
+     * - `level.json` (<2KB metadata) retains `level.json.bak` of the prior validated save so post-commit
+     *   truncation or external corruption of `level.json` remains recoverable via [parseLevelDataWithSource].
+     * - Chunk pointers, V4 content-addressed masters, sidecars, and entity files use atomic replacement
+     *   (`.tmp` + fsync + swap) without retaining `.bak` copies to avoid doubling world disk footprint,
+     *   relying instead on immutable hashed masters and non-destructive corrupt-chunk quarantine.
+     */
     private fun writeLevelDataInternal(normalized: WorldSaveData): Boolean = synchronized(levelLock) {
         return try {
             ensureDirectoriesExist()
-            writeTextAtomically(levelFile, serializeLevelData(normalized))
+            val json = serializeLevelData(normalized)
+            val roundTrip = levelAdapter.fromJson(json)
+                ?: throw IOException("Serialized level.json failed validation before write")
+            if (!isValidWorldSaveData(roundTrip)) {
+                throw IOException("Serialized level.json contains invalid world invariants")
+            }
+            writeBytesAtomicallyInternal(
+                targetFile = levelFile,
+                bytes = json.toByteArray(Charsets.UTF_8),
+                invokeTestHook = true,
+                preserveValidBackup = true,
+                validateExistingTarget = { file -> parseLevelDataStrict(file) != null }
+            )
             true
         } catch (e: Exception) {
             Log.e(TAG, "Failed writing level.json at ${levelFile.absolutePath}", e)
@@ -855,34 +1002,72 @@ class WorldSaveManager(
     private fun writeBytesAtomicallyInternal(
         targetFile: File,
         bytes: ByteArray,
-        invokeTestHook: Boolean
+        invokeTestHook: Boolean,
+        preserveValidBackup: Boolean = false,
+        validateExistingTarget: ((File) -> Boolean)? = null
     ) {
         val parent = targetFile.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
         val tmpFile = File(parent, "${targetFile.name}$TEMP_SUFFIX")
+        val backupTmpFile = File(parent, "${targetFile.name}.bak$TEMP_SUFFIX")
+        val backupFile = File(parent, "${targetFile.name}.bak")
         var replaced = false
         try {
+            if (invokeTestHook) {
+                testWriteBoundaryHook?.invoke(AtomicWriteStage.BEFORE_TMP_CREATE, targetFile, tmpFile)
+            }
             FileOutputStream(tmpFile).use { fos ->
                 fos.write(bytes)
+                if (invokeTestHook) {
+                    testWriteBoundaryHook?.invoke(AtomicWriteStage.DURING_TMP_WRITE, targetFile, tmpFile)
+                }
                 fos.flush()
+                if (invokeTestHook) {
+                    testWriteBoundaryHook?.invoke(AtomicWriteStage.BEFORE_SYNC, targetFile, tmpFile)
+                }
                 try {
                     fos.fd.sync()
                 } catch (_: SyncFailedException) {
                     // Best-effort sync on virtual/test filesystems
                 }
             }
+            if (!tmpFile.exists() || tmpFile.length() != bytes.size.toLong()) {
+                throw IOException("Temporary file size validation failed for ${tmpFile.name}")
+            }
             if (invokeTestHook) {
                 testAtomicWriteStageHook?.invoke(targetFile, tmpFile)
+                testWriteBoundaryHook?.invoke(AtomicWriteStage.AFTER_SYNC_BEFORE_SWAP, targetFile, tmpFile)
             }
-            if (!renameReplacing(tmpFile, targetFile)) {
+            if (preserveValidBackup && targetFile.exists() && (validateExistingTarget?.invoke(targetFile) != false)) {
+                if (invokeTestHook) {
+                    testWriteBoundaryHook?.invoke(AtomicWriteStage.DURING_BACKUP_STAGE, targetFile, tmpFile)
+                }
+                val existingBytes = targetFile.readBytes()
+                FileOutputStream(backupTmpFile).use { bakFos ->
+                    bakFos.write(existingBytes)
+                    bakFos.flush()
+                    try {
+                        bakFos.fd.sync()
+                    } catch (_: SyncFailedException) {
+                    }
+                }
+                if (!backupTmpFile.renameTo(backupFile)) {
+                    if (backupFile.exists()) backupFile.delete()
+                    backupTmpFile.renameTo(backupFile)
+                }
+            }
+            if (!renameReplacing(tmpFile, targetFile, invokeTestHook = invokeTestHook, retainValidBackup = preserveValidBackup)) {
                 throw IOException("Failed to atomically replace ${targetFile.name}")
             }
             replaced = true
         } finally {
             if (!replaced && tmpFile.exists()) {
                 tmpFile.delete()
+            }
+            if (backupTmpFile.exists()) {
+                backupTmpFile.delete()
             }
         }
     }
@@ -891,22 +1076,60 @@ class WorldSaveManager(
         writeBytesAtomically(targetFile, content.toByteArray(Charsets.UTF_8))
     }
 
-    private fun renameReplacing(sourceFile: File, targetFile: File): Boolean {
-        if (sourceFile.renameTo(targetFile)) {
+    private fun renameReplacing(
+        sourceFile: File,
+        targetFile: File,
+        invokeTestHook: Boolean = false,
+        retainValidBackup: Boolean = false
+    ): Boolean {
+        val backupFile = File(targetFile.parentFile, "${targetFile.name}.bak")
+        if (invokeTestHook) {
+            testWriteBoundaryHook?.invoke(AtomicWriteStage.DURING_TARGET_RENAME, targetFile, sourceFile)
+        }
+        val canDirectRename = !testForceBackupSwapFallback && !testFailOnTargetRename
+        if (canDirectRename && sourceFile.renameTo(targetFile)) {
+            if (!retainValidBackup && backupFile.exists()) {
+                if (invokeTestHook) {
+                    testWriteBoundaryHook?.invoke(AtomicWriteStage.BEFORE_BACKUP_CLEANUP, targetFile, sourceFile)
+                }
+                backupFile.delete()
+            }
             return true
         }
         if (targetFile.exists()) {
-            val backupFile = File(targetFile.parentFile, "${targetFile.name}.bak")
-            if (backupFile.exists()) {
+            if (invokeTestHook) {
+                testWriteBoundaryHook?.invoke(AtomicWriteStage.DURING_BACKUP_STAGE, targetFile, sourceFile)
+            }
+            if (backupFile.exists() && !retainValidBackup) {
                 backupFile.delete()
             }
-            if (targetFile.renameTo(backupFile)) {
-                if (sourceFile.renameTo(targetFile)) {
+            val backupSaved = if (retainValidBackup && backupFile.exists()) {
+                // Keep existing validated backup; if direct move needed, replace backup atomically
+                if (targetFile.renameTo(backupFile)) true else {
                     backupFile.delete()
+                    targetFile.renameTo(backupFile)
+                }
+            } else {
+                targetFile.renameTo(backupFile)
+            }
+            if (backupSaved) {
+                val targetPromoted = !testFailOnTargetRename && sourceFile.renameTo(targetFile)
+                if (targetPromoted) {
+                    if (!retainValidBackup && backupFile.exists()) {
+                        if (invokeTestHook) {
+                            testWriteBoundaryHook?.invoke(AtomicWriteStage.BEFORE_BACKUP_CLEANUP, targetFile, sourceFile)
+                        }
+                        backupFile.delete()
+                    }
                     return true
+                }
+                if (invokeTestHook) {
+                    testWriteBoundaryHook?.invoke(AtomicWriteStage.DURING_BACKUP_RESTORE, targetFile, sourceFile)
                 }
                 backupFile.renameTo(targetFile)
             }
+        } else if (!testFailOnTargetRename && sourceFile.renameTo(targetFile)) {
+            return true
         }
         return false
     }
@@ -979,6 +1202,58 @@ class WorldSaveManager(
     }
 
     /**
+     * Non-destructive chunk read for staged async world loading: validates and decodes chunk data
+     * without renaming, quarantining, or mutating any files on disk if corruption is detected.
+     */
+    fun readChunkBytesNonDestructive(pos: ChunkPos): ChunkReadOutcome {
+        pendingChunkWrites[pos]?.let { pending ->
+            return if (pending.bytes != null) ChunkReadOutcome.Valid(pending.bytes.copyOf()) else ChunkReadOutcome.Missing
+        }
+        synchronized(lockFor(pos)) {
+            pendingChunkWrites[pos]?.let { pending ->
+                return if (pending.bytes != null) ChunkReadOutcome.Valid(pending.bytes.copyOf()) else ChunkReadOutcome.Missing
+            }
+            val file = chunkFileFor(pos)
+            if (!file.exists() || !file.isFile) {
+                return ChunkReadOutcome.Missing
+            }
+            return try {
+                val rawBytes = file.readBytes()
+                val format = OsmiumCodec.detectFormat(rawBytes)
+                    ?: return ChunkReadOutcome.Corrupt("Unrecognized chunk header in ${file.name}")
+                if (format == OsmiumFormat.V4_POINTER) {
+                    val expectedHash = OsmiumCodec.decodePointerHash(rawBytes)
+                        ?: return ChunkReadOutcome.Corrupt("Invalid chunk pointer in ${file.name}")
+                    val hashHex = OsmiumCodec.sha256Hex(expectedHash)
+                    val masterFile = masterFileFor(hashHex)
+                    val masterBytes = synchronized(masterLock) {
+                        if (!masterFile.exists() || !masterFile.isFile) null else masterFile.readBytes()
+                    } ?: return ChunkReadOutcome.Corrupt("Missing chunk master payload for ${file.name}")
+                    val decoded = OsmiumCodec.decode(masterBytes)
+                        ?: return ChunkReadOutcome.Corrupt("Chunk decompression failed for ${file.name}")
+                    if (decoded.size != Chunk.VOLUME) {
+                        return ChunkReadOutcome.Corrupt("Unexpected decoded size in ${file.name}")
+                    }
+                    val actualHash = OsmiumCodec.sha256Bytes(decoded)
+                    if (!MessageDigest.isEqual(actualHash, expectedHash)) {
+                        return ChunkReadOutcome.Corrupt("Checksum mismatch in ${file.name}")
+                    }
+                    ChunkReadOutcome.Valid(decoded)
+                } else {
+                    val decoded = OsmiumCodec.decode(rawBytes)
+                        ?: return ChunkReadOutcome.Corrupt("Chunk decompression failed for ${file.name}")
+                    if (decoded.size != Chunk.VOLUME) {
+                        return ChunkReadOutcome.Corrupt("Unexpected decoded size in ${file.name}")
+                    }
+                    ChunkReadOutcome.Valid(decoded)
+                }
+            } catch (e: Exception) {
+                ChunkReadOutcome.Corrupt(e.message ?: "Failed reading ${file.name}")
+            }
+        }
+    }
+
+    /**
      * Reads sparse custom block metadata from Base36 `chunks/c_X_Y_Z.data` (or pending async write).
      */
     override fun loadBlockData(pos: ChunkPos): Map<Int, Map<String, TypedValue>> {
@@ -1038,19 +1313,27 @@ class WorldSaveManager(
 
     /**
      * Enqueues `level.json`, all currently loaded chunks, and all active entities
-     * onto the single [Dispatchers.IO] save queue.
+     * onto the single [Dispatchers.IO] save queue and resolves to `true` only when every
+     * queued write succeeds.
      */
     fun saveWorldSnapshotAsync(
         saveData: WorldSaveData,
         loadedChunks: List<Chunk>,
         activeEntities: List<Entity>,
         chunksY: Int
-    ): Job {
+    ): CompletableDeferred<Boolean> {
         val grouped = groupEntitiesForSnapshot(activeEntities, chunksY)
-        val batchDone = CompletableDeferred<Unit>()
-        val waiterJobs = ArrayList<Job>(1 + loadedChunks.size)
+        val batchDone = CompletableDeferred<Boolean>()
+        val waiterJobs = ArrayList<CompletableDeferred<Boolean>>(1 + loadedChunks.size)
+        val seqId = saveStatusSeqGen.incrementAndGet()
 
         synchronized(queueLock) {
+            updateSaveOperationStatus(
+                SaveOperationStatus(
+                    state = SaveOperationState.QUEUED,
+                    sequenceId = seqId
+                )
+            )
             waiterJobs.add(enqueueLevelTask(saveData))
             for (chunk in loadedChunks) {
                 val pos = ChunkPos(chunk.chunkX, chunk.chunkY, chunk.chunkZ)
@@ -1060,10 +1343,34 @@ class WorldSaveManager(
             ensureWorkerRunningLocked()
 
             val remaining = AtomicInteger(waiterJobs.size)
+            val allOk = java.util.concurrent.atomic.AtomicBoolean(true)
             for (w in waiterJobs) {
-                w.invokeOnCompletion {
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                w.invokeOnCompletion { throwable ->
+                    val entryOk = if (throwable != null || w.isCancelled) {
+                        false
+                    } else {
+                        try {
+                            w.getCompleted()
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                    if (!entryOk) {
+                        allOk.set(false)
+                    }
                     if (remaining.decrementAndGet() == 0) {
-                        batchDone.complete(Unit)
+                        val finalOk = allOk.get()
+                        val endSeq = saveStatusSeqGen.incrementAndGet()
+                        updateSaveOperationStatus(
+                            SaveOperationStatus(
+                                state = if (finalOk) SaveOperationState.COMPLETED else SaveOperationState.FAILED,
+                                errorMessage = if (finalOk) null else (saveOperationStatus.errorMessage ?: "One or more save writes failed"),
+                                completedAtMs = System.currentTimeMillis(),
+                                sequenceId = endSeq
+                            )
+                        )
+                        batchDone.complete(finalOk)
                     }
                 }
             }
@@ -1075,16 +1382,19 @@ class WorldSaveManager(
     /**
      * Enqueues `level.json`, all loaded chunks, and all active entities onto the single
      * [Dispatchers.IO] queue and performs a blocking flush so every pending write finishes
-     * before returning (used on save-and-quit and app teardown).
+     * before returning (used on blocking tests / synchronous callers).
      */
     fun saveWorldSnapshotSync(
         saveData: WorldSaveData,
         loadedChunks: List<Chunk>,
         activeEntities: List<Entity>,
         chunksY: Int
-    ) {
-        saveWorldSnapshotAsync(saveData, loadedChunks, activeEntities, chunksY)
+    ): Boolean {
+        val deferred = saveWorldSnapshotAsync(saveData, loadedChunks, activeEntities, chunksY)
         flushBlocking()
+        return runBlocking {
+            deferred.await()
+        }
     }
 
     /**
@@ -1213,26 +1523,11 @@ class WorldSaveManager(
             val dirs = savesRoot.listFiles()?.filter { it.isDirectory } ?: return emptyList()
             val result = ArrayList<WorldSaveData>(dirs.size)
             for (dir in dirs) {
-                val primaryFile = File(dir, LEVEL_FILE_NAME)
-                val targetFile = if (primaryFile.exists() && primaryFile.isFile && primaryFile.length() > 0L) {
-                    primaryFile
-                } else {
-                    val backupFile = File(dir, "$LEVEL_FILE_NAME.bak")
-                    if (backupFile.exists() && backupFile.isFile && backupFile.length() > 0L) backupFile else primaryFile
+                val loaded = parseLevelDataWithSource(File(dir, LEVEL_FILE_NAME)) ?: continue
+                if (loaded.source == LevelDataSource.BACKUP) {
+                    Log.w(TAG, "Recovered world metadata from level.json.bak for '${dir.name}'")
                 }
-                if (!targetFile.exists() || !targetFile.isFile || targetFile.length() == 0L) continue
-                try {
-                    val json = targetFile.readText()
-                    if (json.isBlank()) continue
-                    val parsed = levelAdapter.fromJson(json) ?: continue
-                    result.add(
-                        parsed.copy(
-                            folderName = dir.name
-                        )
-                    )
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Failed to read world metadata from ${targetFile.absolutePath}", t)
-                }
+                result.add(loaded.data.copy(folderName = dir.name))
             }
             result.sortWith(
                 compareByDescending<WorldSaveData> { it.lastSavedEpochMs }
@@ -1260,21 +1555,42 @@ class WorldSaveManager(
             }
         }
 
-        fun parseLevelData(file: File): WorldSaveData? {
-            val target = if (file.exists() && file.isFile && file.length() > 0L) {
-                file
-            } else {
-                val backup = File(file.parentFile, "${file.name}.bak")
-                if (backup.exists() && backup.isFile && backup.length() > 0L) backup else file
-            }
-            if (!target.exists() || !target.isFile || target.length() == 0L) return null
+        fun isValidWorldSaveData(data: WorldSaveData): Boolean {
+            return data.worldName.isNotBlank() &&
+                data.playerX.isFinite() &&
+                data.playerY.isFinite() &&
+                data.playerZ.isFinite() &&
+                data.playerYaw.isFinite() &&
+                data.playerPitch.isFinite()
+        }
+
+        internal fun parseLevelDataStrict(file: File): WorldSaveData? {
+            if (!file.exists() || !file.isFile || file.length() == 0L) return null
             return try {
-                val json = target.readText()
-                if (json.isBlank()) null else levelAdapter.fromJson(json)
+                val json = file.readText()
+                if (json.isBlank()) return null
+                val parsed = levelAdapter.fromJson(json) ?: return null
+                if (isValidWorldSaveData(parsed)) parsed else null
             } catch (t: Throwable) {
-                Log.w(TAG, "Failed to parse level.json at ${target.absolutePath}", t)
+                Log.w(TAG, "Failed to parse level data at ${file.absolutePath}", t)
                 null
             }
+        }
+
+        fun parseLevelDataWithSource(file: File): LevelLoadResult? {
+            parseLevelDataStrict(file)?.let { validPrimary ->
+                return LevelLoadResult(validPrimary, LevelDataSource.PRIMARY)
+            }
+            val backup = File(file.parentFile, "${file.name}.bak")
+            parseLevelDataStrict(backup)?.let { validBackup ->
+                Log.w(TAG, "Primary ${file.name} invalid/missing; falling back to validated ${backup.name}")
+                return LevelLoadResult(validBackup, LevelDataSource.BACKUP)
+            }
+            return null
+        }
+
+        fun parseLevelData(file: File): WorldSaveData? {
+            return parseLevelDataWithSource(file)?.data
         }
 
         fun serializeLevelData(data: WorldSaveData): String = levelAdapter.toJson(data)

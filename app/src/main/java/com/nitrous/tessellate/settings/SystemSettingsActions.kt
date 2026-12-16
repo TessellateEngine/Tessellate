@@ -356,6 +356,56 @@ object SystemSettingsActions {
     }
 
     /**
+     * Shares a captured 6-face panorama ZIP archive via [FileProvider] (`"Share Panorama"`).
+     */
+    fun sharePanoramaZip(
+        context: Context,
+        zipFile: File,
+        customLauncher: ((Intent) -> Boolean)? = null
+    ): ReferenceActionResult {
+        if (!zipFile.exists() || zipFile.length() <= 0L) {
+            return ReferenceActionResult(false, "Panorama archive missing: ${zipFile.name}")
+        }
+        return try {
+            val authority = "${context.packageName}.fileprovider"
+            val contentUri = FileProvider.getUriForFile(context, authority, zipFile)
+
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                putExtra(Intent.EXTRA_SUBJECT, "Tessellate Panorama (${zipFile.name})")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = ClipData.newRawUri("Tessellate Panorama", contentUri)
+            }
+
+            val chooser = Intent.createChooser(sendIntent, "Share Panorama").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+
+            if (customLauncher != null) {
+                val handled = customLauncher(chooser)
+                return if (handled) {
+                    ReferenceActionResult(true, "Prepared panorama archive ${zipFile.name}")
+                } else {
+                    ReferenceActionResult(false, "Share sheet unavailable. Saved to ${zipFile.absolutePath}")
+                }
+            }
+
+            context.startActivity(chooser)
+            ReferenceActionResult(true, "Sharing panorama archive (${zipFile.name})")
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "No Activity available to share panorama archive", e)
+            ReferenceActionResult(false, "Saved to ${zipFile.absolutePath} (no share handler)")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed sharing panorama ZIP", t)
+            ReferenceActionResult(false, "Failed sharing panorama: ${t.message ?: "error"}")
+        }
+    }
+
+    /**
      * Deletes temporary cache files inside [Context.getCacheDir], [Context.getExternalCacheDir],
      * and any transient `.cache`/`.tmp` directories under external files cache, while NEVER touching
      * `files/saves/`, `files/settings.json`, or `files/mods/`. Also requests a safe GPU mesh/texture flush.

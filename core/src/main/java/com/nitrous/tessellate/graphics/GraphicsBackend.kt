@@ -1,6 +1,7 @@
 package com.nitrous.tessellate.graphics
 
 import java.nio.Buffer
+import java.nio.ByteBuffer
 
 /**
  * Platform-independent rendering backend contract for Tessellate.
@@ -67,10 +68,40 @@ interface GraphicsBackend {
         type: Int,
         pixels: Buffer
     )
+    fun queryExtensions(): String? = null
+    fun compressedTexImage2D(
+        target: Int,
+        level: Int,
+        internalFormat: Int,
+        width: Int,
+        height: Int,
+        border: Int,
+        data: Buffer
+    ): Boolean = false
     fun setDepthTest(enabled: Boolean)
     fun setDepthFunc(func: Int)
+    fun setDepthMask(enabled: Boolean) {}
     fun setCullFace(enabled: Boolean)
     fun setFrontFace(mode: Int)
     fun setCullFaceMode(mode: Int)
     fun setBlending(enabled: Boolean)
+    fun setScissorTest(enabled: Boolean) {}
+    fun setClearColor(r: Float, g: Float, b: Float, a: Float) {}
+    fun setViewport(x: Int, y: Int, width: Int, height: Int) {}
+
+    // Framebuffers & Readback
+    fun createFramebuffer(): Int = 0
+    fun deleteFramebuffer(handle: Int) {}
+    fun bindFramebuffer(target: Int, handle: Int) {}
+    fun framebufferTexture2D(target: Int, attachment: Int, texTarget: Int, texture: Int, level: Int) {}
+    fun createRenderbuffer(): Int = 0
+    fun deleteRenderbuffer(handle: Int) {}
+    fun bindRenderbuffer(target: Int, handle: Int) {}
+    fun renderbufferStorage(target: Int, internalFormat: Int, width: Int, height: Int) {}
+    fun framebufferRenderbuffer(target: Int, attachment: Int, renderbufferTarget: Int, renderbuffer: Int) {}
+    fun checkFramebufferStatus(target: Int): Int = GlConstants.GL_FRAMEBUFFER_COMPLETE
+    fun queryMaxRenderTargetSize(): Int = 4096
+    fun readPixelsRgba(x: Int, y: Int, width: Int, height: Int, pixels: ByteBuffer) {}
+    fun captureGlState(): GlStateSnapshot? = null
+    fun restoreGlState(snapshot: GlStateSnapshot) {}
 }

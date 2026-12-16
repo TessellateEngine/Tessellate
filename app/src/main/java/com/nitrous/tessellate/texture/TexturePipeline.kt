@@ -13,6 +13,10 @@ import android.opengl.GLUtils
 import android.util.Log
 import com.nitrous.tessellate.core.ITexturePipeline
 import com.nitrous.tessellate.core.TextureDiagnostic
+import com.nitrous.tessellate.graphics.BitmapTextureHelper
+import com.nitrous.tessellate.graphics.GlConstants
+import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.world.AtlasTileResolver
 import com.nitrous.tessellate.world.Chunk
 import com.nitrous.tessellate.world.ChunkMesh
@@ -38,7 +42,11 @@ data class TextureUvRect(
  * Manages prototype texture loading from assets, pixel-art filtering,
  * mipmap generation, texture atlas construction, and missing texture diagnostics.
  */
-class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMeshPrebuilder, AtlasTileResolver {
+class TexturePipeline(
+    private val context: Context,
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend(),
+    private val assetStreamOpener: (String) -> java.io.InputStream = { path -> context.assets.open(path) }
+) : ITexturePipeline, ChunkMeshPrebuilder, AtlasTileResolver {
 
     override fun getTileIndex(textureId: String): Int = getAtlasTileIndex(textureId)
 
@@ -51,6 +59,8 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
     private val textureHandles = mutableMapOf<String, Int>()
     private val diagnostics = mutableMapOf<String, TextureDiagnostic>()
     private val loadedBitmaps = mutableMapOf<String, Bitmap>()
+    private val loadedAstcTextures = mutableMapOf<String, ParsedAstcTexture>()
+    private val loggedPathDecisions = HashSet<String>()
     @Volatile
     private var atlasUvMap: Map<String, TextureUvRect> = emptyMap()
 
@@ -94,6 +104,13 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
     var appliedAtlasAnisotropy: Float = 1.0f
         private set
 
+    @Volatile
+    var isAstcSupported: Boolean = false
+        private set
+
+    @Volatile
+    var allowAstcTextures: Boolean = true
+
     private var proceduralDebugHandle: Int = 0
     var atlasTextureHandle: Int = 0
         private set
@@ -107,13 +124,24 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
     fun initGl() {
         isGlInitialized = true
         probeAnisotropyCapability()
+        probeAstcCapability()
         createProceduralFallback()
         reloadAll()
         buildAtlas()
     }
 
+    internal fun probeAstcCapability() {
+        val extensions = graphicsBackend.queryExtensions()
+        val supported = AstcAssetParser.isAstcLdrSupported(extensions)
+        isAstcSupported = supported
+        Log.i(
+            TAG,
+            "ASTC LDR capability: supported=$supported (allowAstcTextures=$allowAstcTextures)"
+        )
+    }
+
     internal fun probeAnisotropyCapability() {
-        val extensions = try {
+        val extensions = graphicsBackend.queryExtensions() ?: try {
             GLES30.glGetString(GLES30.GL_EXTENSIONS)
         } catch (_: Throwable) {
             null
@@ -150,8 +178,7 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
 
     private fun createProceduralFallback() {
         if (proceduralDebugHandle != 0) {
-            val arr = intArrayOf(proceduralDebugHandle)
-            GLES30.glDeleteTextures(1, arr, 0)
+            graphicsBackend.deleteTexture(proceduralDebugHandle)
             proceduralDebugHandle = 0
         }
 
@@ -170,8 +197,24 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
     }
 
     override fun loadTexture(id: String, assetPath: String): Boolean {
+        if (TextureConstants.isAstcCandidate(id)) {
+            if (isGlInitialized && allowAstcTextures && isAstcSupported) {
+                if (tryLoadAstcAsset(id)) {
+                    return true
+                }
+            } else {
+                val reason = when {
+                    !allowAstcTextures -> "ASTC disabled by runtime/SafeMode override"
+                    !isAstcSupported -> "GL_KHR_texture_compression_astc_ldr unsupported"
+                    else -> "GL context not initialized"
+                }
+                logPathDecisionOnce(id, "png_gate", "Loading PNG for '$id' ($reason)")
+            }
+        }
+
+        loadedAstcTextures.remove(id)
         try {
-            context.assets.open(assetPath).use { inputStream ->
+            assetStreamOpener(assetPath).use { inputStream ->
                 val options = BitmapFactory.Options().apply {
                     inScaled = false
                     inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -192,7 +235,7 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
                 if (isGlInitialized) {
                     val previousHandle = textureHandles[id]
                     if (previousHandle != null && previousHandle != 0 && previousHandle != proceduralDebugHandle) {
-                        GLES30.glDeleteTextures(1, intArrayOf(previousHandle), 0)
+                        graphicsBackend.deleteTexture(previousHandle)
                     }
                     val handle = if (isUiTextureId(id)) {
                         uploadUiBitmapToGl(bitmap)
@@ -224,6 +267,100 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
         }
     }
 
+    private fun tryLoadAstcAsset(id: String): Boolean {
+        val astcPath = TextureConstants.getAstcAssetPath(id)
+        val rawBytes = try {
+            assetStreamOpener(astcPath).use { it.readBytes() }
+        } catch (_: IOException) {
+            logPathDecisionOnce(id, "astc_missing", "ASTC asset missing ($astcPath); falling back to PNG")
+            return false
+        } catch (t: Throwable) {
+            logPathDecisionOnce(id, "astc_read_err", "ASTC asset read failed ($astcPath: ${t.message}); falling back to PNG")
+            return false
+        }
+
+        val parsed = when (val parseResult = AstcAssetParser.parse(rawBytes)) {
+            is AstcParseResult.Success -> parseResult.texture
+            is AstcParseResult.Invalid -> {
+                logPathDecisionOnce(id, "astc_invalid", "Malformed ASTC asset $astcPath (${parseResult.reason}); falling back to PNG")
+                return false
+            }
+        }
+
+        val handle = uploadAstcTextureToGl(id, parsed)
+        if (handle == 0) {
+            logPathDecisionOnce(id, "astc_upload_fail", "ASTC GL upload failed for '$id'; falling back to PNG")
+            return false
+        }
+
+        val previousHandle = textureHandles[id]
+        if (previousHandle != null && previousHandle != 0 && previousHandle != proceduralDebugHandle && previousHandle != handle) {
+            graphicsBackend.deleteTexture(previousHandle)
+        }
+        val previousBitmap = loadedBitmaps.remove(id)
+        if (previousBitmap != null && !previousBitmap.isRecycled) {
+            previousBitmap.recycle()
+        }
+
+        textureHandles[id] = handle
+        loadedAstcTextures[id] = parsed
+        diagnostics[id] = TextureDiagnostic(
+            textureId = id,
+            isSuccess = true,
+            isFallback = false,
+            message = "Loaded ${parsed.width}x${parsed.height} ASTC_${parsed.blockWidth}x${parsed.blockHeight} from $astcPath"
+        )
+        logPathDecisionOnce(
+            id,
+            "astc_ok",
+            "Loaded ASTC ${parsed.blockWidth}x${parsed.blockHeight} (${parsed.width}x${parsed.height}) for '$id' without CPU Bitmap decode"
+        )
+        return true
+    }
+
+    private fun uploadAstcTextureToGl(id: String, parsed: ParsedAstcTexture): Int {
+        val handle = graphicsBackend.createTexture()
+        if (handle == 0) {
+            Log.e(TAG, "Failed to allocate GL texture handle for ASTC asset '$id'")
+            return 0
+        }
+
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_S, GlConstants.GL_CLAMP_TO_EDGE)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_T, GlConstants.GL_CLAMP_TO_EDGE)
+        val filterParam = if (isUiTextureId(id) || filterMode == TextureFilterMode.NEAREST) {
+            GlConstants.GL_NEAREST
+        } else {
+            GlConstants.GL_LINEAR
+        }
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_MIN_FILTER, filterParam)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_MAG_FILTER, filterParam)
+
+        val directBuffer = parsed.toDirectPayloadBuffer()
+        val uploaded = graphicsBackend.compressedTexImage2D(
+            target = GlConstants.GL_TEXTURE_2D,
+            level = 0,
+            internalFormat = parsed.glInternalFormat,
+            width = parsed.width,
+            height = parsed.height,
+            border = 0,
+            data = directBuffer
+        )
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
+        if (!uploaded) {
+            graphicsBackend.deleteTexture(handle)
+            return 0
+        }
+        return handle
+    }
+
+    private fun logPathDecisionOnce(id: String, outcome: String, message: String) {
+        val key = "$id:$outcome"
+        if (loggedPathDecisions.add(key)) {
+            Log.i(TAG, message)
+        }
+    }
+
     private fun isUiTextureId(id: String): Boolean {
         return TextureConstants.ALL_UI_IDS.contains(id) ||
             TextureConstants.ALL_CONTROLLER_IDS.contains(id) ||
@@ -243,8 +380,7 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
         }
 
         if (atlasTextureHandle != 0) {
-            val arr = intArrayOf(atlasTextureHandle)
-            GLES30.glDeleteTextures(1, arr, 0)
+            graphicsBackend.deleteTexture(atlasTextureHandle)
             atlasTextureHandle = 0
         }
 
@@ -562,15 +698,37 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
 
     override fun reloadAll() {
         val oldHandles = textureHandles.values.filter { it != 0 && it != proceduralDebugHandle }.toIntArray()
-        if (oldHandles.isNotEmpty()) {
-            GLES30.glDeleteTextures(oldHandles.size, oldHandles, 0)
+        for (old in oldHandles) {
+            graphicsBackend.deleteTexture(old)
         }
         textureHandles.clear()
 
         createProceduralFallback()
 
+        // Re-upload cached ASTC textures when still permitted & supported, else drop back to PNG
+        if (allowAstcTextures && isAstcSupported) {
+            val astcIter = loadedAstcTextures.entries.iterator()
+            while (astcIter.hasNext()) {
+                val (id, parsed) = astcIter.next()
+                val handle = uploadAstcTextureToGl(id, parsed)
+                if (handle != 0) {
+                    textureHandles[id] = handle
+                } else {
+                    astcIter.remove()
+                    loadTexture(id, TextureConstants.getAssetPath(id))
+                }
+            }
+        } else if (loadedAstcTextures.isNotEmpty()) {
+            val idsToReloadPng = loadedAstcTextures.keys.toList()
+            loadedAstcTextures.clear()
+            for (id in idsToReloadPng) {
+                loadTexture(id, TextureConstants.getAssetPath(id))
+            }
+        }
+
         // Re-upload cached bitmaps
         for ((id, bitmap) in loadedBitmaps) {
+            if (textureHandles.containsKey(id)) continue
             val handle = if (isUiTextureId(id)) {
                 uploadUiBitmapToGl(bitmap)
             } else {
@@ -619,74 +777,72 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
     }
 
     private fun uploadUiBitmapToGl(bitmap: Bitmap): Int {
-        val textures = IntArray(1)
-        GLES30.glGenTextures(1, textures, 0)
-        val handle = textures[0]
+        val handle = graphicsBackend.createTexture()
         if (handle == 0) {
             Log.e(TAG, "Failed to allocate OpenGL UI texture handle")
             return 0
         }
 
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_S, GlConstants.GL_CLAMP_TO_EDGE)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_T, GlConstants.GL_CLAMP_TO_EDGE)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_MIN_FILTER, GlConstants.GL_NEAREST)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_MAG_FILTER, GlConstants.GL_NEAREST)
+        BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bitmap)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
         return handle
     }
 
     private fun uploadBitmapToGl(bitmap: Bitmap, mode: TextureFilterMode): Int {
-        val textures = IntArray(1)
-        GLES30.glGenTextures(1, textures, 0)
-        val handle = textures[0]
+        val handle = graphicsBackend.createTexture()
         if (handle == 0) {
             Log.e(TAG, "Failed to allocate OpenGL texture handle")
             return 0
         }
 
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
 
         // Texture wrapping
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_S, GlConstants.GL_CLAMP_TO_EDGE)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_T, GlConstants.GL_CLAMP_TO_EDGE)
 
         // Texture filtering
         applyFilterParameters(mode)
 
         // Upload pixel data
-        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
+        BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bitmap)
 
-        // Generate Mipmaps for smooth distant rendering
-        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        // Generate Mipmaps for smooth distant rendering when running against real GLES
+        if (graphicsBackend is GlesGraphicsBackend) {
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        }
 
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
         return handle
     }
 
     private fun uploadAtlasBitmapToGl(bitmap: Bitmap, mode: TextureFilterMode): Int {
-        val textures = IntArray(1)
-        GLES30.glGenTextures(1, textures, 0)
-        val handle = textures[0]
+        val handle = graphicsBackend.createTexture()
         if (handle == 0) {
             Log.e(TAG, "Failed to allocate OpenGL atlas texture handle")
             return 0
         }
 
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, handle)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
 
         // Clamp wrap mode prevents sampling across atlas borders
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, ATLAS_MAX_MIP_LEVEL)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_S, GlConstants.GL_CLAMP_TO_EDGE)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_T, GlConstants.GL_CLAMP_TO_EDGE)
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, ATLAS_MAX_MIP_LEVEL)
 
         applyAtlasFilterParameters(mode)
 
-        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
-        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bitmap)
+        if (graphicsBackend is GlesGraphicsBackend) {
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        }
 
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
         return handle
     }
 
@@ -749,27 +905,38 @@ class TexturePipeline(private val context: Context) : ITexturePipeline, ChunkMes
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
     }
 
+    fun invalidateGlResources() {
+        textureHandles.clear()
+        proceduralDebugHandle = 0
+        atlasTextureHandle = 0
+        isGlInitialized = false
+        isAstcSupported = false
+    }
+
     override fun release() {
         val handles = textureHandles.values.toIntArray()
-        if (handles.isNotEmpty()) {
-            GLES30.glDeleteTextures(handles.size, handles, 0)
+        for (handle in handles) {
+            if (handle != 0) {
+                graphicsBackend.deleteTexture(handle)
+            }
         }
         if (proceduralDebugHandle != 0) {
-            val debugArr = intArrayOf(proceduralDebugHandle)
-            GLES30.glDeleteTextures(1, debugArr, 0)
+            graphicsBackend.deleteTexture(proceduralDebugHandle)
             proceduralDebugHandle = 0
         }
         if (atlasTextureHandle != 0) {
-            val atlasArr = intArrayOf(atlasTextureHandle)
-            GLES30.glDeleteTextures(1, atlasArr, 0)
+            graphicsBackend.deleteTexture(atlasTextureHandle)
             atlasTextureHandle = 0
         }
         textureHandles.clear()
+        loadedAstcTextures.clear()
+        loggedPathDecisions.clear()
         diagnostics.clear()
         atlasUvMap = emptyMap()
         loadedBitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
         loadedBitmaps.clear()
         isGlInitialized = false
+        isAstcSupported = false
     }
 
     companion object {

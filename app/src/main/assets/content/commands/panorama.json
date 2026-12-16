@@ -1,0 +1,6 @@
+{
+  "name": "panorama",
+  "description": "Captures a 6-face cubemap panorama ZIP (1080 or 2048) from the active camera origin.",
+  "usage": "/panorama [1080|2048]",
+  "action": "panorama"
+}

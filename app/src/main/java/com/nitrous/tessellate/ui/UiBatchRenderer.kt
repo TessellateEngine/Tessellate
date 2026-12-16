@@ -83,15 +83,28 @@ class UiBatchRenderer(
     private var currentFrameFlushCount: Int = 0
     private var currentFrameQuadCount: Int = 0
 
+    val activeVaoId: Int
+        get() = vaoId
+
     val isGlInitialized: Boolean
-        get() = batchShader != null && vaoId != 0
+        get() = (batchShader?.programId ?: 0) != 0 && vaoId != 0 && vboId != 0 && eboId != 0
 
     fun initGl() {
         release()
 
-        vaoId = graphicsBackend.createVertexArray()
-        vboId = graphicsBackend.createBuffer()
-        eboId = graphicsBackend.createBuffer()
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        val ebo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0 || ebo == 0) {
+            android.util.Log.e("Tessellate.UiBatch", "UiBatchRenderer VAO/VBO/EBO creation failed (vao=$vao, vbo=$vbo, ebo=$ebo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            if (ebo != 0) graphicsBackend.deleteBuffer(ebo)
+            return
+        }
+        vaoId = vao
+        vboId = vbo
+        eboId = ebo
 
         vertexBuffer = ByteBuffer.allocateDirect(MAX_QUADS * FLOATS_PER_QUAD * 4)
             .order(ByteOrder.nativeOrder())
@@ -165,7 +178,11 @@ class UiBatchRenderer(
         val fs = createFragmentShaderSource()
 
         batchShader = Shader(vs, fs, graphicsBackend).apply {
-            compile()
+            if (!compile()) {
+                android.util.Log.e("Tessellate.UiBatch", "UiBatchRenderer shader compilation failed; releasing partial GPU state")
+                release()
+                return
+            }
         }
     }
 
@@ -364,6 +381,17 @@ class UiBatchRenderer(
         flushCurrentBatch()
         lastFrameFlushCount = currentFrameFlushCount
         lastFrameBatchedQuadCount = currentFrameQuadCount
+        isInFrame = false
+    }
+
+    fun invalidateGlResources() {
+        batchShader?.invalidate()
+        batchShader = null
+        vaoId = 0
+        vboId = 0
+        eboId = 0
+        vertexBuffer = null
+        activeQuadCount = 0
         isInFrame = false
     }
 

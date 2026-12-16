@@ -4,6 +4,7 @@ import android.opengl.GLES30
 import android.util.Log
 import com.nitrous.tessellate.entity.Entity
 import com.nitrous.tessellate.graphics.Frustum
+import com.nitrous.tessellate.graphics.GlConstants
 import com.nitrous.tessellate.graphics.GlesGraphicsBackend
 import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
@@ -78,6 +79,8 @@ class WorldRenderer(
     private var highlightShader: Shader? = null
     private var highlightVaoId: Int = 0
     private var highlightVboId: Int = 0
+    val isHighlightReady: Boolean
+        get() = highlightVaoId != 0 && highlightVboId != 0 && (highlightShader?.programId ?: 0) != 0
 
     var shaderSourceLoader: ((String) -> String?)? = null
 
@@ -293,13 +296,19 @@ class WorldRenderer(
     }
 
     private fun initHighlightGl() {
-        val vao = IntArray(1)
-        val vbo = IntArray(1)
-        GLES30.glGenVertexArrays(1, vao, 0)
-        GLES30.glGenBuffers(1, vbo, 0)
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0) {
+            Log.e("Tessellate.WorldRenderer", "Highlight VAO/VBO creation failed (vao=$vao, vbo=$vbo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            highlightVaoId = 0
+            highlightVboId = 0
+            return
+        }
 
-        highlightVaoId = vao[0]
-        highlightVboId = vbo[0]
+        highlightVaoId = vao
+        highlightVboId = vbo
 
         val lines = floatArrayOf(
             0f, 0f, 0f,  1f, 0f, 0f,
@@ -324,15 +333,15 @@ class WorldRenderer(
                 position(0)
             }
 
-        GLES30.glBindVertexArray(highlightVaoId)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, highlightVboId)
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, lines.size * 4, buffer, GLES30.GL_STATIC_DRAW)
+        graphicsBackend.bindVertexArray(highlightVaoId)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, highlightVboId)
+        graphicsBackend.uploadBuffer(GlConstants.GL_ARRAY_BUFFER, buffer, GlConstants.GL_STATIC_DRAW)
 
-        GLES30.glEnableVertexAttribArray(0)
-        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 3 * 4, 0)
+        graphicsBackend.enableVertexAttribArray(0)
+        graphicsBackend.vertexAttribPointer(0, 3, GlConstants.GL_FLOAT, false, 3 * 4, 0)
 
-        GLES30.glBindVertexArray(0)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        graphicsBackend.bindVertexArray(0)
+        graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
 
         val highlightVs = """
             #version 310 es
@@ -353,9 +362,20 @@ class WorldRenderer(
             }
         """.trimIndent()
 
-        highlightShader = Shader(highlightVs, highlightFs, graphicsBackend).apply {
+        val compiled = Shader(highlightVs, highlightFs, graphicsBackend).apply {
             compile()
         }
+        if (compiled.programId == 0) {
+            Log.e("Tessellate.WorldRenderer", "Highlight shader compilation failed; cleaning up highlight VAO/VBO")
+            compiled.release()
+            graphicsBackend.deleteVertexArray(highlightVaoId)
+            graphicsBackend.deleteBuffer(highlightVboId)
+            highlightVaoId = 0
+            highlightVboId = 0
+            highlightShader = null
+            return
+        }
+        highlightShader = compiled
     }
 
     /**
@@ -833,9 +853,9 @@ class WorldRenderer(
         shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
         shader.setUniform4f("uColor", r, g, b, a)
 
-        GLES30.glBindVertexArray(highlightVaoId)
-        GLES30.glDrawArrays(GLES30.GL_LINES, 0, 24)
-        GLES30.glBindVertexArray(0)
+        graphicsBackend.bindVertexArray(highlightVaoId)
+        graphicsBackend.drawArrays(GlConstants.GL_LINES, 0, 24)
+        graphicsBackend.bindVertexArray(0)
 
         shader.unbind()
     }
@@ -845,6 +865,26 @@ class WorldRenderer(
             for (i in 0 until chunkMeshes.size) {
                 chunkMeshes[i].chunk.markDirty()
             }
+        }
+    }
+
+    fun invalidateGlResources() {
+        opaqueShader?.invalidate()
+        opaqueShader = null
+        cutoutShader?.invalidate()
+        cutoutShader = null
+        transparentShader?.invalidate()
+        transparentShader = null
+        highlightShader?.invalidate()
+        highlightShader = null
+        highlightVaoId = 0
+        highlightVboId = 0
+
+        synchronized(meshSwapLock) {
+            for (i in 0 until chunkMeshes.size) {
+                chunkMeshes[i].invalidateGlResources()
+            }
+            pendingReleaseMeshes.clear()
         }
     }
 
@@ -859,11 +899,11 @@ class WorldRenderer(
         highlightShader = null
 
         if (highlightVaoId != 0) {
-            GLES30.glDeleteVertexArrays(1, intArrayOf(highlightVaoId), 0)
+            graphicsBackend.deleteVertexArray(highlightVaoId)
             highlightVaoId = 0
         }
         if (highlightVboId != 0) {
-            GLES30.glDeleteBuffers(1, intArrayOf(highlightVboId), 0)
+            graphicsBackend.deleteBuffer(highlightVboId)
             highlightVboId = 0
         }
     }

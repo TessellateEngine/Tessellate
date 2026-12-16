@@ -50,13 +50,24 @@ class ChunkGeometryBuilder {
     private val sliceKeysScratch = IntArray(SLICE_AREA)
     private val sliceBlocksScratch = ByteArray(SLICE_AREA)
     private val sliceLightScratch = IntArray(SLICE_AREA)
+    private val blockByIdCache = arrayOfNulls<BlockType>(256)
 
-    private var opaqueVertsScratch = FloatArray(128 * FLOATS_PER_QUAD)
-    private var opaqueIndsScratch = ShortArray(128 * INDICES_PER_QUAD)
-    private var cutoutVertsScratch = FloatArray(64 * FLOATS_PER_QUAD)
-    private var cutoutIndsScratch = ShortArray(64 * INDICES_PER_QUAD)
-    private var transVertsScratch = FloatArray(64 * FLOATS_PER_QUAD)
-    private var transIndsScratch = ShortArray(64 * INDICES_PER_QUAD)
+    private var opaqueVertsScratch = EMPTY_FLOAT_ARRAY
+    private var opaqueIndsScratch = EMPTY_SHORT_ARRAY
+    private var cutoutVertsScratch = EMPTY_FLOAT_ARRAY
+    private var cutoutIndsScratch = EMPTY_SHORT_ARRAY
+    private var transVertsScratch = EMPTY_FLOAT_ARRAY
+    private var transIndsScratch = EMPTY_SHORT_ARRAY
+
+    private inline fun resolveBlockType(id: Byte, air: BlockType): BlockType {
+        if (id == air.id) return air
+        val slot = id.toInt() and 0xFF
+        val cached = blockByIdCache[slot]
+        if (cached != null) return cached
+        val resolved = BlockType.fromId(id)
+        blockByIdCache[slot] = resolved
+        return resolved
+    }
 
     fun buildChunkGeometry(
         world: World,
@@ -99,6 +110,8 @@ class ChunkGeometryBuilder {
 
         val air = BlockType.AIR
         val airId = air.id
+        blockByIdCache.fill(null)
+        blockByIdCache[airId.toInt() and 0xFF] = air
 
         var opaqueVerts = opaqueVertsScratch
         var opaqueInds = opaqueIndsScratch
@@ -129,7 +142,7 @@ class ChunkGeometryBuilder {
 
         val culledCountInitial = 0
         var culledCount = culledCountInitial
-        val blockDataSnapshot = if (chunk.blockDataMap.isEmpty()) emptyMap() else chunk.snapshotBlockData()
+        val blockDataSnapshot = chunk.snapshotBlockData()
         val hasBlockData = blockDataSnapshot.isNotEmpty()
 
         // 1. Greedy mesh standard cube blocks along all 6 primary directions
@@ -161,7 +174,7 @@ class ChunkGeometryBuilder {
 
                         val blockId = chunk.getBlockIdUnchecked(lx, ly, lz)
                         if (blockId == airId) continue
-                        val block = BlockType.fromId(blockId)
+                        val block = resolveBlockType(blockId, air)
                         if (block.isCrossModel || (!block.isOpaque && !block.isTransparent)) continue
 
                         val nlx = lx + dir.dx
@@ -189,7 +202,7 @@ class ChunkGeometryBuilder {
                             continue
                         }
 
-                        val neighbor = if (neighborId == airId) air else BlockType.fromId(neighborId)
+                        val neighbor = resolveBlockType(neighborId, air)
                         if (!shouldRenderFace(block, neighbor)) {
                             culledCount++
                             continue
@@ -260,7 +273,7 @@ class ChunkGeometryBuilder {
                             }
                         }
 
-                        val block = BlockType.fromId(sliceBlocksScratch[startIdx])
+                        val block = resolveBlockType(sliceBlocksScratch[startIdx], air)
                         val lightBiased = sliceLightScratch[startIdx]
                         val tileIndex = tileResolver.getTileIndex(block.getTextureForFace(dir))
                         val passMode = (key ushr 16) and 0x3
@@ -274,11 +287,19 @@ class ChunkGeometryBuilder {
                                 if (cutoutVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
                                     val neededFloats = cutoutVOffset + FLOATS_PER_QUAD
                                     if (neededFloats > cutoutVerts.size) {
-                                        cutoutVerts = cutoutVerts.copyOf(maxOf(neededFloats, cutoutVerts.size * 2))
+                                        cutoutVerts = if (cutoutVerts.isEmpty()) {
+                                            FloatArray(maxOf(neededFloats, INITIAL_CUTOUT_VERT_FLOATS))
+                                        } else {
+                                            cutoutVerts.copyOf(maxOf(neededFloats, cutoutVerts.size * 2))
+                                        }
                                     }
                                     val neededIdx = cutoutIOffset + INDICES_PER_QUAD
                                     if (neededIdx > cutoutInds.size) {
-                                        cutoutInds = cutoutInds.copyOf(maxOf(neededIdx, cutoutInds.size * 2))
+                                        cutoutInds = if (cutoutInds.isEmpty()) {
+                                            ShortArray(maxOf(neededIdx, INITIAL_CUTOUT_INDS))
+                                        } else {
+                                            cutoutInds.copyOf(maxOf(neededIdx, cutoutInds.size * 2))
+                                        }
                                     }
                                     val startVert = cutoutVCount.toShort()
                                     emitGreedyCubeQuad(
@@ -312,11 +333,19 @@ class ChunkGeometryBuilder {
                                 if (transVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
                                     val neededFloats = transVOffset + FLOATS_PER_QUAD
                                     if (neededFloats > transVerts.size) {
-                                        transVerts = transVerts.copyOf(maxOf(neededFloats, transVerts.size * 2))
+                                        transVerts = if (transVerts.isEmpty()) {
+                                            FloatArray(maxOf(neededFloats, INITIAL_TRANS_VERT_FLOATS))
+                                        } else {
+                                            transVerts.copyOf(maxOf(neededFloats, transVerts.size * 2))
+                                        }
                                     }
                                     val neededIdx = transIOffset + INDICES_PER_QUAD
                                     if (neededIdx > transInds.size) {
-                                        transInds = transInds.copyOf(maxOf(neededIdx, transInds.size * 2))
+                                        transInds = if (transInds.isEmpty()) {
+                                            ShortArray(maxOf(neededIdx, INITIAL_TRANS_INDS))
+                                        } else {
+                                            transInds.copyOf(maxOf(neededIdx, transInds.size * 2))
+                                        }
                                     }
                                     val startVert = transVCount.toShort()
                                     emitGreedyCubeQuad(
@@ -350,11 +379,19 @@ class ChunkGeometryBuilder {
                                 if (opaqueVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
                                     val neededFloats = opaqueVOffset + FLOATS_PER_QUAD
                                     if (neededFloats > opaqueVerts.size) {
-                                        opaqueVerts = opaqueVerts.copyOf(maxOf(neededFloats, opaqueVerts.size * 2))
+                                        opaqueVerts = if (opaqueVerts.isEmpty()) {
+                                            FloatArray(maxOf(neededFloats, INITIAL_OPAQUE_VERT_FLOATS))
+                                        } else {
+                                            opaqueVerts.copyOf(maxOf(neededFloats, opaqueVerts.size * 2))
+                                        }
                                     }
                                     val neededIdx = opaqueIOffset + INDICES_PER_QUAD
                                     if (neededIdx > opaqueInds.size) {
-                                        opaqueInds = opaqueInds.copyOf(maxOf(neededIdx, opaqueInds.size * 2))
+                                        opaqueInds = if (opaqueInds.isEmpty()) {
+                                            ShortArray(maxOf(neededIdx, INITIAL_OPAQUE_INDS))
+                                        } else {
+                                            opaqueInds.copyOf(maxOf(neededIdx, opaqueInds.size * 2))
+                                        }
                                     }
                                     val startVert = opaqueVCount.toShort()
                                     emitGreedyCubeQuad(
@@ -399,7 +436,7 @@ class ChunkGeometryBuilder {
                 for (lx in 0 until Chunk.SIZE) {
                     val blockId = chunk.getBlockIdUnchecked(lx, ly, lz)
                     if (blockId == airId) continue
-                    val block = BlockType.fromId(blockId)
+                    val block = resolveBlockType(blockId, air)
                     if (!block.isCrossModel) continue
 
                     if (cutoutVCount + 16 > MAX_SHORT_INDEX_VERTICES) continue
@@ -416,11 +453,19 @@ class ChunkGeometryBuilder {
 
                     val neededFloats = cutoutVOffset + FLOATS_PER_QUAD * 4
                     if (neededFloats > cutoutVerts.size) {
-                        cutoutVerts = cutoutVerts.copyOf(maxOf(neededFloats, cutoutVerts.size * 2))
+                        cutoutVerts = if (cutoutVerts.isEmpty()) {
+                            FloatArray(maxOf(neededFloats, INITIAL_CUTOUT_VERT_FLOATS))
+                        } else {
+                            cutoutVerts.copyOf(maxOf(neededFloats, cutoutVerts.size * 2))
+                        }
                     }
                     val neededIdx = cutoutIOffset + INDICES_PER_QUAD * 4
                     if (neededIdx > cutoutInds.size) {
-                        cutoutInds = cutoutInds.copyOf(maxOf(neededIdx, cutoutInds.size * 2))
+                        cutoutInds = if (cutoutInds.isEmpty()) {
+                            ShortArray(maxOf(neededIdx, INITIAL_CUTOUT_INDS))
+                        } else {
+                            cutoutInds.copyOf(maxOf(neededIdx, cutoutInds.size * 2))
+                        }
                     }
 
                     val fx = lx.toFloat()
@@ -473,44 +518,76 @@ class ChunkGeometryBuilder {
             }
         }
 
-        opaqueVertsScratch = opaqueVerts
-        opaqueIndsScratch = opaqueInds
-        cutoutVertsScratch = cutoutVerts
-        cutoutIndsScratch = cutoutInds
-        transVertsScratch = transVerts
-        transIndsScratch = transInds
-
         if (chunk.meshDirtyEpoch == startEpoch) {
             chunk.needsMeshRebuild = false
         }
 
-        val finalOpaqueVerts = if (opaqueVOffset == 0) EMPTY_FLOAT_ARRAY else opaqueVerts.copyOf(opaqueVOffset)
-        val finalOpaqueInds = if (opaqueIOffset == 0) EMPTY_SHORT_ARRAY else opaqueInds.copyOf(opaqueIOffset)
-        val finalCutoutVerts = if (cutoutVOffset == 0) EMPTY_FLOAT_ARRAY else cutoutVerts.copyOf(cutoutVOffset)
-        val finalCutoutInds = if (cutoutIOffset == 0) EMPTY_SHORT_ARRAY else cutoutInds.copyOf(cutoutIOffset)
-        val finalTransVerts = if (transVOffset == 0) EMPTY_FLOAT_ARRAY else transVerts.copyOf(transVOffset)
-        val finalTransInds = if (transIOffset == 0) EMPTY_SHORT_ARRAY else transInds.copyOf(transIOffset)
+        // Hand off backing arrays directly alongside their exact valid counts (no trailing copyOf trim).
+        // When a non-empty array is transferred to ChunkMeshOutput, detach the builder's scratch slot so
+        // subsequent builds on the same thread never mutate an array owned by an in-flight ChunkMeshOutput.
+        val finalOpaqueVerts = if (opaqueVOffset == 0) {
+            opaqueVertsScratch = opaqueVerts
+            EMPTY_FLOAT_ARRAY
+        } else {
+            opaqueVertsScratch = EMPTY_FLOAT_ARRAY
+            opaqueVerts
+        }
+        val finalOpaqueInds = if (opaqueIOffset == 0) {
+            opaqueIndsScratch = opaqueInds
+            EMPTY_SHORT_ARRAY
+        } else {
+            opaqueIndsScratch = EMPTY_SHORT_ARRAY
+            opaqueInds
+        }
+        val finalCutoutVerts = if (cutoutVOffset == 0) {
+            cutoutVertsScratch = cutoutVerts
+            EMPTY_FLOAT_ARRAY
+        } else {
+            cutoutVertsScratch = EMPTY_FLOAT_ARRAY
+            cutoutVerts
+        }
+        val finalCutoutInds = if (cutoutIOffset == 0) {
+            cutoutIndsScratch = cutoutInds
+            EMPTY_SHORT_ARRAY
+        } else {
+            cutoutIndsScratch = EMPTY_SHORT_ARRAY
+            cutoutInds
+        }
+        val finalTransVerts = if (transVOffset == 0) {
+            transVertsScratch = transVerts
+            EMPTY_FLOAT_ARRAY
+        } else {
+            transVertsScratch = EMPTY_FLOAT_ARRAY
+            transVerts
+        }
+        val finalTransInds = if (transIOffset == 0) {
+            transIndsScratch = transInds
+            EMPTY_SHORT_ARRAY
+        } else {
+            transIndsScratch = EMPTY_SHORT_ARRAY
+            transInds
+        }
 
         return ChunkMeshOutput(
             chunk = chunk,
             opaqueVertices = finalOpaqueVerts,
-            opaqueVertexFloatLength = finalOpaqueVerts.size,
+            opaqueVertexFloatLength = opaqueVOffset,
             opaqueIndices = finalOpaqueInds,
-            opaqueIndexLength = finalOpaqueInds.size,
+            opaqueIndexLength = opaqueIOffset,
             opaqueQuadCount = opaqueQuads,
             opaqueFacesCount = opaqueFaces,
             transparentVertices = finalTransVerts,
-            transparentVertexFloatLength = finalTransVerts.size,
+            transparentVertexFloatLength = transVOffset,
             transparentIndices = finalTransInds,
-            transparentIndexLength = finalTransInds.size,
+            transparentIndexLength = transIOffset,
             transparentQuadCount = transQuads,
             transparentFacesCount = transFaces,
             culledFacesCount = culledCount,
             dirtyEpoch = startEpoch,
             cutoutVertices = finalCutoutVerts,
-            cutoutVertexFloatLength = finalCutoutVerts.size,
+            cutoutVertexFloatLength = cutoutVOffset,
             cutoutIndices = finalCutoutInds,
-            cutoutIndexLength = finalCutoutInds.size,
+            cutoutIndexLength = cutoutIOffset,
             cutoutQuadCount = cutoutQuads,
             cutoutFacesCount = cutoutFaces
         )
@@ -723,6 +800,12 @@ class ChunkGeometryBuilder {
         private const val CROSS_MIN_OFFSET = 0.15f
         private const val CROSS_MAX_OFFSET = 0.85f
         private const val MAX_SHORT_INDEX_VERTICES = 65532
+        private const val INITIAL_OPAQUE_VERT_FLOATS = 128 * FLOATS_PER_QUAD
+        private const val INITIAL_OPAQUE_INDS = 128 * INDICES_PER_QUAD
+        private const val INITIAL_CUTOUT_VERT_FLOATS = 64 * FLOATS_PER_QUAD
+        private const val INITIAL_CUTOUT_INDS = 64 * INDICES_PER_QUAD
+        private const val INITIAL_TRANS_VERT_FLOATS = 64 * FLOATS_PER_QUAD
+        private const val INITIAL_TRANS_INDS = 64 * INDICES_PER_QUAD
 
         val EMPTY_FLOAT_ARRAY = FloatArray(0)
         val EMPTY_SHORT_ARRAY = ShortArray(0)

@@ -37,4 +37,16 @@ object GlConstants {
     const val GL_SRC_ALPHA = 0x0302
     const val GL_ONE_MINUS_SRC_ALPHA = 0x0303
     const val GL_DEPTH_BUFFER_BIT = 0x00000100
+    const val GL_COLOR_BUFFER_BIT = 0x00004000
+
+    const val GL_FRAMEBUFFER = 0x8D40
+    const val GL_READ_FRAMEBUFFER = 0x8CA8
+    const val GL_DRAW_FRAMEBUFFER = 0x8CA9
+    const val GL_RENDERBUFFER = 0x8D41
+    const val GL_COLOR_ATTACHMENT0 = 0x8CE0
+    const val GL_DEPTH_ATTACHMENT = 0x8D00
+    const val GL_RGBA8 = 0x8058
+    const val GL_DEPTH_COMPONENT16 = 0x81A5
+    const val GL_DEPTH_COMPONENT24 = 0x81A6
+    const val GL_FRAMEBUFFER_COMPLETE = 0x8CD5
 }

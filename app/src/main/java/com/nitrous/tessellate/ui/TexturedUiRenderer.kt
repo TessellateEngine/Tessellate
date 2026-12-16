@@ -41,7 +41,8 @@ import kotlin.math.roundToInt
 class TexturedUiRenderer(
     private val context: Context,
     private val engine: TessellateEngine,
-    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend(),
+    autoLoadDiskResources: Boolean = true
 ) {
 
     private var uiShader: Shader? = null
@@ -56,20 +57,30 @@ class TexturedUiRenderer(
     private var screenHeight: Int = 1080
 
     // Data-driven UI UV layout
-    var uiLayout: UiLayoutConfig = UiLayoutLoader.load(context)
+    var uiLayout: UiLayoutConfig = if (autoLoadDiskResources) {
+        UiLayoutLoader.load(context)
+    } else {
+        UiLayoutConfig()
+    }
         private set
 
     // Data-driven crisp bitmap font renderer (loads textures/UI_font.json + UI_font_ascii.png)
-    val bitmapFontRenderer = BitmapFontRenderer(context, graphicsBackend)
+    val bitmapFontRenderer = BitmapFontRenderer(
+        context = context,
+        graphicsBackend = graphicsBackend,
+        autoLoadFromDisk = autoLoadDiskResources
+    )
     val uiBatchRenderer = UiBatchRenderer(graphicsBackend)
 
     // Settings screen UI & persistence wiring
     val settingsScreen = SettingsScreen(engine)
 
-    // World Select, Create World, Pause, Inventory, Mods & Mod Config screens
-    val worldSelectScreen = WorldSelectScreen(context, engine)
+    // World Select, Create World, Loading, Pause, Save & Quit, Inventory, Mods & Mod Config screens
+    val worldSelectScreen = WorldSelectScreen(context, engine, autoRefresh = autoLoadDiskResources)
     val createWorldScreen = CreateWorldScreen(engine)
+    val worldLoadingScreen = WorldLoadingScreen(engine)
     val pauseScreen = PauseScreen(engine)
+    val saveQuitScreen = SaveQuitScreen(engine)
     val inventoryScreen = InventoryScreen(engine)
     val modsScreen = ModsScreen(context, engine)
     val modConfigScreen = ModConfigScreen(context, engine)
@@ -293,16 +304,30 @@ class TexturedUiRenderer(
         computeLayout(engine.currentSceneMode)
     }
 
-    fun reloadUiLayout() {
-        uiLayout = UiLayoutLoader.load(context)
+    fun reloadUiLayout(bypassUserOverrides: Boolean = false) {
+        uiLayout = UiLayoutLoader.load(context, bypassUserOverrides = bypassUserOverrides)
+        bitmapFontRenderer.bypassUserOverrides = bypassUserOverrides
+        bitmapFontRenderer.reloadFont()
     }
 
     fun initGl() {
         release()
-        reloadUiLayout()
+        val bypassOverrides = engine.activeSafeModeConfig.enabled && engine.activeSafeModeConfig.bypassUserUiOverrides
+        uiLayout = UiLayoutLoader.load(context, bypassUserOverrides = bypassOverrides)
+        bitmapFontRenderer.bypassUserOverrides = bypassOverrides
 
-        quadVaoId = graphicsBackend.createVertexArray()
-        quadVboId = graphicsBackend.createBuffer()
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0) {
+            android.util.Log.e("Tessellate.Ui", "Quad VAO/VBO creation failed (vao=$vao, vbo=$vbo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            quadVaoId = 0
+            quadVboId = 0
+            return
+        }
+        quadVaoId = vao
+        quadVboId = vbo
 
         // Unit quad: [0, 1] x [0, 1]
         val quadVertices = floatArrayOf(
@@ -580,7 +605,9 @@ class TexturedUiRenderer(
         settingsScreen.clearHoverStates()
         worldSelectScreen.clearHoverStates()
         createWorldScreen.clearHoverStates()
+        worldLoadingScreen.clearHoverStates()
         pauseScreen.clearHoverStates()
+        saveQuitScreen.clearHoverStates()
         modsScreen.clearHoverStates()
         modConfigScreen.clearHoverStates()
         if (newState == AppState.WORLD_SELECT) {
@@ -628,6 +655,8 @@ class TexturedUiRenderer(
             AppState.MENU -> mainMenuSnapshot.buttons
             AppState.WORLD_SELECT -> worldSelectScreen.buttons
             AppState.CREATE_WORLD -> createWorldScreen.getActiveButtons()
+            AppState.LOADING_WORLD -> worldLoadingScreen.getActiveButtons()
+            AppState.SAVING_WORLD -> saveQuitScreen.getActiveButtons()
             AppState.SETTINGS, AppState.DEBUG_OPTIONS -> settingsScreen.getInteractiveButtons()
             AppState.MODS -> modsScreen.getInteractiveButtons()
             AppState.MOD_CONFIG -> modConfigScreen.getInteractiveButtons()
@@ -649,7 +678,9 @@ class TexturedUiRenderer(
         settingsScreen.onSurfaceChanged(screenWidth, screenHeight)
         worldSelectScreen.onSurfaceChanged(screenWidth, screenHeight)
         createWorldScreen.onSurfaceChanged(screenWidth, screenHeight)
+        worldLoadingScreen.onSurfaceChanged(screenWidth, screenHeight)
         pauseScreen.onSurfaceChanged(screenWidth, screenHeight)
+        saveQuitScreen.onSurfaceChanged(screenWidth, screenHeight)
         modsScreen.onSurfaceChanged(screenWidth, screenHeight)
         modConfigScreen.onSurfaceChanged(screenWidth, screenHeight)
 
@@ -833,6 +864,8 @@ class TexturedUiRenderer(
             AppState.MENU -> renderMainMenu(shader, pipeline)
             AppState.WORLD_SELECT -> renderWorldSelectMenu(shader, pipeline)
             AppState.CREATE_WORLD -> renderCreateWorldMenu(shader, pipeline)
+            AppState.LOADING_WORLD -> renderWorldLoadingMenu(shader, pipeline)
+            AppState.SAVING_WORLD -> renderSaveQuitMenu(shader, pipeline)
             AppState.SETTINGS, AppState.DEBUG_OPTIONS -> renderSettingsMenu(shader, pipeline)
             AppState.MODS -> renderModsMenu(shader, pipeline)
             AppState.MOD_CONFIG -> renderModConfigMenu(shader, pipeline)
@@ -1145,6 +1178,48 @@ class TexturedUiRenderer(
             fontRenderer = bitmapFontRenderer,
             drawButtonFn = { button, fontScale ->
                 drawWidgetButton(shader, pipeline, button, fontScale)
+            }
+        )
+    }
+
+    private fun renderWorldLoadingMenu(shader: Shader, pipeline: com.nitrous.tessellate.core.ITexturePipeline) {
+        worldLoadingScreen.render(
+            shader = shader,
+            orthoMatrix = orthoMatrix,
+            quadVaoId = quadVaoId,
+            fontRenderer = bitmapFontRenderer,
+            drawButtonFn = { button, fontScale ->
+                drawWidgetButton(shader, pipeline, button, fontScale)
+            },
+            drawPanelFn = { panelRect ->
+                drawMenuPanel(shader, panelRect)
+            },
+            drawQuadFn = { x, y, w, h, r, g, b, a ->
+                drawQuad(shader, x, y, w, h, r, g, b, a)
+            },
+            drawOutlineFn = { x, y, w, h, thickness, r, g, b, a ->
+                drawOutline(shader, x, y, w, h, thickness, r, g, b, a)
+            }
+        )
+    }
+
+    private fun renderSaveQuitMenu(shader: Shader, pipeline: com.nitrous.tessellate.core.ITexturePipeline) {
+        saveQuitScreen.render(
+            shader = shader,
+            orthoMatrix = orthoMatrix,
+            quadVaoId = quadVaoId,
+            fontRenderer = bitmapFontRenderer,
+            drawButtonFn = { button, fontScale ->
+                drawWidgetButton(shader, pipeline, button, fontScale)
+            },
+            drawPanelFn = { panelRect ->
+                drawMenuPanel(shader, panelRect)
+            },
+            drawQuadFn = { x, y, w, h, r, g, b, a ->
+                drawQuad(shader, x, y, w, h, r, g, b, a)
+            },
+            drawOutlineFn = { x, y, w, h, thickness, r, g, b, a ->
+                drawOutline(shader, x, y, w, h, thickness, r, g, b, a)
             }
         )
     }
@@ -2348,6 +2423,22 @@ class TexturedUiRenderer(
         }
 
         return false
+    }
+
+    fun invalidateGlResources() {
+        uiShader?.invalidate()
+        uiShader = null
+
+        bitmapFontRenderer.activeBatcher = null
+        uiBatchRenderer.invalidateGlResources()
+        bitmapFontRenderer.invalidateGlResources()
+
+        quadVaoId = 0
+        quadVboId = 0
+        hudTextureHandle = 0
+        hudTextureAllocated = false
+        modIconTextureHandles.clear()
+        modIconFailedIds.clear()
     }
 
     fun release() {

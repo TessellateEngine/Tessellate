@@ -123,7 +123,7 @@ class PauseScreen(
                 true
             }
             MenuButtonId.PAUSE_SAVE_AND_QUIT -> {
-                engine.saveAndQuitToWorldSelect()
+                engine.requestSaveAndQuitAsync()
                 true
             }
             else -> false

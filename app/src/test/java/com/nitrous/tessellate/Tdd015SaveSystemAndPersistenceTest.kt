@@ -125,6 +125,7 @@ class Tdd015SaveSystemAndPersistenceTest {
 
             val t0 = SystemClock.uptimeMillis()
             tapButton(restartedEngine, wsScreen.playSelectedButton.rect.centerX(), wsScreen.playSelectedButton.rect.centerY(), t0)
+            awaitAppState(restartedEngine, AppState.PLAYING)
             assertEquals(AppState.PLAYING, restartedEngine.currentAppState)
 
             val loadedScene = restartedEngine.worldScene
@@ -305,6 +306,19 @@ class Tdd015SaveSystemAndPersistenceTest {
         } finally {
             engine.worldScene.destroySession()
         }
+    }
+
+    private fun awaitAppState(engine: TessellateEngine, targetState: AppState, timeoutMs: Long = 5000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (engine.currentAppState != targetState && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            if (engine.rendererInitialized) {
+                engine.onDrawFrame()
+            }
+            Thread.sleep(5)
+        }
+        ShadowLooper.idleMainLooper()
+        assertEquals("Expected AppState $targetState within ${timeoutMs}ms", targetState, engine.currentAppState)
     }
 
     private fun awaitJob(job: Job, timeoutMs: Long = 5000L) {

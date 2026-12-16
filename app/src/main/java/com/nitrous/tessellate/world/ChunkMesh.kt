@@ -154,6 +154,15 @@ class ChunkMesh(
             rawTransparentVertices.isEmpty() &&
             rawTransparentIndices.isEmpty()
 
+    val isOpaqueReady: Boolean
+        get() = opaqueVaoId != 0 && opaqueVboId != 0 && opaqueEboId != 0
+
+    val isCutoutReady: Boolean
+        get() = cutoutVaoId != 0 && cutoutVboId != 0 && cutoutEboId != 0
+
+    val isTranslucentReady: Boolean
+        get() = translucentVaoId != 0 && translucentVboId != 0 && translucentEboId != 0
+
     fun initGl() {
         if (chunk.isEmpty) return
         if (opaqueIndexCount > 0) initOpaqueGl()
@@ -161,31 +170,64 @@ class ChunkMesh(
         if (translucentIndexCount > 0) initTranslucentGl()
     }
 
-    private fun initOpaqueGl() {
-        if (opaqueVaoId == 0) {
-            opaqueVaoId = graphicsBackend.createVertexArray()
-            opaqueVboId = graphicsBackend.createBuffer()
-            opaqueEboId = graphicsBackend.createBuffer()
-            configureVao(opaqueVaoId, opaqueVboId, opaqueEboId)
+    private fun initOpaqueGl(): Boolean {
+        if (isOpaqueReady) return true
+        releaseOpaqueGl()
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        val ebo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0 || ebo == 0) {
+            android.util.Log.e(TAG, "Failed to create opaque VAO/VBO/EBO for chunk ${chunk.pos} (vao=$vao, vbo=$vbo, ebo=$ebo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            if (ebo != 0) graphicsBackend.deleteBuffer(ebo)
+            return false
         }
+        opaqueVaoId = vao
+        opaqueVboId = vbo
+        opaqueEboId = ebo
+        configureVao(vao, vbo, ebo)
+        return true
     }
 
-    private fun initCutoutGl() {
-        if (cutoutVaoId == 0) {
-            cutoutVaoId = graphicsBackend.createVertexArray()
-            cutoutVboId = graphicsBackend.createBuffer()
-            cutoutEboId = graphicsBackend.createBuffer()
-            configureVao(cutoutVaoId, cutoutVboId, cutoutEboId)
+    private fun initCutoutGl(): Boolean {
+        if (isCutoutReady) return true
+        releaseCutoutGl()
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        val ebo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0 || ebo == 0) {
+            android.util.Log.e(TAG, "Failed to create cutout VAO/VBO/EBO for chunk ${chunk.pos} (vao=$vao, vbo=$vbo, ebo=$ebo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            if (ebo != 0) graphicsBackend.deleteBuffer(ebo)
+            return false
         }
+        cutoutVaoId = vao
+        cutoutVboId = vbo
+        cutoutEboId = ebo
+        configureVao(vao, vbo, ebo)
+        return true
     }
 
-    private fun initTranslucentGl() {
-        if (translucentVaoId == 0) {
-            translucentVaoId = graphicsBackend.createVertexArray()
-            translucentVboId = graphicsBackend.createBuffer()
-            translucentEboId = graphicsBackend.createBuffer()
-            configureVao(translucentVaoId, translucentVboId, translucentEboId)
+    private fun initTranslucentGl(): Boolean {
+        if (isTranslucentReady) return true
+        releaseTranslucentGl()
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        val ebo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0 || ebo == 0) {
+            android.util.Log.e(TAG, "Failed to create translucent VAO/VBO/EBO for chunk ${chunk.pos} (vao=$vao, vbo=$vbo, ebo=$ebo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            if (ebo != 0) graphicsBackend.deleteBuffer(ebo)
+            return false
         }
+        translucentVaoId = vao
+        translucentVboId = vbo
+        translucentEboId = ebo
+        configureVao(vao, vbo, ebo)
+        return true
     }
 
     private fun releaseOpaqueGl() {
@@ -379,11 +421,10 @@ class ChunkMesh(
         bufferPool: NativeBufferPool? = null,
         currentFrameIndex: Long = 0L
     ) {
+        var allReady = true
+
         if (opaqueIndexCount > 0 && opaqueVertexFloatLength > 0) {
-            if (opaqueVaoId == 0) {
-                initOpaqueGl()
-            }
-            if (opaqueVboId != 0 && opaqueEboId != 0) {
+            if (initOpaqueGl() && isOpaqueReady) {
                 uploadPassToGpu(
                     vboId = opaqueVboId,
                     eboId = opaqueEboId,
@@ -394,16 +435,15 @@ class ChunkMesh(
                     bufferPool = bufferPool,
                     currentFrameIndex = currentFrameIndex
                 )
+            } else {
+                allReady = false
             }
         } else if (hasOpaqueGpuBuffers) {
             releaseOpaqueGl()
         }
 
         if (cutoutIndexCount > 0 && cutoutVertexFloatLength > 0) {
-            if (cutoutVaoId == 0) {
-                initCutoutGl()
-            }
-            if (cutoutVboId != 0 && cutoutEboId != 0) {
+            if (initCutoutGl() && isCutoutReady) {
                 uploadPassToGpu(
                     vboId = cutoutVboId,
                     eboId = cutoutEboId,
@@ -414,16 +454,15 @@ class ChunkMesh(
                     bufferPool = bufferPool,
                     currentFrameIndex = currentFrameIndex
                 )
+            } else {
+                allReady = false
             }
         } else if (hasCutoutGpuBuffers) {
             releaseCutoutGl()
         }
 
         if (translucentIndexCount > 0 && transparentVertexFloatLength > 0) {
-            if (translucentVaoId == 0) {
-                initTranslucentGl()
-            }
-            if (translucentVboId != 0 && translucentEboId != 0) {
+            if (initTranslucentGl() && isTranslucentReady) {
                 uploadPassToGpu(
                     vboId = translucentVboId,
                     eboId = translucentEboId,
@@ -434,13 +473,19 @@ class ChunkMesh(
                     bufferPool = bufferPool,
                     currentFrameIndex = currentFrameIndex
                 )
+            } else {
+                allReady = false
             }
         } else if (hasTranslucentGpuBuffers) {
             releaseTranslucentGl()
         }
 
-        trimCpuArrays()
-        hasPendingGpuUpload = false
+        if (allReady) {
+            trimCpuArrays()
+            hasPendingGpuUpload = false
+        } else {
+            hasPendingGpuUpload = true
+        }
     }
 
     private fun trimCpuArrays() {
@@ -551,6 +596,32 @@ class ChunkMesh(
         renderTranslucent()
     }
 
+    /**
+     * Invalidates stale GPU handles after a GL context loss/recreation WITHOUT invoking `glDelete*`
+     * on the new context. If CPU buffers were already trimmed after a prior upload, clears GPU index
+     * counts and marks non-empty chunks dirty so buffers and VAOs recreate cleanly.
+     */
+    fun invalidateGlResources() {
+        opaqueVaoId = 0
+        opaqueVboId = 0
+        opaqueEboId = 0
+        cutoutVaoId = 0
+        cutoutVboId = 0
+        cutoutEboId = 0
+        translucentVaoId = 0
+        translucentVboId = 0
+        translucentEboId = 0
+
+        if (hasTrimmedCpuArrays && indexCount > 0) {
+            opaqueIndexCount = 0
+            cutoutIndexCount = 0
+            translucentIndexCount = 0
+            if (!chunk.isEmpty) {
+                chunk.markDirty()
+            }
+        }
+    }
+
     fun release() {
         releaseOpaqueGl()
         releaseCutoutGl()
@@ -566,6 +637,7 @@ class ChunkMesh(
         opaqueFacesCount = 0
         cutoutFacesCount = 0
         translucentFacesCount = 0
+        hasPendingGpuUpload = false
     }
 
     private class StagingScratch {
@@ -594,6 +666,7 @@ class ChunkMesh(
     }
 
     companion object {
+        private const val TAG = "Tessellate.ChunkMesh"
         const val FLOATS_PER_VERTEX = ChunkGeometryBuilder.FLOATS_PER_VERTEX
         const val VERTEX_STRIDE_BYTES = ChunkGeometryBuilder.VERTEX_STRIDE_BYTES // 12 bytes
         private const val INITIAL_STAGING_V_BYTES = 65_536

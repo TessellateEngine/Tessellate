@@ -291,7 +291,7 @@ class Tdd026aToolMaterialRegistryTest {
         assertFalse(RegistryBootstrap.lastBootUsedCborCache)
         val snapshot = CborRegistryCache.readCache(cacheFile)
         assertNotNull(snapshot)
-        assertEquals(2, RegistryCacheSnapshot.CURRENT_VERSION)
+        assertEquals(3, RegistryCacheSnapshot.CURRENT_VERSION)
         assertEquals(RegistryCacheSnapshot.CURRENT_VERSION, snapshot!!.version)
         assertEquals(7, snapshot.materials.size)
 

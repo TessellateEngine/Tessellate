@@ -57,11 +57,15 @@ data class FontGlyphMetrics(
  */
 class BitmapFontRenderer(
     private val context: Context? = null,
-    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend(),
+    autoLoadFromDisk: Boolean = true
 ) {
 
     var fontTextureHandle: Int = 0
         private set
+
+    @Volatile
+    var bypassUserOverrides: Boolean = false
 
     private val pageTextureHandles = mutableListOf<Int>()
     private val loadedPageBitmaps = mutableListOf<Bitmap>()
@@ -77,7 +81,9 @@ class BitmapFontRenderer(
     private val mvpMatrix = Matrix4.create()
 
     init {
-        loadFontMetadataAndBitmaps(keepBitmaps = false)
+        if (autoLoadFromDisk) {
+            loadFontMetadataAndBitmaps(keepBitmaps = false)
+        }
     }
 
     fun initGl() {
@@ -139,12 +145,17 @@ class BitmapFontRenderer(
         recyclePendingBitmaps()
         glyphMap.clear()
 
-        val config = loadFontConfig(context)
+        val skipOverrides = bypassUserOverrides
+        val config = loadFontConfig(context, bypassUserOverrides = skipOverrides)
         activeConfig = config
         val pages = config.pages.ifEmpty { defaultFontConfig().pages }
 
         for ((pageIndex, page) in pages.withIndex()) {
-            val pageBitmap = loadPageBitmap(context, page.texture) ?: if (pageIndex == 0) {
+            val pageBitmap = loadPageBitmap(
+                context = context,
+                textureName = page.texture,
+                bypassUserOverrides = skipOverrides
+            ) ?: if (pageIndex == 0) {
                 createFontAtlasBitmap()
             } else {
                 continue
@@ -622,6 +633,12 @@ class BitmapFontRenderer(
         loadedPageBitmaps.clear()
     }
 
+    fun invalidateGlResources() {
+        recyclePendingBitmaps()
+        pageTextureHandles.clear()
+        fontTextureHandle = 0
+    }
+
     fun release() {
         recyclePendingBitmaps()
         if (pageTextureHandles.isNotEmpty()) {
@@ -677,16 +694,21 @@ class BitmapFontRenderer(
             )
         )
 
-        fun loadFontConfig(context: Context?): BitmapFontConfig {
+        fun loadFontConfig(
+            context: Context?,
+            bypassUserOverrides: Boolean = false
+        ): BitmapFontConfig {
             if (context == null) return defaultFontConfig()
 
-            val overrideFile = File(context.filesDir, FONT_CONFIG_RELATIVE_PATH)
-            if (overrideFile.exists() && overrideFile.isFile) {
-                try {
-                    val parsed = configAdapter.fromJson(overrideFile.readText())
-                    if (parsed != null && parsed.pages.isNotEmpty()) return parsed
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed parsing override $FONT_CONFIG_RELATIVE_PATH; falling back.", e)
+            if (!bypassUserOverrides) {
+                val overrideFile = File(context.filesDir, FONT_CONFIG_RELATIVE_PATH)
+                if (overrideFile.exists() && overrideFile.isFile) {
+                    try {
+                        val parsed = configAdapter.fromJson(overrideFile.readText())
+                        if (parsed != null && parsed.pages.isNotEmpty()) return parsed
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed parsing override $FONT_CONFIG_RELATIVE_PATH; falling back.", e)
+                    }
                 }
             }
 
@@ -715,7 +737,11 @@ class BitmapFontRenderer(
             return if (trimmed.startsWith("textures/")) trimmed else "textures/$trimmed"
         }
 
-        private fun loadPageBitmap(context: Context?, textureName: String): Bitmap? {
+        private fun loadPageBitmap(
+            context: Context?,
+            textureName: String,
+            bypassUserOverrides: Boolean = false
+        ): Bitmap? {
             if (context == null) return null
             val relPath = normalizeTexturePath(textureName)
             val options = BitmapFactory.Options().apply {
@@ -723,14 +749,16 @@ class BitmapFontRenderer(
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
 
-            val overrideFile = File(context.filesDir, relPath)
-            if (overrideFile.exists() && overrideFile.isFile) {
-                try {
-                    overrideFile.inputStream().use { stream ->
-                        BitmapFactory.decodeStream(stream, null, options)?.let { return it }
+            if (!bypassUserOverrides) {
+                val overrideFile = File(context.filesDir, relPath)
+                if (overrideFile.exists() && overrideFile.isFile) {
+                    try {
+                        overrideFile.inputStream().use { stream ->
+                            BitmapFactory.decodeStream(stream, null, options)?.let { return it }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed decoding override font texture $relPath; falling back to assets.", e)
                     }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed decoding override font texture $relPath; falling back to assets.", e)
                 }
             }
 

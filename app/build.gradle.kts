@@ -1,3 +1,8 @@
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.google.devtools.ksp)
@@ -107,3 +112,167 @@ dependencies {
 
   "ksp"(libs.moshi.kotlin.codegen)
 }
+
+abstract class GenerateAstcAssetsTask : DefaultTask() {
+  @get:InputDirectory
+  @get:PathSensitive(PathSensitivity.RELATIVE)
+  abstract val sourceTexturesDir: DirectoryProperty
+
+  /** Format: "<filename>|<blockSize>|<quality>" */
+  @get:Input
+  abstract val assetSpecs: ListProperty<String>
+
+  @get:Input
+  abstract val offlineMode: Property<Boolean>
+
+  @get:Input
+  @get:Optional
+  abstract val astcencEnvPath: Property<String>
+
+  @get:Internal
+  abstract val toolCacheDir: DirectoryProperty
+
+  @get:OutputDirectory
+  abstract val outputAssetsDir: DirectoryProperty
+
+  @TaskAction
+  fun generate() {
+    val srcDir = sourceTexturesDir.get().asFile
+    val outTexturesDir = File(outputAssetsDir.get().asFile, "textures")
+    outTexturesDir.mkdirs()
+
+    val specs = assetSpecs.get()
+    for (spec in specs) {
+      val fileName = spec.substringBefore('|')
+      val srcFile = File(srcDir, fileName)
+      if (!srcFile.exists() || !srcFile.isFile) {
+        throw GradleException("Missing required PNG source for ASTC generation: ${srcFile.absolutePath}")
+      }
+    }
+
+    val astcencBin = resolveOrProvisionAstcenc()
+    if (astcencBin == null) {
+      logger.warn("astcenc binary unavailable while offline/uncached; skipping .astc generation (PNG fallback remains active).")
+      return
+    }
+
+    for (spec in specs) {
+      val parts = spec.split('|')
+      val fileName = parts[0]
+      val blockSize = parts[1]
+      val quality = parts[2]
+      val srcFile = File(srcDir, fileName)
+      val outName = fileName.removeSuffix(".png") + ".astc"
+      val dstFile = File(outTexturesDir, outName)
+
+      if (dstFile.exists() && dstFile.lastModified() >= srcFile.lastModified() && dstFile.length() > 16) {
+        continue
+      }
+
+      val process = ProcessBuilder(
+        astcencBin.absolutePath,
+        "-cl",
+        srcFile.absolutePath,
+        dstFile.absolutePath,
+        blockSize,
+        quality,
+        "-silent"
+      ).redirectErrorStream(true).start()
+      val output = process.inputStream.bufferedReader().readText()
+      val exit = process.waitFor()
+      if (exit != 0 || !dstFile.exists() || dstFile.length() <= 16) {
+        dstFile.delete()
+        throw GradleException("astcenc failed ($exit) for ${srcFile.name}: $output")
+      }
+    }
+  }
+
+  private fun resolveOrProvisionAstcenc(): File? {
+    val envBin = astcencEnvPath.orNull?.takeIf { it.isNotBlank() }?.let(::File)
+    if (envBin != null && envBin.exists() && envBin.canExecute()) {
+      return envBin
+    }
+
+    val osName = System.getProperty("os.name")?.lowercase().orEmpty()
+    val archName = System.getProperty("os.arch")?.lowercase().orEmpty()
+    if (!osName.contains("linux") || (!archName.contains("amd64") && !archName.contains("x86_64"))) {
+      return null
+    }
+
+    val cacheRoot = toolCacheDir.get().asFile
+    val cachedBin = File(cacheRoot, "bin/astcenc-sse4.1")
+    if (cachedBin.exists() && cachedBin.canExecute()) {
+      return cachedBin
+    }
+
+    if (offlineMode.get()) {
+      return null
+    }
+
+    return try {
+      cacheRoot.mkdirs()
+      val zipFile = File(cacheRoot, "astcenc-5.1.0-linux-x64.zip")
+      val url = "https://github.com/ARM-software/astc-encoder/releases/download/5.1.0/astcenc-5.1.0-linux-x64.zip"
+      URI(url).toURL().openStream().use { input ->
+        zipFile.outputStream().use { out -> input.copyTo(out) }
+      }
+      val digest = MessageDigest.getInstance("SHA-256").digest(zipFile.readBytes())
+        .joinToString("") { "%02x".format(it) }
+      val expectedSha256 = "a9f61f954f8c6f75675b9b8187454a3b1328c172cb62747715a30937bb8fe7bb"
+      if (digest != expectedSha256) {
+        zipFile.delete()
+        throw GradleException("astcenc checksum mismatch: expected $expectedSha256, got $digest")
+      }
+      ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+        var entry = zis.nextEntry
+        while (entry != null) {
+          val target = File(cacheRoot, entry.name)
+          if (!target.canonicalPath.startsWith(cacheRoot.canonicalPath + File.separator)) {
+            throw GradleException("Unsafe zip entry in astcenc archive: ${entry.name}")
+          }
+          if (entry.isDirectory) {
+            target.mkdirs()
+          } else {
+            target.parentFile?.mkdirs()
+            target.outputStream().use { out -> zis.copyTo(out) }
+            target.setExecutable(true)
+          }
+          zis.closeEntry()
+          entry = zis.nextEntry
+        }
+      }
+      zipFile.delete()
+      cachedBin.takeIf { it.exists() && it.canExecute() }
+    } catch (e: GradleException) {
+      throw e
+    } catch (t: Throwable) {
+      logger.warn("Unable to download astcenc-5.1.0: ${t.message}")
+      null
+    }
+  }
+}
+
+val generateAstcAssets = tasks.register<GenerateAstcAssetsTask>("generateAstcAssets") {
+  sourceTexturesDir.set(layout.projectDirectory.dir("src/main/assets/textures"))
+  assetSpecs.set(
+    listOf(
+      "UI_gui_widgets.png|4x4|-medium",
+      "UI_gui_inventory.png|4x4|-medium",
+      "UI_font_ascii.png|4x4|-medium"
+    )
+  )
+  offlineMode.set(gradle.startParameter.isOffline)
+  astcencEnvPath.set(providers.environmentVariable("ASTCENC_BIN"))
+  toolCacheDir.set(rootProject.layout.projectDirectory.dir(".gradle/astcenc/5.1.0"))
+  outputAssetsDir.set(layout.buildDirectory.dir("generated/astcAssets"))
+}
+
+androidComponents {
+  onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(
+      generateAstcAssets,
+      GenerateAstcAssetsTask::outputAssetsDir
+    )
+  }
+}
+

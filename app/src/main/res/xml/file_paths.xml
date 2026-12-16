@@ -6,4 +6,10 @@
     <files-path
         name="tessellate_internal_logs"
         path="logs/" />
+    <external-files-path
+        name="tessellate_external_panoramas"
+        path="panoramas/" />
+    <files-path
+        name="tessellate_internal_panoramas"
+        path="panoramas/" />
 </paths>

@@ -14,13 +14,15 @@ object UiLayoutLoader {
     private const val TAG = "Tessellate.UiLayout"
     const val LAYOUT_FILE_NAME = "ui_layout.json"
 
-    fun load(context: Context): UiLayoutConfig {
-        val overrideFile = File(context.filesDir, LAYOUT_FILE_NAME)
-        if (overrideFile.exists() && overrideFile.isFile) {
-            try {
-                parseJson(overrideFile.readText(), "filesDir/$LAYOUT_FILE_NAME")?.let { return it }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to read override $LAYOUT_FILE_NAME; falling back.", e)
+    fun load(context: Context, bypassUserOverrides: Boolean = false): UiLayoutConfig {
+        if (!bypassUserOverrides) {
+            val overrideFile = File(context.filesDir, LAYOUT_FILE_NAME)
+            if (overrideFile.exists() && overrideFile.isFile) {
+                try {
+                    parseJson(overrideFile.readText(), "filesDir/$LAYOUT_FILE_NAME")?.let { return it }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to read override $LAYOUT_FILE_NAME; falling back.", e)
+                }
             }
         }
 

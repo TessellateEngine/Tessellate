@@ -11,8 +11,9 @@ object CommandConsole {
     fun execute(
         rawInput: String,
         worldScene: WorldScene,
-        camera: Camera3D? = null
+        camera: Camera3D? = null,
+        onRequestPanorama: ((Int) -> CommandResult)? = null
     ): CommandResult {
-        return CommandRegistry.dispatch(rawInput, worldScene, camera)
+        return CommandRegistry.dispatch(rawInput, worldScene, camera, onRequestPanorama)
     }
 }

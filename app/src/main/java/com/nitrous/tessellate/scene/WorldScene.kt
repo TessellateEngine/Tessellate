@@ -20,6 +20,7 @@ import com.nitrous.tessellate.math.AABB
 import com.nitrous.tessellate.math.Vec3
 import com.nitrous.tessellate.player.Player
 import com.nitrous.tessellate.player.attribute.AttributeRegistry
+import com.nitrous.tessellate.save.PreparedWorldLoadResult
 import com.nitrous.tessellate.save.SavedHotbarSlot
 import com.nitrous.tessellate.save.WorldSaveData
 import com.nitrous.tessellate.save.WorldSaveManager
@@ -33,6 +34,7 @@ import com.nitrous.tessellate.world.TypedValue
 import com.nitrous.tessellate.world.World
 import com.nitrous.tessellate.world.WorldRenderer
 import com.nitrous.tessellate.world.WorldSession
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlin.math.cos
 import kotlin.math.sin
@@ -42,7 +44,8 @@ import kotlin.math.sin
  * raycast targeting, hardness-based block mining, block placement, and entity pickups.
  */
 class WorldScene(
-    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
+    private val graphicsBackend: GraphicsBackend = GlesGraphicsBackend(),
+    deferWorldInit: Boolean = false
 ) : IGameScene {
 
     @Volatile
@@ -57,7 +60,7 @@ class WorldScene(
         get() = saveManager
 
     @Volatile
-    var world: World = World() // Streaming procedural world (renderDistance = 4, heightChunks = 8)
+    var world: World = World(deferTerrainGeneration = deferWorldInit) // Streaming procedural world (renderDistance = 4, heightChunks = 8)
         private set
 
     var autosaveTimerSeconds: Float = 0f
@@ -141,9 +144,20 @@ class WorldScene(
     @Volatile
     private var hasInitializedSpawn = false
 
+    /**
+     * Ensures initial menu/fallback terrain exists once registries have been initialized.
+     * Safe and idempotent when called after deferred watchdog-protected bootstrap.
+     */
+    fun ensureInitialWorldInitialized() {
+        if (!world.isDestroyed) {
+            world.ensureTerrainGenerated()
+        }
+    }
+
     override fun init(runtime: IGraphicsRuntime) {
         cachedTexturePipeline = runtime.texturePipeline as? TexturePipeline
         if (!world.isDestroyed) {
+            world.ensureTerrainGenerated()
             // Only snap the player to default surface spawn before a world session starts;
             // on EGL context recovery during active play, preserve the player's current position.
             if (currentSession == null && !hasInitializedSpawn) {
@@ -285,6 +299,96 @@ class WorldScene(
     }
 
     /**
+     * Atomically attaches a staged [PreparedWorldLoadResult] after all metadata validation,
+     * chunk IO, CPU meshing, and (when GL is active) GL buffer uploads have succeeded.
+     */
+    fun attachPreparedWorld(
+        prepared: PreparedWorldLoadResult,
+        camera: Camera3D? = null,
+        texturePipeline: TexturePipeline? = cachedTexturePipeline
+    ) {
+        cancelMining()
+        currentTargetHit = null
+        pendingWorldRegeneration = false
+        autosaveTimerSeconds = 0f
+        hasInitializedSpawn = true
+        world.destroy()
+
+        val loadedWorld = prepared.world
+        currentSession = prepared.session
+        saveManager = prepared.saveManager
+        world = loadedWorld
+
+        if (prepared.isNewWorld) {
+            player.inventory.clear()
+            if (prepared.session.gamemode == GameMode.CREATIVE) {
+                player.isInstaMine = true
+                populateCreativeHotbar()
+            } else {
+                player.isInstaMine = false
+            }
+            player.isFlying = false
+            player.attributes.resetToDefaults()
+            player.posX = prepared.spawnX
+            player.posY = prepared.spawnY
+            player.posZ = prepared.spawnZ
+            player.yaw = prepared.spawnYaw
+            player.pitch = prepared.spawnPitch
+            player.velX = 0.0
+            player.velY = 0.0
+            player.velZ = 0.0
+            player.updateBoundingBox()
+            syncSelectedItemFromInventory()
+        } else {
+            val saveData = prepared.restoreSaveData
+                ?: throw IllegalStateException("Prepared existing world missing restoreSaveData")
+            player.posX = saveData.playerX
+            player.posY = saveData.playerY
+            player.posZ = saveData.playerZ
+            player.yaw = saveData.playerYaw
+            player.pitch = saveData.playerPitch
+            player.velX = 0.0
+            player.velY = 0.0
+            player.velZ = 0.0
+            player.isFlying = false
+            player.isInstaMine = (saveData.gamemode == GameMode.CREATIVE)
+            player.attributes.importBaseValues(saveData.attributeBases)
+            player.updateBoundingBox()
+
+            player.inventory.clear()
+            for (entry in saveData.hotbar) {
+                val itemId = entry.itemId
+                if (entry.slot in 0 until player.inventory.size && !itemId.isNullOrBlank() && entry.count > 0) {
+                    player.inventory.setSlot(entry.slot, ItemStack(itemId, entry.count))
+                }
+            }
+            player.inventory.selectedSlot = saveData.selectedSlot
+            syncSelectedItemFromInventory()
+        }
+
+        camera?.setFirstPersonView(player.posX, player.eyeY, player.posZ, player.pitch, player.yaw)
+
+        for (meshData in prepared.preparedMeshes) {
+            loadedWorld.putPrebuiltMesh(meshData.chunk.pos, meshData.mesh)
+        }
+        worldRenderer.replaceWorld(loadedWorld)
+        loadedWorld.streamChunksAround(
+            playerX = player.posX,
+            playerZ = player.posZ,
+            meshPrebuilder = resolveMeshPrebuilder(texturePipeline),
+            forceCheck = false
+        )
+
+        if (prepared.isNewWorld) {
+            buildWorldSaveData()?.let { initialData ->
+                prepared.saveManager.saveLevelDataAsync(initialData)
+            }
+        } else {
+            prepared.saveManager.cleanupOrphanedMastersAsync()
+        }
+    }
+
+    /**
      * Captures current world session, player transform, and all inventory slots into [WorldSaveData].
      */
     fun buildWorldSaveData(): WorldSaveData? {
@@ -322,6 +426,23 @@ class WorldScene(
      * Captures metadata (`level.json`), player inventory, and entity snapshots,
      * and delegates all chunk `.bin` and disk persistence to the unified [WorldSaveManager].
      */
+    fun saveCurrentWorldAsync(): CompletableDeferred<Boolean>? {
+        if (world.isDestroyed) return null
+        onSaveWorldListener?.invoke()
+        val manager = saveManager ?: return null
+        val data = buildWorldSaveData() ?: return null
+
+        val loadedChunks = world.getAllChunks()
+        val activeEntities = ArrayList<Entity>()
+        world.copyEntitiesTo(activeEntities)
+
+        return manager.saveWorldSnapshotAsync(data, loadedChunks, activeEntities, world.chunksY)
+    }
+
+    /**
+     * Captures metadata (`level.json`), player inventory, and entity snapshots,
+     * and delegates all chunk `.bin` and disk persistence to the unified [WorldSaveManager].
+     */
     fun saveCurrentWorld(blocking: Boolean = false): Job? {
         if (world.isDestroyed) return null
         onSaveWorldListener?.invoke()
@@ -338,6 +459,18 @@ class WorldScene(
         } else {
             manager.saveWorldSnapshotAsync(data, loadedChunks, activeEntities, world.chunksY)
         }
+    }
+
+    fun saveCurrentWorldSyncWithResult(): Boolean {
+        if (world.isDestroyed) return false
+        onSaveWorldListener?.invoke()
+        val manager = saveManager ?: return false
+        val data = buildWorldSaveData() ?: return false
+
+        val loadedChunks = world.getAllChunks()
+        val activeEntities = ArrayList<Entity>()
+        world.copyEntitiesTo(activeEntities)
+        return manager.saveWorldSnapshotSync(data, loadedChunks, activeEntities, world.chunksY)
     }
 
     /**
@@ -574,6 +707,10 @@ class WorldScene(
     }
 
     override fun render(runtime: IGraphicsRuntime) {
+        renderScene(runtime, includeFirstPersonHand = true)
+    }
+
+    fun renderScene(runtime: IGraphicsRuntime, includeFirstPersonHand: Boolean = true) {
         val pipeline = runtime.texturePipeline as? TexturePipeline ?: return
         val camera = runtime.camera as? Camera3D ?: return
         cachedTexturePipeline = pipeline
@@ -585,11 +722,11 @@ class WorldScene(
 
         // Configure OpenGL ES 3.0 render state
         runtime.backend.setDepthTest(true)
-        GLES30.glDepthFunc(GLES30.GL_LEQUAL)
+        runtime.backend.setDepthFunc(com.nitrous.tessellate.graphics.GlConstants.GL_LEQUAL)
 
         runtime.backend.setCullFace(true)
-        GLES30.glFrontFace(GLES30.GL_CCW)
-        GLES30.glCullFace(GLES30.GL_BACK)
+        runtime.backend.setFrontFace(com.nitrous.tessellate.graphics.GlConstants.GL_CCW)
+        runtime.backend.setCullFaceMode(com.nitrous.tessellate.graphics.GlConstants.GL_BACK)
 
         val profileEnabled = profiler.enabled
 
@@ -633,8 +770,10 @@ class WorldScene(
         }
 
         // Render player first-person hand / held block in foreground depth layer shaded by lightIntended
-        GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
-        entityRenderer.renderFirstPersonHand(camera, world, selectedItem, pipeline)
+        if (includeFirstPersonHand) {
+            GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+            entityRenderer.renderFirstPersonHand(camera, world, selectedItem, pipeline)
+        }
         val renderMs = if (profileEnabled) (System.nanoTime() - renderStartNs) * FrameProfiler.NS_TO_MS else 0f
 
         profiler.recordRenderStage(
@@ -950,13 +1089,16 @@ class WorldScene(
         performWorldRegeneration()
     }
 
+    fun invalidateGlResources() {
+        worldRenderer.invalidateGlResources()
+        entityRenderer.invalidateGlResources()
+        isGlInitialized = false
+    }
+
     override fun release() {
         cancelMining()
-        try {
-            saveManager?.flushBlocking()
-        } catch (_: Throwable) {
-            // Best-effort flush on teardown
-        }
+        // Do NOT block teardown on WorldSaveManager.flushBlocking(): WorldSaveManager retains
+        // ownership of any queued/in-flight snapshotted IO writes in its own IO scope.
         world.shutdownStreaming()
         worldRenderer.release()
         entityRenderer.release()

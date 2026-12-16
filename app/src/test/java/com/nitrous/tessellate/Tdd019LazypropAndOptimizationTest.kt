@@ -8,6 +8,7 @@ import com.nitrous.tessellate.command.CommandConsole
 import com.nitrous.tessellate.entity.EntityRenderer
 import com.nitrous.tessellate.entity.ItemDropEntity
 import com.nitrous.tessellate.graphics.Camera3D
+import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.math.Matrix4
 import com.nitrous.tessellate.item.ItemRegistry
 import com.nitrous.tessellate.math.Vec3
@@ -289,7 +290,51 @@ class Tdd019LazypropAndOptimizationTest {
 
         val pipeline = TexturePipeline(context)
         pipeline.createAtlasBitmap().recycle()
-        val mesh = ChunkMesh(chunk)
+        val headlessBackend = object : GraphicsBackend {
+            private var nextId = 1
+            override fun initialize() {}
+            override fun clear(r: Float, g: Float, b: Float, a: Float) {}
+            override fun createVertexArray(): Int = nextId++
+            override fun bindVertexArray(handle: Int) {}
+            override fun deleteVertexArray(handle: Int) {}
+            override fun createBuffer(): Int = nextId++
+            override fun bindBuffer(target: Int, handle: Int) {}
+            override fun allocateBuffer(target: Int, sizeBytes: Int, usage: Int) {}
+            override fun uploadBuffer(target: Int, data: java.nio.Buffer, usage: Int) {}
+            override fun uploadBufferSubData(target: Int, offsetBytes: Int, data: java.nio.Buffer) {}
+            override fun deleteBuffer(handle: Int) {}
+            override fun enableVertexAttribArray(index: Int) {}
+            override fun vertexAttribPointer(index: Int, size: Int, type: Int, normalized: Boolean, stride: Int, offset: Int) {}
+            override fun vertexAttribIPointer(index: Int, size: Int, type: Int, stride: Int, offset: Int) {}
+            override fun vertexAttribDivisor(index: Int, divisor: Int) {}
+            override fun drawArrays(mode: Int, first: Int, count: Int) {}
+            override fun drawElements(mode: Int, count: Int, type: Int, offset: Int) {}
+            override fun drawElementsInstanced(mode: Int, count: Int, type: Int, offset: Int, instanceCount: Int) {}
+            override fun createProgram(vertexSource: String, fragmentSource: String): Int = nextId++
+            override fun deleteProgram(program: Int) {}
+            override fun useProgram(program: Int) {}
+            override fun getUniformLocation(program: Int, name: String): Int = 0
+            override fun setUniform1i(location: Int, value: Int) {}
+            override fun setUniform1f(location: Int, value: Float) {}
+            override fun setUniform3f(location: Int, x: Float, y: Float, z: Float) {}
+            override fun setUniform4f(location: Int, x: Float, y: Float, z: Float, w: Float) {}
+            override fun setUniform4fv(location: Int, count: Int, values: FloatArray, offset: Int) {}
+            override fun setUniformMatrix4(location: Int, matrix: FloatArray) {}
+            override fun createTexture(): Int = nextId++
+            override fun deleteTexture(handle: Int) {}
+            override fun activeTexture(textureUnit: Int) {}
+            override fun bindTexture(target: Int, handle: Int) {}
+            override fun setTextureParameteri(target: Int, pname: Int, param: Int) {}
+            override fun uploadTexture2D(target: Int, level: Int, internalFormat: Int, width: Int, height: Int, border: Int, format: Int, type: Int, pixels: java.nio.Buffer?) {}
+            override fun uploadTextureSubImage2D(target: Int, level: Int, xOffset: Int, yOffset: Int, width: Int, height: Int, format: Int, type: Int, pixels: java.nio.Buffer) {}
+            override fun setDepthTest(enabled: Boolean) {}
+            override fun setDepthFunc(func: Int) {}
+            override fun setCullFace(enabled: Boolean) {}
+            override fun setFrontFace(mode: Int) {}
+            override fun setCullFaceMode(mode: Int) {}
+            override fun setBlending(enabled: Boolean) {}
+        }
+        val mesh = ChunkMesh(chunk, headlessBackend)
         mesh.generateMeshData(world, pipeline)
 
         // Unmerged 4x4 slab has: 16 top + 16 bottom + 4*4 side faces = 48 logical exposed faces!
@@ -298,7 +343,7 @@ class Tdd019LazypropAndOptimizationTest {
         assertEquals("Uniformly lit 4x4x1 stone slab must greedy-merge to 6 quads (1 per face)", 6, mesh.opaqueQuadCount)
         assertEquals(36, mesh.opaqueIndexCount)
 
-        // Uploading (even headlessly without active GL context) trims CPU vertex/index buffers cleanly
+        // Uploading with valid GL backend trims CPU vertex/index buffers cleanly
         mesh.uploadCpuMeshToGpu()
         assertTrue("CPU working arrays must be trimmed after uploadCpuMeshToGpu()", mesh.hasTrimmedCpuArrays)
         assertEquals(36, mesh.opaqueIndexCount)

@@ -35,17 +35,44 @@ class VoxelMesh(
     private var instanceVboId: Int = 0
     private var instanceVboCapacityFloats: Int = 0
 
+    var isReady: Boolean = false
+        private set
+    var isInstancedReady: Boolean = false
+        private set
+
+    val baseVaoHandle: Int
+        get() = vaoId
+    val instancedVaoHandle: Int
+        get() = instancedVaoId
+
     // Stride: 3 (Pos) + 3 (Normal) + 2 (UV) = 8 floats = 32 bytes
     private val vertexStrideBytes = 8 * 4
 
     init {
+        initGl()
+    }
+
+    fun initGl() {
+        release()
         initBuffers()
     }
 
     private fun initBuffers() {
-        vaoId = graphicsBackend.createVertexArray()
-        vboId = graphicsBackend.createBuffer()
-        eboId = graphicsBackend.createBuffer()
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        val ebo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0 || ebo == 0) {
+            android.util.Log.e(TAG, "VoxelMesh base VAO/VBO/EBO creation failed (vao=$vao, vbo=$vbo, ebo=$ebo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            if (ebo != 0) graphicsBackend.deleteBuffer(ebo)
+            isReady = false
+            isInstancedReady = false
+            return
+        }
+        vaoId = vao
+        vboId = vbo
+        eboId = ebo
 
         // 6 faces * 4 vertices = 24 vertices
         // All faces defined with CCW winding when viewed from the outside
@@ -141,13 +168,23 @@ class VoxelMesh(
         // Unbind VAO
         graphicsBackend.bindVertexArray(0)
         graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
+        isReady = true
 
         initInstancedVao()
     }
 
     private fun initInstancedVao() {
-        instancedVaoId = graphicsBackend.createVertexArray()
-        instanceVboId = graphicsBackend.createBuffer()
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0 || vboId == 0 || eboId == 0) {
+            android.util.Log.e(TAG, "VoxelMesh instanced VAO/VBO creation failed (vao=$vao, vbo=$vbo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            isInstancedReady = false
+            return
+        }
+        instancedVaoId = vao
+        instanceVboId = vbo
 
         graphicsBackend.bindVertexArray(instancedVaoId)
 
@@ -187,13 +224,14 @@ class VoxelMesh(
 
         graphicsBackend.bindVertexArray(0)
         graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
+        isInstancedReady = true
     }
 
     /**
      * Draws [instanceCount] cubes in a single instanced draw call.
      */
     fun drawInstanced(instanceData: FloatBuffer, instanceCount: Int) {
-        if (instanceCount <= 0 || instancedVaoId == 0 || instanceVboId == 0) return
+        if (!isInstancedReady || instanceCount <= 0 || instancedVaoId == 0 || instanceVboId == 0) return
         val neededFloats = instanceCount * FLOATS_PER_INSTANCE
 
         graphicsBackend.bindVertexArray(instancedVaoId)
@@ -222,6 +260,7 @@ class VoxelMesh(
      * Draws a single face with a specified texture.
      */
     fun drawFace(face: CubeFace, textureHandle: Int, shader: Shader) {
+        if (!isReady || vaoId == 0) return
         graphicsBackend.activeTexture(GlConstants.GL_TEXTURE0)
         graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, textureHandle)
         shader.setUniform1i("uTexture", 0)
@@ -263,6 +302,7 @@ class VoxelMesh(
         textureId: String,
         bindTexture: Boolean = true
     ) {
+        if (!isReady || vaoId == 0) return
         if (bindTexture) {
             val handle = pipeline.getTextureHandle(textureId)
             graphicsBackend.activeTexture(GlConstants.GL_TEXTURE0)
@@ -273,6 +313,17 @@ class VoxelMesh(
         graphicsBackend.bindVertexArray(vaoId)
         graphicsBackend.drawElements(GlConstants.GL_TRIANGLES, 36, GlConstants.GL_UNSIGNED_SHORT, 0)
         graphicsBackend.bindVertexArray(0)
+    }
+
+    fun invalidateGlResources() {
+        vaoId = 0
+        instancedVaoId = 0
+        vboId = 0
+        eboId = 0
+        instanceVboId = 0
+        instanceVboCapacityFloats = 0
+        isReady = false
+        isInstancedReady = false
     }
 
     fun release() {
@@ -297,9 +348,12 @@ class VoxelMesh(
             instanceVboId = 0
         }
         instanceVboCapacityFloats = 0
+        isReady = false
+        isInstancedReady = false
     }
 
     companion object {
+        private const val TAG = "Tessellate.VoxelMesh"
         const val FLOATS_PER_INSTANCE = 12
     }
 }

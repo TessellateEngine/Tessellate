@@ -15,4 +15,19 @@
     <string name="watchdog_replace_desc">Replace with repaired version or default settings</string>
     <string name="watchdog_close_label">Close</string>
     <string name="watchdog_close_desc">Closes app</string>
+    <string name="watchdog_retry_label">Retry</string>
+    <string name="watchdog_retry_desc">Retry startup initialization</string>
+    <string name="watchdog_rebuild_cache_label">Rebuild Cache</string>
+    <string name="watchdog_rebuild_cache_desc">Clear disposable cache and rebuild from assets</string>
+    <string name="watchdog_restore_backup_label">Restore Backup</string>
+    <string name="watchdog_restore_backup_desc">Restore last validated settings backup</string>
+    <string name="watchdog_safe_mode_label">Safe Mode</string>
+    <string name="watchdog_safe_mode_desc">Start with optional shaders, UI overrides, and mods disabled</string>
+    <string name="watchdog_diagnostics_label">Diagnostics</string>
+    <string name="watchdog_diagnostics_desc">View startup stages, recovery attempts, and logs</string>
+    <string name="watchdog_diagnostics_title">STARTUP &amp; RECOVERY DIAGNOSTICS</string>
+    <string name="watchdog_diagnostics_back">Hide Diagnostics</string>
+    <string name="safe_mode_banner_title">SAFE MODE</string>
+    <string name="safe_mode_restart_normal">Restart Normally</string>
+    <string name="safe_mode_diagnostics">Diagnostics</string>
 </resources>

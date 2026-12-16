@@ -99,7 +99,7 @@ class Tdd014WorldCreationAndSessionTest {
 
             t0 += 100
             tapButton(engine, cwScreen.createButton.rect.centerX(), cwScreen.createButton.rect.centerY(), t0)
-            ShadowLooper.idleMainLooper()
+            awaitAppState(engine, AppState.PLAYING)
 
             // 3. Verify PLAYING, WorldSession passed to World, and terrain uses seed 12345
             assertEquals(AppState.PLAYING, engine.currentAppState)
@@ -138,7 +138,7 @@ class Tdd014WorldCreationAndSessionTest {
             val pauseScreen = engine.uiRenderer.pauseScreen
             t0 += 100
             tapButton(engine, pauseScreen.saveAndQuitButton.rect.centerX(), pauseScreen.saveAndQuitButton.rect.centerY(), t0)
-            ShadowLooper.idleMainLooper()
+            awaitAppState(engine, AppState.WORLD_SELECT)
 
             assertEquals(AppState.WORLD_SELECT, engine.currentAppState)
             assertFalse(engine.isPaused)
@@ -160,7 +160,7 @@ class Tdd014WorldCreationAndSessionTest {
 
             t0 += 100
             tapButton(engine, cwScreen.createButton.rect.centerX(), cwScreen.createButton.rect.centerY(), t0)
-            ShadowLooper.idleMainLooper()
+            awaitAppState(engine, AppState.PLAYING)
 
             assertEquals(AppState.PLAYING, engine.currentAppState)
             val flatWorld = engine.worldScene.world
@@ -216,6 +216,7 @@ class Tdd014WorldCreationAndSessionTest {
 
             // Create Creative + Debug world
             tapButton(engine, cw.createButton.rect.centerX(), cw.createButton.rect.centerY(), t0 + 500)
+            awaitAppState(engine, AppState.PLAYING)
             assertEquals(AppState.PLAYING, engine.currentAppState)
             assertTrue(engine.worldScene.player.isInstaMine)
             assertNotNull(engine.worldScene.player.inventory.getSlot(0))
@@ -264,6 +265,7 @@ class Tdd014WorldCreationAndSessionTest {
             tapButton(engine, ws.createNewWorldButton.rect.centerX(), ws.createNewWorldButton.rect.centerY(), t0 + 450)
             cw.worldName = "Test World"
             tapButton(engine, cw.createButton.rect.centerX(), cw.createButton.rect.centerY(), t0 + 500)
+            awaitAppState(engine, AppState.PLAYING)
             assertEquals(AppState.PLAYING, engine.currentAppState)
             assertEquals("Test World", engine.worldScene.currentSession?.name)
 
@@ -271,6 +273,7 @@ class Tdd014WorldCreationAndSessionTest {
             assertEquals(AppState.WORLD_SELECT, engine.currentAppState)
             assertTrue(ws.existingWorlds.any { it.worldName == "Test World" })
             tapButton(engine, ws.playSelectedButton.rect.centerX(), ws.playSelectedButton.rect.centerY(), t0 + 550)
+            awaitAppState(engine, AppState.PLAYING)
             assertEquals(AppState.PLAYING, engine.currentAppState)
             assertEquals("Test World", engine.worldScene.currentSession?.name)
 
@@ -344,6 +347,19 @@ class Tdd014WorldCreationAndSessionTest {
         } finally {
             engine.worldScene.destroySession()
         }
+    }
+
+    private fun awaitAppState(engine: TessellateEngine, targetState: AppState, timeoutMs: Long = 5000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (engine.currentAppState != targetState && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            if (engine.rendererInitialized) {
+                engine.onDrawFrame()
+            }
+            Thread.sleep(5)
+        }
+        ShadowLooper.idleMainLooper()
+        assertEquals("Expected AppState $targetState within ${timeoutMs}ms", targetState, engine.currentAppState)
     }
 
     private fun tapButton(engine: TessellateEngine, x: Float, y: Float, t0: Long) {

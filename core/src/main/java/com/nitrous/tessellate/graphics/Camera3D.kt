@@ -208,6 +208,97 @@ class Camera3D(
     }
 
     @Synchronized
+    fun captureSnapshot(): Snapshot {
+        return Snapshot(
+            fovDegrees = fovDegrees,
+            nearPlane = nearPlane,
+            farPlane = farPlane,
+            aspectRatio = aspectRatio,
+            eyeX = eyeX,
+            eyeY = eyeY,
+            eyeZ = eyeZ,
+            targetX = targetX,
+            targetY = targetY,
+            targetZ = targetZ,
+            pitch = pitch,
+            yaw = yaw,
+            distance = distance,
+            isFirstPerson = isFirstPerson,
+            forwardX = forwardX,
+            forwardY = forwardY,
+            forwardZ = forwardZ,
+            viewMatrix = viewMatrix.copyOf(),
+            projectionMatrix = projectionMatrix.copyOf(),
+            viewProjectionMatrix = viewProjectionMatrix.copyOf()
+        )
+    }
+
+    @Synchronized
+    fun restoreSnapshot(snapshot: Snapshot) {
+        fovDegrees = snapshot.fovDegrees
+        nearPlane = snapshot.nearPlane
+        farPlane = snapshot.farPlane
+        aspectRatio = snapshot.aspectRatio
+        eyeX = snapshot.eyeX
+        eyeY = snapshot.eyeY
+        eyeZ = snapshot.eyeZ
+        targetX = snapshot.targetX
+        targetY = snapshot.targetY
+        targetZ = snapshot.targetZ
+        pitch = snapshot.pitch
+        yaw = snapshot.yaw
+        distance = snapshot.distance
+        isFirstPerson = snapshot.isFirstPerson
+        forwardX = snapshot.forwardX
+        forwardY = snapshot.forwardY
+        forwardZ = snapshot.forwardZ
+        System.arraycopy(snapshot.viewMatrix, 0, viewMatrix, 0, 16)
+        System.arraycopy(snapshot.projectionMatrix, 0, projectionMatrix, 0, 16)
+        System.arraycopy(snapshot.viewProjectionMatrix, 0, viewProjectionMatrix, 0, 16)
+    }
+
+    @Synchronized
+    fun setFixedOriginOrientation(
+        originX: Double,
+        originY: Double,
+        originZ: Double,
+        dirX: Float,
+        dirY: Float,
+        dirZ: Float,
+        upX: Float,
+        upY: Float,
+        upZ: Float,
+        fovDegrees: Float,
+        aspectRatio: Float
+    ) {
+        val len = sqrt((dirX * dirX + dirY * dirY + dirZ * dirZ).toDouble()).coerceAtLeast(1e-6)
+        val fx = (dirX / len).toFloat()
+        val fy = (dirY / len).toFloat()
+        val fz = (dirZ / len).toFloat()
+
+        this.eyeX = originX
+        this.eyeY = originY
+        this.eyeZ = originZ
+        this.forwardX = fx
+        this.forwardY = fy
+        this.forwardZ = fz
+        this.targetX = originX + fx
+        this.targetY = originY + fy
+        this.targetZ = originZ + fz
+        this.fovDegrees = fovDegrees
+        this.aspectRatio = aspectRatio
+
+        Matrix4.lookAt(
+            viewMatrix,
+            0f, 0f, 0f,
+            fx, fy, fz,
+            upX, upY, upZ
+        )
+        Matrix4.perspective(projectionMatrix, fovDegrees, aspectRatio, nearPlane, farPlane)
+        updateViewProjection()
+    }
+
+    @Synchronized
     override fun reset() {
         if (isFirstPerson) {
             pitch = 0f
@@ -223,4 +314,27 @@ class Camera3D(
         updateProjection(aspectRatio)
         updateView()
     }
+
+    data class Snapshot(
+        val fovDegrees: Float,
+        val nearPlane: Float,
+        val farPlane: Float,
+        val aspectRatio: Float,
+        val eyeX: Double,
+        val eyeY: Double,
+        val eyeZ: Double,
+        val targetX: Double,
+        val targetY: Double,
+        val targetZ: Double,
+        val pitch: Float,
+        val yaw: Float,
+        val distance: Float,
+        val isFirstPerson: Boolean,
+        val forwardX: Float,
+        val forwardY: Float,
+        val forwardZ: Float,
+        val viewMatrix: FloatArray,
+        val projectionMatrix: FloatArray,
+        val viewProjectionMatrix: FloatArray
+    )
 }

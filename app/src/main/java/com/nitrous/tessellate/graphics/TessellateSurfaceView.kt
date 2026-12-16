@@ -18,10 +18,11 @@ import javax.microedition.khronos.egl.EGLDisplay
  */
 class TessellateSurfaceView @JvmOverloads constructor(
     context: Context,
-    attrs: AttributeSet? = null
+    attrs: AttributeSet? = null,
+    autoInitializeEngine: Boolean = true
 ) : GLSurfaceView(context, attrs) {
 
-    val engine = TessellateEngine(context)
+    val engine = TessellateEngine(context, autoInitialize = autoInitializeEngine)
 
     init {
         // Set EGL context client version to 3 (OpenGL ES 3.x)
@@ -92,6 +93,9 @@ class TessellateSurfaceView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!engine.isStartupInitialized || engine.isEngineDestroyed) {
+            return super.onTouchEvent(event)
+        }
         return engine.onTouchEvent(event) || super.onTouchEvent(event)
     }
 

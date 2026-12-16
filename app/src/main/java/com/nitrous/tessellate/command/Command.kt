@@ -26,7 +26,8 @@ data class CommandContext(
     val worldScene: WorldScene,
     val camera: Camera3D? = null,
     val args: List<String> = emptyList(),
-    val rawCommand: String = ""
+    val rawCommand: String = "",
+    val panoramaHandler: ((Int) -> CommandResult)? = null
 )
 
 /**
@@ -66,12 +67,29 @@ class JsonCommand(
             "fly" -> handleFly(context.worldScene)
             "fpptest" -> handleFppTest(context.args, context.worldScene, context.camera)
             "cbopreload" -> handleCboPreload(context.worldScene)
+            "panorama" -> handlePanorama(context.args, context.panoramaHandler)
             else -> {
                 val msg = definition.response?.takeIf { it.isNotBlank() }
                     ?: "Executed /$name"
                 CommandResult(true, msg)
             }
         }
+    }
+
+    private fun handlePanorama(
+        args: List<String>,
+        handler: ((Int) -> CommandResult)?
+    ): CommandResult {
+        if (args.size > 1) {
+            return CommandResult(false, "Usage: /panorama [1080|2048]")
+        }
+        val resolution = when (val rawArg = args.firstOrNull()?.trim()?.lowercase(Locale.ROOT)) {
+            null, "", "1080", "1080p" -> 1080
+            "2048", "2048p" -> 2048
+            else -> return CommandResult(false, "Invalid resolution '$rawArg'. Usage: /panorama [1080|2048]")
+        }
+        return handler?.invoke(resolution)
+            ?: CommandResult(false, "Panorama capture unavailable outside active renderer runtime.")
     }
 
     private fun handleCboPreload(worldScene: WorldScene): CommandResult {

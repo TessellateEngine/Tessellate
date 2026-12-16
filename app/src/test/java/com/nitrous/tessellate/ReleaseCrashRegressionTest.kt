@@ -353,6 +353,14 @@ class ReleaseCrashRegressionTest {
                 // Tap Save and Quit from Pause overlay, then immediately race into Debug Settings
                 val saveQuitBtn = engine.uiRenderer.pauseScreen.saveAndQuitButton
                 tapScreenAt(engine, saveQuitBtn.rect.centerX(), saveQuitBtn.rect.centerY(), now)
+                run {
+                    val deadline = System.currentTimeMillis() + 5000L
+                    while (engine.currentAppState != AppState.WORLD_SELECT && System.currentTimeMillis() < deadline) {
+                        shadowOf(Looper.getMainLooper()).idle()
+                        Thread.sleep(5)
+                    }
+                    shadowOf(Looper.getMainLooper()).idle()
+                }
                 assertEquals(AppState.WORLD_SELECT, engine.currentAppState)
 
                 val wsBackBtn = engine.uiRenderer.worldSelectScreen.backButton

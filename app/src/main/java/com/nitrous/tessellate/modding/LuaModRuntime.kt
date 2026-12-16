@@ -460,9 +460,9 @@ class LuaModRuntime(
     }
 
     private fun isPermissionDenialError(t: Throwable): Boolean {
-        if (t is PermissionDeniedLuaError) return true
+        if (t is PermissionDeniedLuaError || t is SecurityException) return true
         val msg = t.message ?: return false
-        return msg.contains("Permission Denied:", ignoreCase = false)
+        return msg.contains("Permission Denied", ignoreCase = true)
     }
 
     private fun killScriptInstance(state: ScriptExecutionState) {

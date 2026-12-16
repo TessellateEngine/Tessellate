@@ -30,6 +30,9 @@ import androidx.core.content.res.ResourcesCompat
 import com.nitrous.tessellate.core.AppState
 import com.nitrous.tessellate.graphics.TessellateSurfaceView
 import com.nitrous.tessellate.ui.CreateWorldField
+import com.nitrous.tessellate.watchdog.RecoveryAction
+import com.nitrous.tessellate.watchdog.RecoveryActionResult
+import com.nitrous.tessellate.watchdog.StartupStage
 import com.nitrous.tessellate.watchdog.StartupWatchdog
 import com.nitrous.tessellate.watchdog.WatchdogIssue
 import com.nitrous.tessellate.watchdog.WatchdogOverlayController
@@ -92,8 +95,8 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // Initialize OpenGL ES 3.0 surface view as the primary runtime container
-        val glView = TessellateSurfaceView(this).also { view ->
+        // 1-2. Install recovery overlay + surface view with DEFERRED engine init so watchdog exists first
+        val glView = TessellateSurfaceView(this, autoInitializeEngine = false).also { view ->
             view.layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -111,15 +114,22 @@ class MainActivity : ComponentActivity() {
             pixelTypeface = resolvePixelTypeface(),
             pixelBoldTypeface = resolvePixelTypeface(Typeface.BOLD),
             onReplaceClicked = { issue -> handleWatchdogReplace(issue) },
-            onCloseClicked = { closeAppFromWatchdog() }
+            onCloseClicked = { closeAppFromWatchdog() },
+            onActionClicked = { issue, action -> handleWatchdogAction(issue, action) },
+            diagnosticsProvider = { startupWatchdog.generateDiagnosticsReport() },
+            onRestartNormalClicked = { handleRestartNormallyFromSafeMode() }
         )
         setContentView(rootContainer)
 
+        // 3. Activate StartupWatchdog BEFORE failure-prone content/registry/renderer init runs
         startupWatchdog = StartupWatchdog(
             context = this,
             engine = glView.engine,
             onIssueDetected = { issue -> showWatchdogIssue(issue) }
         )
+        startupWatchdog.recordStage(StartupStage.SHELL_CREATED)
+        startupWatchdog.recordStage(StartupStage.WATCHDOG_ACTIVE)
+        startupWatchdog.recordStage(StartupStage.ENGINE_CONSTRUCTED)
 
         rootContainer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val w = right - left
@@ -161,6 +171,14 @@ class MainActivity : ComponentActivity() {
                 syncFocusedModConfigInput(focusedKey)
             }
         }
+        glView.engine.onStartupStageChanged = { stage, err ->
+            startupWatchdog.recordStage(stage, err)
+        }
+        glView.engine.onSafeModeChanged = { config ->
+            runOnUiThread {
+                watchdogOverlay.updateSafeModeBanner(config)
+            }
+        }
         glView.engine.onFirstFrameRendered = {
             runOnUiThread {
                 startupWatchdog.notifyFirstFrameRendered()
@@ -178,7 +196,13 @@ class MainActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, backPressedCallback)
         updateUiOverlaysForState(glView.engine.currentAppState, glView.engine.isPaused)
+        watchdogOverlay.updateSafeModeBanner(glView.engine.activeSafeModeConfig)
+
+        // 4. Start watchdog checks and execute engine startup inside the recoverable boundary
         startupWatchdog.start()
+        if (!watchdogOverlay.isVisible) {
+            startupWatchdog.runProtectedEngineStartup()
+        }
     }
 
     private fun showWatchdogIssue(issue: WatchdogIssue) {
@@ -188,11 +212,44 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleWatchdogReplace(issue: WatchdogIssue) {
-        val nextIssue = startupWatchdog.replaceAndRecover(issue)
-        if (nextIssue != null) {
-            watchdogOverlay.show(nextIssue)
-        } else {
-            watchdogOverlay.hide()
+        handleWatchdogAction(issue, RecoveryAction.REPLACE_WITH_REPAIRED)
+    }
+
+    private fun handleWatchdogAction(issue: WatchdogIssue, action: RecoveryAction) {
+        when (action) {
+            RecoveryAction.CLOSE_APP -> {
+                closeAppFromWatchdog()
+                return
+            }
+            RecoveryAction.OPEN_DIAGNOSTICS -> {
+                watchdogOverlay.showDiagnostics(startupWatchdog.generateDiagnosticsReport())
+                refreshBackCallbackEnabled()
+                return
+            }
+            else -> Unit
+        }
+
+        when (val result = startupWatchdog.executeAction(issue, action)) {
+            is RecoveryActionResult.ShowIssue -> {
+                watchdogOverlay.show(result.nextIssue)
+            }
+            RecoveryActionResult.Recovered -> {
+                watchdogOverlay.hide()
+                val engine = surfaceView?.engine
+                if (engine != null && !engine.isStartupInitialized) {
+                    startupWatchdog.runProtectedEngineStartup(engine.activeSafeModeConfig)
+                }
+                engine?.activeSafeModeConfig?.let { watchdogOverlay.updateSafeModeBanner(it) }
+                surfaceView?.requestRender()
+            }
+        }
+        refreshBackCallbackEnabled()
+    }
+
+    private fun handleRestartNormallyFromSafeMode() {
+        val ok = startupWatchdog.restartNormally()
+        if (ok) {
+            surfaceView?.engine?.activeSafeModeConfig?.let { watchdogOverlay.updateSafeModeBanner(it) }
             surfaceView?.requestRender()
         }
         refreshBackCallbackEnabled()
@@ -825,6 +882,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleBackNavigation(callback: OnBackPressedCallback) {
         if (::watchdogOverlay.isInitialized && watchdogOverlay.isVisible) {
+            if (watchdogOverlay.diagnosticsPanel.visibility == View.VISIBLE) {
+                watchdogOverlay.closeDiagnosticsPanel()
+                refreshBackCallbackEnabled()
+                return
+            }
             closeAppFromWatchdog()
             return
         }
@@ -849,6 +911,20 @@ class MainActivity : ComponentActivity() {
                 }
                 AppState.CREATE_WORLD -> {
                     engine.setAppState(AppState.WORLD_SELECT)
+                    return
+                }
+                AppState.LOADING_WORLD -> {
+                    if (engine.uiRenderer.worldLoadingScreen.getErrorMessage() != null) {
+                        engine.dismissFailedWorldLoad()
+                    } else {
+                        engine.cancelWorldLoading()
+                    }
+                    return
+                }
+                AppState.SAVING_WORLD -> {
+                    if (!engine.isSaveQuitInProgress && engine.uiRenderer.saveQuitScreen.isFailureDisplayed()) {
+                        engine.returnToWorldFromFailedSaveQuit()
+                    }
                     return
                 }
                 AppState.WORLD_SELECT -> {
@@ -910,15 +986,8 @@ class MainActivity : ComponentActivity() {
         if (::startupWatchdog.isInitialized) {
             startupWatchdog.dispose()
         }
-        val engine = surfaceView?.engine
-        if (engine != null) {
-            if (engine.currentAppState == AppState.INVENTORY) {
-                engine.uiRenderer.inventoryScreen.returnAllItemsAndReset()
-            }
-            if (engine.worldScene.currentSession != null) {
-                engine.worldScene.saveCurrentWorld(blocking = true)
-            }
-        }
+        // Single lifecycle owner: non-blocking shutdown handoff; never block main thread on disk IO.
+        surfaceView?.engine?.onActivityDestroy()
         surfaceView?.handleDestroy()
         surfaceView = null
         super.onDestroy()

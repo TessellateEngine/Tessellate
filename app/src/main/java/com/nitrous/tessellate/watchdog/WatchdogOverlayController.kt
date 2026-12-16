@@ -27,23 +27,45 @@ class WatchdogOverlayController(
     pixelTypeface: Typeface,
     pixelBoldTypeface: Typeface,
     private val onReplaceClicked: (WatchdogIssue) -> Unit,
-    private val onCloseClicked: () -> Unit
+    private val onCloseClicked: () -> Unit,
+    private val onActionClicked: ((WatchdogIssue, RecoveryAction) -> Unit)? = null,
+    private val diagnosticsProvider: (() -> StartupDiagnosticsReport)? = null,
+    private val onRestartNormalClicked: (() -> Unit)? = null
 ) {
     val overlayScrim: FrameLayout
     val badgeText: TextView
     val titleText: TextView
     val messageText: TextView
+    val policyMetaText: TextView
     val detailText: TextView
+    val replaceColumn: LinearLayout
     val replaceButton: Button
     val replaceCaptionText: TextView
     val closeButton: Button
     val closeCaptionText: TextView
+    val restoreBackupButton: Button
+    val safeModeButton: Button
+    val diagnosticsButton: Button
+
+    val diagnosticsPanel: LinearLayout
+    val diagnosticsText: TextView
+    val diagnosticsBackButton: Button
+
+    val safeModeBanner: LinearLayout
+    val safeModeBannerText: TextView
+    val safeModeDiagnosticsButton: Button
+    val safeModeRestartNormalButton: Button
 
     var currentIssue: WatchdogIssue? = null
         private set
 
     val isVisible: Boolean
         get() = overlayScrim.visibility == View.VISIBLE
+
+    val isSafeModeBannerVisible: Boolean
+        get() = safeModeBanner.visibility == View.VISIBLE
+
+    private val cardBodyContainer: LinearLayout
 
     init {
         val density = context.resources.displayMetrics.density
@@ -127,6 +149,10 @@ class WatchdogOverlayController(
             ).apply { bottomMargin = dp(12) }
         )
 
+        cardBodyContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
         val terminalBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -146,6 +172,21 @@ class WatchdogOverlayController(
         }
         terminalBox.addView(messageText)
 
+        policyMetaText = TextView(context).apply {
+            tag = "watchdog_policy_meta"
+            typeface = pixelTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.rgb(235, 204, 128))
+            setLineSpacing(dp(2).toFloat(), 1.0f)
+        }
+        terminalBox.addView(
+            policyMetaText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+
         detailText = TextView(context).apply {
             tag = "watchdog_detail"
             typeface = pixelTypeface
@@ -161,12 +202,12 @@ class WatchdogOverlayController(
             ).apply { topMargin = dp(8) }
         )
 
-        card.addView(
+        cardBodyContainer.addView(
             terminalBox,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
+            ).apply { bottomMargin = dp(14) }
         )
 
         val actionsRow = LinearLayout(context).apply {
@@ -174,7 +215,7 @@ class WatchdogOverlayController(
             gravity = Gravity.TOP
         }
 
-        val replaceColumn = LinearLayout(context).apply {
+        replaceColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
         replaceButton = Button(context).apply {
@@ -194,7 +235,14 @@ class WatchdogOverlayController(
                 setStroke(dp(1), Color.rgb(88, 218, 156))
             }
             setOnClickListener {
-                currentIssue?.let { issue -> onReplaceClicked(issue) }
+                currentIssue?.let { issue ->
+                    val primaryAction = primaryActionFor(issue)
+                    if (onActionClicked != null && primaryAction != null) {
+                        onActionClicked.invoke(issue, primaryAction)
+                    } else {
+                        onReplaceClicked(issue)
+                    }
+                }
             }
         }
         replaceColumn.addView(
@@ -264,9 +312,161 @@ class WatchdogOverlayController(
             closeColumn,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
         )
-        card.addView(actionsRow)
+        cardBodyContainer.addView(actionsRow)
 
-        val cardMaxWidthPx = dp(480).coerceAtLeast(320)
+        val secondaryRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        restoreBackupButton = Button(context).apply {
+            tag = "watchdog_restore_backup_button"
+            text = context.getString(R.string.watchdog_restore_backup_label)
+            contentDescription = context.getString(R.string.watchdog_restore_backup_desc)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            visibility = View.GONE
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(42, 98, 162))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.rgb(112, 178, 245))
+            }
+            setOnClickListener {
+                currentIssue?.let { issue ->
+                    onActionClicked?.invoke(issue, RecoveryAction.RESTORE_SETTINGS_BACKUP)
+                }
+            }
+        }
+
+        safeModeButton = Button(context).apply {
+            tag = "watchdog_safe_mode_button"
+            text = context.getString(R.string.watchdog_safe_mode_label)
+            contentDescription = context.getString(R.string.watchdog_safe_mode_desc)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.rgb(255, 242, 196))
+            isAllCaps = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            visibility = View.GONE
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(138, 92, 24))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.rgb(245, 190, 78))
+            }
+            setOnClickListener {
+                currentIssue?.let { issue ->
+                    onActionClicked?.invoke(issue, RecoveryAction.ENTER_SAFE_MODE)
+                }
+            }
+        }
+
+        diagnosticsButton = Button(context).apply {
+            tag = "watchdog_diagnostics_button"
+            text = context.getString(R.string.watchdog_diagnostics_label)
+            contentDescription = context.getString(R.string.watchdog_diagnostics_desc)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.rgb(210, 226, 255))
+            isAllCaps = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            visibility = View.GONE
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(42, 52, 74))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.rgb(116, 138, 178))
+            }
+            setOnClickListener {
+                val report = diagnosticsProvider?.invoke()
+                if (report != null) {
+                    showDiagnostics(report)
+                }
+            }
+        }
+
+        secondaryRow.addView(
+            restoreBackupButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        secondaryRow.addView(
+            safeModeButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        )
+        secondaryRow.addView(
+            diagnosticsButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        cardBodyContainer.addView(
+            secondaryRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        )
+        card.addView(cardBodyContainer)
+
+        diagnosticsPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "watchdog_diagnostics_panel"
+            visibility = View.GONE
+        }
+        val diagScroll = ScrollView(context).apply {
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(10, 14, 21))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.rgb(66, 92, 136))
+            }
+        }
+        diagnosticsText = TextView(context).apply {
+            tag = "watchdog_diagnostics_text"
+            typeface = pixelTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.rgb(218, 232, 255))
+            setLineSpacing(dp(2).toFloat(), 1.0f)
+        }
+        diagScroll.addView(diagnosticsText)
+        diagnosticsPanel.addView(
+            diagScroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(210)
+            ).apply { bottomMargin = dp(10) }
+        )
+        diagnosticsBackButton = Button(context).apply {
+            tag = "watchdog_diagnostics_back_button"
+            text = context.getString(R.string.watchdog_diagnostics_back)
+            contentDescription = context.getString(R.string.watchdog_diagnostics_back)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(48, 66, 96))
+                cornerRadius = dp(8).toFloat()
+            }
+            setOnClickListener { closeDiagnosticsPanel() }
+        }
+        diagnosticsPanel.addView(
+            diagnosticsBackButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        card.addView(diagnosticsPanel)
+
+        val cardMaxWidthPx = dp(520).coerceAtLeast(320)
         val cardParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -301,6 +501,96 @@ class WatchdogOverlayController(
             )
         )
 
+        // Persistent non-blocking Safe Mode status banner anchored top-left
+        safeModeBanner = LinearLayout(context).apply {
+            tag = "safe_mode_banner"
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(228, 96, 60, 14))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.rgb(245, 188, 66))
+            }
+            elevation = dp(8).toFloat()
+        }
+        safeModeBannerText = TextView(context).apply {
+            tag = "safe_mode_banner_text"
+            text = context.getString(R.string.safe_mode_banner_title)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.rgb(255, 240, 188))
+            setPadding(dp(2), 0, dp(8), 0)
+        }
+        safeModeDiagnosticsButton = Button(context).apply {
+            tag = "safe_mode_diagnostics_button"
+            text = context.getString(R.string.safe_mode_diagnostics)
+            contentDescription = context.getString(R.string.safe_mode_diagnostics)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            minWidth = dp(48)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(52, 72, 108))
+                cornerRadius = dp(6).toFloat()
+            }
+            setOnClickListener {
+                diagnosticsProvider?.invoke()?.let { showDiagnostics(it) }
+            }
+        }
+        safeModeRestartNormalButton = Button(context).apply {
+            tag = "safe_mode_restart_normal_button"
+            text = context.getString(R.string.safe_mode_restart_normal)
+            contentDescription = context.getString(R.string.safe_mode_restart_normal)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            minWidth = dp(48)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(36, 124, 84))
+                cornerRadius = dp(6).toFloat()
+            }
+            setOnClickListener {
+                onRestartNormalClicked?.invoke()
+            }
+        }
+        safeModeBanner.addView(safeModeBannerText)
+        safeModeBanner.addView(
+            safeModeDiagnosticsButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+        )
+        safeModeBanner.addView(
+            safeModeRestartNormalButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        rootContainer.addView(
+            safeModeBanner,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                leftMargin = dp(10)
+                topMargin = dp(8)
+            }
+        )
+
         rootContainer.addView(
             overlayScrim,
             FrameLayout.LayoutParams(
@@ -310,21 +600,83 @@ class WatchdogOverlayController(
         )
     }
 
+    private fun primaryActionFor(issue: WatchdogIssue): RecoveryAction? {
+        val actions = issue.supportedActions
+        return when {
+            RecoveryAction.REPLACE_WITH_REPAIRED in actions -> RecoveryAction.REPLACE_WITH_REPAIRED
+            RecoveryAction.REBUILD_CACHE in actions -> RecoveryAction.REBUILD_CACHE
+            RecoveryAction.RETRY in actions -> RecoveryAction.RETRY
+            else -> null
+        }
+    }
+
     fun show(issue: WatchdogIssue) {
         currentIssue = issue
+        diagnosticsPanel.visibility = View.GONE
+        cardBodyContainer.visibility = View.VISIBLE
+        badgeText.text = context.getString(R.string.watchdog_badge)
         titleText.text = issue.title
         messageText.text = issue.formatTerminalMessage()
+        policyMetaText.text = issue.formatPolicySummary()
         detailText.text = issue.detailText
+
+        val primary = primaryActionFor(issue)
+        replaceColumn.visibility = if (primary != null) View.VISIBLE else View.GONE
         replaceButton.text = issue.replaceButtonLabel
         replaceCaptionText.text = issue.replaceDescription
         closeButton.text = issue.closeButtonLabel
         closeCaptionText.text = issue.closeDescription
+
+        restoreBackupButton.visibility =
+            if (RecoveryAction.RESTORE_SETTINGS_BACKUP in issue.supportedActions) View.VISIBLE else View.GONE
+        safeModeButton.visibility =
+            if (RecoveryAction.ENTER_SAFE_MODE in issue.supportedActions) View.VISIBLE else View.GONE
+        diagnosticsButton.visibility =
+            if (RecoveryAction.OPEN_DIAGNOSTICS in issue.supportedActions && diagnosticsProvider != null) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+
         overlayScrim.visibility = View.VISIBLE
         overlayScrim.bringToFront()
     }
 
+    fun showDiagnostics(report: StartupDiagnosticsReport) {
+        titleText.text = context.getString(R.string.watchdog_diagnostics_title)
+        diagnosticsText.text = report.formatPlainText()
+        cardBodyContainer.visibility = View.GONE
+        diagnosticsPanel.visibility = View.VISIBLE
+        overlayScrim.visibility = View.VISIBLE
+        overlayScrim.bringToFront()
+    }
+
+    fun closeDiagnosticsPanel() {
+        val issue = currentIssue
+        if (issue != null) {
+            show(issue)
+        } else {
+            hide()
+        }
+    }
+
+    fun updateSafeModeBanner(config: SafeModeConfig) {
+        if (config.enabled) {
+            val bypassedCount = config.describeBypassedFeatures().size
+            safeModeBannerText.text = "SAFE MODE ($bypassedCount bypassed)"
+            safeModeBanner.visibility = View.VISIBLE
+            if (!isVisible) {
+                safeModeBanner.bringToFront()
+            }
+        } else {
+            safeModeBanner.visibility = View.GONE
+        }
+    }
+
     fun hide() {
         currentIssue = null
+        diagnosticsPanel.visibility = View.GONE
+        cardBodyContainer.visibility = View.VISIBLE
         overlayScrim.visibility = View.GONE
     }
 }

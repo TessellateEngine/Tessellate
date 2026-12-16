@@ -193,9 +193,22 @@ class EntityRenderer(
     }
 
     private fun initToolPlaneMesh() {
-        toolPlaneVaoId = graphicsBackend.createVertexArray()
-        toolPlaneVboId = graphicsBackend.createBuffer()
-        toolPlaneEboId = graphicsBackend.createBuffer()
+        val vao = graphicsBackend.createVertexArray()
+        val vbo = graphicsBackend.createBuffer()
+        val ebo = graphicsBackend.createBuffer()
+        if (vao == 0 || vbo == 0 || ebo == 0) {
+            android.util.Log.e("Tessellate.Entity", "Tool plane VAO/VBO/EBO creation failed (vao=$vao, vbo=$vbo, ebo=$ebo)")
+            if (vao != 0) graphicsBackend.deleteVertexArray(vao)
+            if (vbo != 0) graphicsBackend.deleteBuffer(vbo)
+            if (ebo != 0) graphicsBackend.deleteBuffer(ebo)
+            toolPlaneVaoId = 0
+            toolPlaneVboId = 0
+            toolPlaneEboId = 0
+            return
+        }
+        toolPlaneVaoId = vao
+        toolPlaneVboId = vbo
+        toolPlaneEboId = ebo
 
         // Double-sided unit quad in XY plane (Pos vec3, Normal vec3, UV vec2)
         val vertices = floatArrayOf(
@@ -674,6 +687,18 @@ class EntityRenderer(
         val drop = entity as? ItemDropEntity ?: return TextureConstants.PROTO_DEBUG_BUG
         val key = drop.resolveTextureKey()
         return key.ifEmpty { TextureConstants.PROTO_DEBUG_BUG }
+    }
+
+    fun invalidateGlResources() {
+        entityShader?.invalidate()
+        entityShader = null
+        instancedShader?.invalidate()
+        instancedShader = null
+        cubeMesh?.invalidateGlResources()
+        cubeMesh = null
+        toolPlaneVaoId = 0
+        toolPlaneVboId = 0
+        toolPlaneEboId = 0
     }
 
     fun release() {

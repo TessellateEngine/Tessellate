@@ -41,8 +41,46 @@ class SettingsManager(
     private val fileLock = Any()
     private val stateLock = Any()
 
+    enum class SettingsLoadSource {
+        PRIMARY,
+        BACKUP,
+        SALVAGED_PARTIAL,
+        DEFAULTS,
+        MISSING
+    }
+
+    data class SettingsLoadOutcome(
+        val settings: GameSettings,
+        val source: SettingsLoadSource,
+        val reason: String? = null
+    )
+
+    enum class SettingsWriteStage {
+        BEFORE_TMP_CREATE,
+        DURING_TMP_WRITE,
+        BEFORE_SYNC,
+        AFTER_SYNC_BEFORE_SWAP,
+        DURING_BACKUP_STAGE,
+        DURING_TARGET_RENAME,
+        BEFORE_BACKUP_CLEANUP,
+        DURING_BACKUP_RESTORE
+    }
+
+    @Volatile
+    internal var testWriteBoundaryHook: ((stage: SettingsWriteStage, targetFile: File, tmpFile: File) -> Unit)? = null
+
+    @Volatile
+    internal var testForceBackupSwapFallback: Boolean = false
+
+    @Volatile
+    internal var testFailOnTargetRename: Boolean = false
+
     @Volatile
     var lastSaveJob: Job? = null
+        private set
+
+    @Volatile
+    var lastLoadOutcome: SettingsLoadOutcome = SettingsLoadOutcome(GameSettings(), SettingsLoadSource.MISSING)
         private set
 
     @Volatile
@@ -64,25 +102,26 @@ class SettingsManager(
 
     /**
      * Fetches [GameSettings] from disk asynchronously on [Dispatchers.IO] and updates
-     * [settings] and [settingsFlow] on [Dispatchers.Main], falling back per-field to defaults
-     * when missing or invalid.
+     * [settings] and [settingsFlow] on [Dispatchers.Main], trying primary -> validated backup ->
+     * per-field salvage -> defaults without destroying malformed files during read.
      */
     fun loadSettings(onLoaded: ((GameSettings) -> Unit)? = null): Job {
         val loadStartVersion = synchronized(stateLock) { saveVersion }
         return scope.launch(ioDispatcher) {
-            val loaded = readSettingsFromDisk()
+            val outcome = readSettingsWithOutcomeFromDisk()
             withContext(mainDispatcher) {
                 val applied = synchronized(stateLock) {
                     if (saveVersion == loadStartVersion) {
-                        settings = loaded
-                        _settingsFlow.value = loaded
+                        settings = outcome.settings
+                        _settingsFlow.value = outcome.settings
+                        lastLoadOutcome = outcome
                         true
                     } else {
                         false
                     }
                 }
                 if (applied) {
-                    onLoaded?.invoke(loaded)
+                    onLoaded?.invoke(outcome.settings)
                 }
             }
         }
@@ -92,12 +131,20 @@ class SettingsManager(
      * Reads [GameSettings] synchronously from disk (useful on initial startup or tests).
      */
     fun loadSettingsBlocking(): GameSettings {
-        val loaded = readSettingsFromDisk()
+        return loadSettingsWithOutcomeBlocking().settings
+    }
+
+    /**
+     * Reads [GameSettings] synchronously from disk along with its recovery [SettingsLoadSource].
+     */
+    fun loadSettingsWithOutcomeBlocking(): SettingsLoadOutcome {
+        val outcome = readSettingsWithOutcomeFromDisk()
         synchronized(stateLock) {
-            settings = loaded
-            _settingsFlow.value = loaded
+            settings = outcome.settings
+            _settingsFlow.value = outcome.settings
+            lastLoadOutcome = outcome
         }
-        return loaded
+        return outcome
     }
 
     /**
@@ -156,42 +203,75 @@ class SettingsManager(
         data class Malformed(
             val reason: String,
             val repairedSettings: GameSettings,
-            val usedFullDefaults: Boolean
+            val usedFullDefaults: Boolean,
+            val hasValidBackup: Boolean = false
         ) : SettingsValidationResult()
     }
 
+    private data class EvaluatedSettings(
+        val validation: SettingsValidationResult,
+        val outcome: SettingsLoadOutcome
+    )
+
     /**
      * Strictly inspects `files/settings.json` for empty contents, invalid JSON syntax,
-     * trailing corruption, or malformed field types/ranges, and builds a repaired fallback.
+     * trailing corruption, or malformed field types/ranges, and builds a repaired fallback
+     * preferring a validated `.bak` over partial salvage/defaults.
      */
     fun inspectSettingsFile(): SettingsValidationResult = synchronized(fileLock) {
-        if (!settingsFile.exists()) {
-            return@synchronized SettingsValidationResult.Missing
-        }
-        if (!settingsFile.isFile || settingsFile.length() == 0L) {
-            val backupValid = readStrictValidBackupLocked()
-            return@synchronized SettingsValidationResult.Malformed(
-                reason = "File is empty or unreadable",
-                repairedSettings = backupValid ?: GameSettings(),
-                usedFullDefaults = backupValid == null
+        evaluateSettingsOnDiskLocked().validation
+    }
+
+    /**
+     * Single unified inspection + fallback evaluator shared by both [inspectSettingsFile] and
+     * [readSettingsWithOutcomeFromDisk] so validation and recovery rules never diverge.
+     *
+     * Never deletes or overwrites malformed primary or backup files during evaluation.
+     */
+    private fun evaluateSettingsOnDiskLocked(): EvaluatedSettings {
+        val primaryExists = settingsFile.exists()
+        val backupValid = readStrictValidBackupLocked()
+
+        if (!primaryExists) {
+            if (backupValid != null) {
+                val reason = "Primary settings.json missing; validated backup is available"
+                return EvaluatedSettings(
+                    validation = SettingsValidationResult.Malformed(
+                        reason = reason,
+                        repairedSettings = backupValid,
+                        usedFullDefaults = false,
+                        hasValidBackup = true
+                    ),
+                    outcome = SettingsLoadOutcome(
+                        settings = backupValid,
+                        source = SettingsLoadSource.BACKUP,
+                        reason = reason
+                    )
+                )
+            }
+            return EvaluatedSettings(
+                validation = SettingsValidationResult.Missing,
+                outcome = SettingsLoadOutcome(GameSettings(), SettingsLoadSource.MISSING)
             )
         }
+
+        if (!settingsFile.isFile || settingsFile.length() == 0L) {
+            val reason = "File is empty or unreadable"
+            return fallbackFromInvalidPrimary(reason = reason, rawText = null, backupValid = backupValid)
+        }
+
         val raw = try {
             settingsFile.readText()
         } catch (e: Exception) {
-            val backupValid = readStrictValidBackupLocked()
-            return@synchronized SettingsValidationResult.Malformed(
-                reason = e.message ?: "Unreadable file",
-                repairedSettings = backupValid ?: GameSettings(),
-                usedFullDefaults = backupValid == null
-            )
+            val reason = e.message ?: "Unreadable file"
+            return fallbackFromInvalidPrimary(reason = reason, rawText = null, backupValid = backupValid)
         }
+
         if (raw.isBlank()) {
-            val backupValid = readStrictValidBackupLocked()
-            return@synchronized SettingsValidationResult.Malformed(
+            return fallbackFromInvalidPrimary(
                 reason = "File contains only whitespace",
-                repairedSettings = backupValid ?: GameSettings(),
-                usedFullDefaults = backupValid == null
+                rawText = null,
+                backupValid = backupValid
             )
         }
 
@@ -199,54 +279,128 @@ class SettingsManager(
             val tokener = org.json.JSONTokener(raw)
             val root = tokener.nextValue()
             if (root !is JSONObject) {
-                val backupValid = readStrictValidBackupLocked()
-                return@synchronized SettingsValidationResult.Malformed(
+                return fallbackFromInvalidPrimary(
                     reason = "Root JSON value is not an object",
-                    repairedSettings = backupValid ?: GameSettings(),
-                    usedFullDefaults = backupValid == null
+                    rawText = null,
+                    backupValid = backupValid
                 )
             }
             if (tokener.nextClean() != '\u0000') {
-                val backupValid = readStrictValidBackupLocked()
-                return@synchronized SettingsValidationResult.Malformed(
+                return fallbackFromInvalidPrimary(
                     reason = "Unexpected trailing characters after JSON object",
-                    repairedSettings = backupValid ?: parseLenientPerField(raw),
-                    usedFullDefaults = false
+                    rawText = raw,
+                    backupValid = backupValid
                 )
             }
             root
         } catch (e: Exception) {
-            val backupValid = readStrictValidBackupLocked()
-            return@synchronized SettingsValidationResult.Malformed(
+            return fallbackFromInvalidPrimary(
                 reason = e.message ?: "Invalid JSON syntax",
-                repairedSettings = backupValid ?: GameSettings(),
-                usedFullDefaults = backupValid == null
+                rawText = null,
+                backupValid = backupValid
             )
         }
 
         val schemaError = validateSchema(parsedObj)
         if (schemaError != null) {
-            val repaired = parseLenientPerField(raw)
-            return@synchronized SettingsValidationResult.Malformed(
+            return fallbackFromInvalidPrimary(
                 reason = schemaError,
-                repairedSettings = repaired,
-                usedFullDefaults = false
+                rawText = raw,
+                backupValid = backupValid
             )
         }
 
-        return@synchronized SettingsValidationResult.Valid(parseLenientPerField(raw))
+        val validSettings = parseLenientPerField(raw)
+        return EvaluatedSettings(
+            validation = SettingsValidationResult.Valid(validSettings),
+            outcome = SettingsLoadOutcome(validSettings, SettingsLoadSource.PRIMARY)
+        )
+    }
+
+    private fun fallbackFromInvalidPrimary(
+        reason: String,
+        rawText: String?,
+        backupValid: GameSettings?
+    ): EvaluatedSettings {
+        if (backupValid != null) {
+            return EvaluatedSettings(
+                validation = SettingsValidationResult.Malformed(
+                    reason = reason,
+                    repairedSettings = backupValid,
+                    usedFullDefaults = false,
+                    hasValidBackup = true
+                ),
+                outcome = SettingsLoadOutcome(
+                    settings = backupValid,
+                    source = SettingsLoadSource.BACKUP,
+                    reason = reason
+                )
+            )
+        }
+        val salvaged = rawText?.let { trySalvagePartialObject(it) }
+        if (salvaged != null) {
+            return EvaluatedSettings(
+                validation = SettingsValidationResult.Malformed(
+                    reason = reason,
+                    repairedSettings = salvaged,
+                    usedFullDefaults = false,
+                    hasValidBackup = false
+                ),
+                outcome = SettingsLoadOutcome(
+                    settings = salvaged,
+                    source = SettingsLoadSource.SALVAGED_PARTIAL,
+                    reason = reason
+                )
+            )
+        }
+        val defaults = GameSettings()
+        return EvaluatedSettings(
+            validation = SettingsValidationResult.Malformed(
+                reason = reason,
+                repairedSettings = defaults,
+                usedFullDefaults = true,
+                hasValidBackup = false
+            ),
+            outcome = SettingsLoadOutcome(
+                settings = defaults,
+                source = SettingsLoadSource.DEFAULTS,
+                reason = reason
+            )
+        )
+    }
+
+    private fun trySalvagePartialObject(raw: String): GameSettings? {
+        return try {
+            JSONObject(raw)
+            parseLenientPerField(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Restores `settings.json` directly from a validated `settings.json.bak` if present and valid.
+     * Preserves any malformed primary copy as `.corrupt` for diagnostics.
+     */
+    fun restoreBackupBlocking(): Boolean = synchronized(fileLock) {
+        val backupValid = readStrictValidBackupLocked() ?: return@synchronized false
+        return@synchronized repairAndSaveBlocking(backupValid)
     }
 
     /**
      * Repairs and atomically persists [repairedSettings] to `files/settings.json` synchronously.
+     * If `settings.json` currently exists and is malformed, preserves a `.corrupt` copy for diagnostics.
      */
     fun repairAndSaveBlocking(repairedSettings: GameSettings): Boolean {
         val sanitized = sanitize(repairedSettings)
         val ok = synchronized(fileLock) {
-            val wrote = writeSettingsToDisk(sanitized)
+            preserveMalformedPrimaryCopyLocked()
+            val wrote = writeSettingsToDisk(sanitized, preserveExistingAsBackup = false)
             if (wrote) {
                 val bakFile = File(settingsFile.parentFile, "${settingsFile.name}.bak")
-                if (bakFile.exists()) bakFile.delete()
+                if (bakFile.exists() && !isFileStrictlyValidLocked(bakFile)) {
+                    bakFile.delete()
+                }
                 val tmpFile = File(settingsFile.parentFile, "${settingsFile.name}.tmp")
                 if (tmpFile.exists()) tmpFile.delete()
             }
@@ -259,15 +413,36 @@ class SettingsManager(
             }
             settings = sanitized
             _settingsFlow.value = sanitized
+            lastLoadOutcome = SettingsLoadOutcome(sanitized, SettingsLoadSource.PRIMARY)
         }
         return ok
     }
 
+    private fun preserveMalformedPrimaryCopyLocked() {
+        if (!settingsFile.exists() || !settingsFile.isFile) return
+        if (isFileStrictlyValidLocked(settingsFile)) return
+        val parent = settingsFile.parentFile ?: return
+        val corruptCopy = File(parent, "${settingsFile.name}.corrupt")
+        try {
+            settingsFile.copyTo(corruptCopy, overwrite = true)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to preserve malformed settings diagnostic copy", e)
+        }
+    }
+
+    private fun isFileStrictlyValidLocked(file: File): Boolean {
+        return readStrictValidFileLocked(file) != null
+    }
+
     private fun readStrictValidBackupLocked(): GameSettings? {
         val backup = File(settingsFile.parentFile, "${settingsFile.name}.bak")
-        if (!backup.exists() || !backup.isFile || backup.length() == 0L) return null
+        return readStrictValidFileLocked(backup)
+    }
+
+    private fun readStrictValidFileLocked(file: File): GameSettings? {
+        if (!file.exists() || !file.isFile || file.length() == 0L) return null
         return try {
-            val text = backup.readText()
+            val text = file.readText()
             if (text.isBlank()) return null
             val tokener = org.json.JSONTokener(text)
             val root = tokener.nextValue() as? JSONObject ?: return null
@@ -357,27 +532,17 @@ class SettingsManager(
         return null
     }
 
-    private fun readSettingsFromDisk(): GameSettings = synchronized(fileLock) {
-        val target = if (settingsFile.exists() && settingsFile.isFile && settingsFile.length() > 0L) {
-            settingsFile
-        } else {
-            val backup = File(settingsFile.parentFile, "${settingsFile.name}.bak")
-            if (backup.exists() && backup.isFile && backup.length() > 0L) backup else settingsFile
+    private fun readSettingsWithOutcomeFromDisk(): SettingsLoadOutcome = synchronized(fileLock) {
+        val evaluated = evaluateSettingsOnDiskLocked()
+        if (evaluated.outcome.source != SettingsLoadSource.PRIMARY &&
+            evaluated.outcome.source != SettingsLoadSource.MISSING
+        ) {
+            Log.w(
+                TAG,
+                "Settings loaded from ${evaluated.outcome.source} (${evaluated.outcome.reason ?: "fallback"})."
+            )
         }
-        if (!target.exists() || !target.isFile || target.length() == 0L) {
-            return GameSettings()
-        }
-
-        return try {
-            val json = target.readText()
-            if (json.isBlank()) {
-                return GameSettings()
-            }
-            parseLenientPerField(json)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse settings.json; falling back to defaults.", e)
-            GameSettings()
-        }
+        evaluated.outcome
     }
 
     /**
@@ -468,44 +633,99 @@ class SettingsManager(
         )
     }
 
-    private fun writeSettingsToDisk(sanitized: GameSettings): Boolean = synchronized(fileLock) {
+    private fun writeSettingsToDisk(
+        sanitized: GameSettings,
+        preserveExistingAsBackup: Boolean = true
+    ): Boolean = synchronized(fileLock) {
+        val parent = settingsFile.parentFile ?: settingsFile.absoluteFile.parentFile
+        val tmpFile = File(parent, "${settingsFile.name}.tmp")
+        val backupFile = File(parent, "${settingsFile.name}.bak")
+        val backupTmpFile = File(parent, "${settingsFile.name}.bak.tmp")
+        var promoted = false
         return try {
-            val parent = settingsFile.parentFile
             if (parent != null && !parent.exists()) {
                 parent.mkdirs()
             }
             val json = adapter.toJson(sanitized)
-            val tmpFile = File(parent ?: settingsFile.absoluteFile.parentFile, "${settingsFile.name}.tmp")
-            val backupFile = File(parent ?: settingsFile.absoluteFile.parentFile, "${settingsFile.name}.bak")
-            
+            val bytes = json.toByteArray(Charsets.UTF_8)
+
+            testWriteBoundaryHook?.invoke(SettingsWriteStage.BEFORE_TMP_CREATE, settingsFile, tmpFile)
+
             java.io.FileOutputStream(tmpFile).use { fos ->
-                fos.write(json.toByteArray(Charsets.UTF_8))
+                fos.write(bytes)
+                testWriteBoundaryHook?.invoke(SettingsWriteStage.DURING_TMP_WRITE, settingsFile, tmpFile)
                 fos.flush()
+                testWriteBoundaryHook?.invoke(SettingsWriteStage.BEFORE_SYNC, settingsFile, tmpFile)
                 try {
                     fos.fd.sync()
                 } catch (_: java.io.SyncFailedException) {}
             }
-            
-            val ok = if (tmpFile.renameTo(settingsFile)) {
-                if (backupFile.exists()) backupFile.delete()
-                true
-            } else if (settingsFile.exists()) {
-                if (backupFile.exists()) backupFile.delete()
-                if (settingsFile.renameTo(backupFile)) {
-                    if (tmpFile.renameTo(settingsFile)) {
-                        backupFile.delete()
-                        true
-                    } else {
-                        backupFile.renameTo(settingsFile)
-                        tmpFile.delete()
-                        false
-                    }
+
+            // Never overwrite a valid primary/backup with an unvalidated temp file
+            if (readStrictValidFileLocked(tmpFile) == null) {
+                throw IllegalStateException("Refusing to promote invalid temporary settings file")
+            }
+
+            testWriteBoundaryHook?.invoke(SettingsWriteStage.AFTER_SYNC_BEFORE_SWAP, settingsFile, tmpFile)
+
+            // Snapshot known-valid primary to .bak via .bak.tmp so primary never disappears during swap
+            // and a valid prior version remains retained even after atomic POSIX rename.
+            val retainedValidBackup = if (preserveExistingAsBackup && isFileStrictlyValidLocked(settingsFile)) {
+                testWriteBoundaryHook?.invoke(SettingsWriteStage.DURING_BACKUP_STAGE, settingsFile, tmpFile)
+                val existingBytes = settingsFile.readBytes()
+                java.io.FileOutputStream(backupTmpFile).use { bakFos ->
+                    bakFos.write(existingBytes)
+                    bakFos.flush()
+                    try {
+                        bakFos.fd.sync()
+                    } catch (_: java.io.SyncFailedException) {}
+                }
+                if (backupTmpFile.renameTo(backupFile) ||
+                    (backupFile.delete() && backupTmpFile.renameTo(backupFile))
+                ) {
+                    true
                 } else {
-                    tmpFile.delete()
+                    backupTmpFile.delete()
                     false
                 }
             } else {
-                tmpFile.delete()
+                false
+            }
+
+            testWriteBoundaryHook?.invoke(SettingsWriteStage.DURING_TARGET_RENAME, settingsFile, tmpFile)
+
+            val ok = if (!testForceBackupSwapFallback && !testFailOnTargetRename && tmpFile.renameTo(settingsFile)) {
+                promoted = true
+                if (!retainedValidBackup && backupFile.exists() && !isFileStrictlyValidLocked(backupFile)) {
+                    testWriteBoundaryHook?.invoke(SettingsWriteStage.BEFORE_BACKUP_CLEANUP, settingsFile, tmpFile)
+                    backupFile.delete()
+                }
+                true
+            } else if (settingsFile.exists()) {
+                val primaryWasValid = isFileStrictlyValidLocked(settingsFile)
+                val movedOldToBak = if (primaryWasValid) {
+                    if (backupFile.exists()) backupFile.delete()
+                    settingsFile.renameTo(backupFile)
+                } else {
+                    // Preserve existing valid .bak if primary was already corrupt
+                    settingsFile.delete()
+                    false
+                }
+                if (!testFailOnTargetRename && tmpFile.renameTo(settingsFile)) {
+                    promoted = true
+                    if (!primaryWasValid && backupFile.exists() && !isFileStrictlyValidLocked(backupFile)) {
+                        testWriteBoundaryHook?.invoke(SettingsWriteStage.BEFORE_BACKUP_CLEANUP, settingsFile, tmpFile)
+                        backupFile.delete()
+                    }
+                    true
+                } else {
+                    if (movedOldToBak && backupFile.exists()) {
+                        testWriteBoundaryHook?.invoke(SettingsWriteStage.DURING_BACKUP_RESTORE, settingsFile, tmpFile)
+                        backupFile.renameTo(settingsFile)
+                    }
+                    false
+                }
+            } else {
                 false
             }
             if (ok) {
@@ -515,6 +735,13 @@ class SettingsManager(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save settings.json.", e)
             false
+        } finally {
+            if (!promoted && tmpFile.exists()) {
+                tmpFile.delete()
+            }
+            if (backupTmpFile.exists()) {
+                backupTmpFile.delete()
+            }
         }
     }
 

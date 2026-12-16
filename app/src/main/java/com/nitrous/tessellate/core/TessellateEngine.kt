@@ -7,10 +7,14 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import com.nitrous.tessellate.command.CommandConsole
 import com.nitrous.tessellate.command.CommandResult
 import com.nitrous.tessellate.graphics.Camera3D
 import com.nitrous.tessellate.graphics.GlesGraphicsBackend
+import com.nitrous.tessellate.graphics.PanoramaCapture
+import com.nitrous.tessellate.graphics.PanoramaCaptureResult
 import com.nitrous.tessellate.input.TouchInputController
 import com.nitrous.tessellate.logging.MemoryProfiler
 import com.nitrous.tessellate.logging.TessellateLogcatReader
@@ -18,6 +22,9 @@ import com.nitrous.tessellate.modding.LoadedMod
 import com.nitrous.tessellate.modding.LuaModRuntime
 import com.nitrous.tessellate.modding.ModRegistry
 import com.nitrous.tessellate.registry.AndroidRegistryBootstrap
+import com.nitrous.tessellate.save.AsyncWorldLoader
+import com.nitrous.tessellate.save.PreparedWorldLoadResult
+import com.nitrous.tessellate.save.WorldLoadTarget
 import com.nitrous.tessellate.save.WorldSaveData
 import com.nitrous.tessellate.save.WorldSaveManager
 import com.nitrous.tessellate.scene.VoxelScene
@@ -33,8 +40,23 @@ import com.nitrous.tessellate.texture.TextureConstants
 import com.nitrous.tessellate.texture.TexturePipeline
 import com.nitrous.tessellate.ui.MenuButtonId
 import com.nitrous.tessellate.ui.TexturedUiRenderer
+import com.nitrous.tessellate.ui.WorldLoadStage
+import com.nitrous.tessellate.watchdog.SafeModeConfig
+import com.nitrous.tessellate.watchdog.StartupFailureCategory
+import com.nitrous.tessellate.watchdog.StartupStage
+import com.nitrous.tessellate.world.ChunkMesh
 import com.nitrous.tessellate.world.WorldSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -47,13 +69,24 @@ enum class SceneMode {
 }
 
 /**
+ * Reasons a lifecycle-driven world save was requested.
+ */
+enum class LifecycleSaveReason {
+    PAUSE_CHECKPOINT,
+    USER_PAUSE_OVERLAY,
+    AUTOSAVE,
+    SHUTDOWN_FINAL
+}
+
+/**
  * Primary engine runtime for Tessellate.
  * Coordinates OpenGL ES 3.0 graphics loop, first-person player physics,
  * multitouch input controller, data-driven settings & modding, and in-game custom textured UI.
  */
 class TessellateEngine(
     private val context: Context,
-    override val backend: GlesGraphicsBackend = GlesGraphicsBackend()
+    override val backend: GlesGraphicsBackend = GlesGraphicsBackend(),
+    private val autoInitialize: Boolean = true
 ) : IGraphicsRuntime, GLSurfaceView.Renderer {
 
     val appContext: Context
@@ -69,14 +102,45 @@ class TessellateEngine(
     var currentSettings: GameSettings = GameSettings()
         private set
 
-    // 1-4. Initialize registries, load JSON content definitions, resolve relationships, and freeze
-    private val contentInitialized: Boolean = run {
-        AndroidRegistryBootstrap.initialize(context)
-        true
-    }
+    @Volatile
+    var activeSafeModeConfig: SafeModeConfig = SafeModeConfig()
+        private set
 
-    // 5. Initialize the World after registries are loaded & frozen
-    val worldScene = WorldScene(backend)
+    @Volatile
+    private var contentInitialized: Boolean = false
+
+    @Volatile
+    private var modsInitialized: Boolean = false
+
+    @Volatile
+    private var hasGlSurfaceCreationBeenAttempted: Boolean = false
+
+    @Volatile
+    var isStartupInitialized: Boolean = false
+        private set
+
+    @Volatile
+    var rendererInitialized: Boolean = false
+        private set
+
+    @Volatile
+    var isEngineDestroyed: Boolean = false
+        private set
+
+    @Volatile
+    var startupStage: StartupStage = StartupStage.ENGINE_CONSTRUCTED
+        private set
+
+    @Volatile
+    var startupFailureStage: StartupStage? = null
+        private set
+
+    @Volatile
+    var startupFailureCategory: StartupFailureCategory? = null
+        private set
+
+    // Defer eager world terrain gen when autoInitialize=false so watchdog installs before registry bootstrap
+    val worldScene = WorldScene(backend, deferWorldInit = !autoInitialize)
     val showcaseScene = VoxelScene(backend)
     val touchController = TouchInputController()
 
@@ -98,22 +162,88 @@ class TessellateEngine(
 
     private val modeLock = Any()
     private val settingsLock = Any()
+    private val startupLock = Any()
+    private val lifecycleSaveLock = Any()
+
+    @Volatile
+    private var checkpointSavedSinceLastActivity: Boolean = false
+
+    @Volatile
+    private var shutdownSaveDispatched: Boolean = false
+
+    @Volatile
+    var lastLifecycleSaveJob: Job? = null
+        private set
+
+    @Volatile
+    var lifecycleSaveDispatchCount: Int = 0
+        private set
+
+    @Volatile
+    internal var testRegistryInitHook: (() -> Unit)? = null
+
+    @Volatile
+    internal var testRendererInitHook: (() -> Unit)? = null
+
+    @Volatile
+    internal var worldLoadIoDispatcher: CoroutineDispatcher = Dispatchers.IO
+
+    @Volatile
+    internal var worldLoadCpuDispatcher: CoroutineDispatcher = Dispatchers.Default
+
+    @Volatile
+    internal var testWorldLoadWorkerHook: ((WorldLoadStage) -> Unit)? = null
+
+    @Volatile
+    internal var testGlUploadHook: ((Int) -> Unit)? = null
+
+    private val asyncTransitionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val saveQuitLock = Any()
+    private val activeSaveQuitSeq = AtomicLong(0L)
+    @Volatile
+    var isSaveQuitInProgress: Boolean = false
+        private set
+    @Volatile
+    private var activeSaveQuitDeferred: CompletableDeferred<Boolean>? = null
+    private val pendingSaveQuitCompletion = AtomicReference<Pair<Long, Result<Boolean>>?>(null)
+
+    private val worldLoadLock = Any()
+    private val worldLoadGen = AtomicLong(0L)
+    @Volatile
+    private var activeWorldLoadJob: Job? = null
+    private val pendingPreparedWorldLoad = AtomicReference<PreparedWorldLoadResult?>(null)
+    private val pendingWorldLoadError = AtomicReference<Pair<Long, String>?>(null)
 
     var onAppStateChanged: ((AppState) -> Unit)? = null
     var onPauseStateChanged: ((Boolean) -> Unit)? = null
     var onSurfaceLayoutChanged: ((Int, Int) -> Unit)? = null
     var onFirstFrameRendered: (() -> Unit)? = null
     var onStartupFailure: ((Throwable) -> Unit)? = null
+    var onStartupStageChanged: ((StartupStage, Throwable?) -> Unit)? = null
+    var onSafeModeChanged: ((SafeModeConfig) -> Unit)? = null
     var quitHandler: () -> Unit = { System.exit(0) }
     var appFolderIntentLauncher: ((Intent) -> Boolean)? = null
     var modsFolderIntentLauncher: ((Intent) -> Boolean)? = null
     var shareLogsIntentLauncher: ((Intent) -> Boolean)? = null
     var shareMemoryProfileIntentLauncher: ((Intent) -> Boolean)? = null
+    var panoramaShareIntentLauncher: ((Intent) -> Boolean)? = null
+    var onPanoramaStatusChanged: ((String, Boolean) -> Unit)? = null
     var modLinkLauncher: ((Intent) -> Boolean)? = null
     var onModConfigInputFocusChanged: ((String?) -> Unit)? = null
 
     val logcatReader = TessellateLogcatReader()
     val memoryProfiler = MemoryProfiler()
+    val panoramaCapture = PanoramaCapture(
+        context = context,
+        backend = backend,
+        rendererInfoProvider = {
+            mapOf(
+                "apiVersion" to backend.apiVersion,
+                "vendor" to backend.vendorInfo,
+                "renderer" to backend.rendererInfo
+            )
+        }
+    )
     val uiRenderer: TexturedUiRenderer
 
     private var _luaModRuntime: LuaModRuntime? = null
@@ -124,7 +254,9 @@ class TessellateEngine(
 
     val modRegistry: ModRegistry
 
+    private val initialSettingsDeferred = CompletableDeferred<Unit>()
     val initialSettingsLoadJob: Job
+        get() = initialSettingsDeferred
 
     init {
         worldScene.worldRenderer.shaderSourceLoader = { assetPath ->
@@ -136,16 +268,23 @@ class TessellateEngine(
         }
         VanillaSettingsRegistrar.registerAll(this, settingsRegistry)
         _luaModRuntime = LuaModRuntime(this, settingsRegistry)
-        worldScene.onTickListener = { dt -> luaModRuntimeOrNull()?.dispatchTick(dt) }
-        worldScene.onBlockBrokenListener = { x, y, z, id -> luaModRuntimeOrNull()?.dispatchBlockBroken(x, y, z, id) }
+        worldScene.onTickListener = { dt ->
+            checkpointSavedSinceLastActivity = false
+            luaModRuntimeOrNull()?.dispatchTick(dt)
+        }
+        worldScene.onBlockBrokenListener = { x, y, z, id ->
+            checkpointSavedSinceLastActivity = false
+            luaModRuntimeOrNull()?.dispatchBlockBroken(x, y, z, id)
+        }
         worldScene.onPlayerInteractListener = { x, y, z, face, item ->
+            checkpointSavedSinceLastActivity = false
             luaModRuntimeOrNull()?.dispatchPlayerInteract(x, y, z, face, item) ?: true
         }
         worldScene.onSaveWorldListener = {
             luaModRuntimeOrNull()?.saveAllScratchpads()
         }
         modRegistry = ModRegistry(context, _luaModRuntime)
-        uiRenderer = TexturedUiRenderer(context, this, backend)
+        uiRenderer = TexturedUiRenderer(context, this, backend, autoLoadDiskResources = autoInitialize)
         modRegistry.onRestartStateChanged = {
             uiRenderer.settingsScreen.refreshDynamicState()
             uiRenderer.modsScreen.refreshMods()
@@ -172,20 +311,168 @@ class TessellateEngine(
             }
         }
 
-        applySettings(currentSettings)
-        logcatReader.start()
-        memoryProfiler.sampleNow()
-        modRegistry.initializeAndLoadAll()
+        if (autoInitialize) {
+            initializeStartup().exceptionOrNull()?.let { throw it }
+        }
+    }
 
-        initialSettingsLoadJob = settingsManager.loadSettings { loaded ->
-            applySettings(loaded)
-            for ((modSettingId, rawVal) in loaded.modValues) {
-                if (settingsRegistry.getSetting(modSettingId)?.isModSetting == true) {
-                    settingsRegistry.setValue(modSettingId, rawVal, persist = false)
+    private fun updateStartupStage(stage: StartupStage, error: Throwable? = null) {
+        startupStage = stage
+        onStartupStageChanged?.invoke(stage, error)
+    }
+
+    /**
+     * Runs failure-prone content/mod/settings startup under an explicit recoverable boundary.
+     * Idempotent once initialized cleanly for the current [safeModeConfig].
+     */
+    fun initializeStartup(safeModeConfig: SafeModeConfig = activeSafeModeConfig): Result<Unit> {
+        synchronized(startupLock) {
+            if (isEngineDestroyed) {
+                val err = IllegalStateException("Engine is already destroyed")
+                return Result.failure(err)
+            }
+            if (isStartupInitialized && safeModeConfig == activeSafeModeConfig) {
+                return Result.success(Unit)
+            }
+            activeSafeModeConfig = safeModeConfig
+            startupFailure = null
+            startupFailureStage = null
+            startupFailureCategory = null
+
+            // Stage 1: Registry & base world bootstrap
+            var currentStage = StartupStage.REGISTRY_INITIALIZING
+            var currentCategory = StartupFailureCategory.REGISTRY_OR_CONTENT
+            try {
+                updateStartupStage(StartupStage.REGISTRY_INITIALIZING)
+                testRegistryInitHook?.invoke()
+                AndroidRegistryBootstrap.initialize(context)
+                worldScene.ensureInitialWorldInitialized()
+                contentInitialized = true
+
+                // Stage 2: Mod initialization (skipped when Safe Mode omits optional mod loading)
+                currentStage = StartupStage.MODS_INITIALIZING
+                currentCategory = StartupFailureCategory.REGISTRY_OR_CONTENT
+                updateStartupStage(StartupStage.MODS_INITIALIZING)
+                logcatReader.start()
+                memoryProfiler.sampleNow()
+                if (!safeModeConfig.enabled || !safeModeConfig.skipModsOnBoot) {
+                    modRegistry.initializeAndLoadAll()
+                    modsInitialized = true
+                }
+                uiRenderer.worldSelectScreen.refreshWorlds()
+                uiRenderer.reloadUiLayout(
+                    bypassUserOverrides = safeModeConfig.enabled && safeModeConfig.bypassUserUiOverrides
+                )
+
+                // Stage 3: Settings load (Safe Mode applies ephemeral runtime overrides without saving to disk)
+                currentStage = StartupStage.SETTINGS_LOADING
+                currentCategory = StartupFailureCategory.SETTINGS_INTEGRITY
+                updateStartupStage(StartupStage.SETTINGS_LOADING)
+                applySettings(currentSettings)
+
+                val job = settingsManager.loadSettings { loaded ->
+                    applySettings(loaded)
+                    for ((modSettingId, rawVal) in loaded.modValues) {
+                        if (settingsRegistry.getSetting(modSettingId)?.isModSetting == true) {
+                            settingsRegistry.setValue(modSettingId, rawVal, persist = false)
+                        }
+                    }
+                    uiRenderer.settingsScreen.rebuildLayout()
+                }
+                job.invokeOnCompletion { err ->
+                    if (err != null) {
+                        initialSettingsDeferred.completeExceptionally(err)
+                    } else {
+                        initialSettingsDeferred.complete(Unit)
+                    }
+                }
+                isStartupInitialized = true
+                onSafeModeChanged?.invoke(safeModeConfig)
+                return Result.success(Unit)
+            } catch (t: Throwable) {
+                cleanupPartialInitialization(currentStage, currentCategory, t)
+                return Result.failure(t)
+            }
+        }
+    }
+
+    /**
+     * Re-applies current settings with updated ephemeral [SafeModeConfig] overrides
+     * without overwriting user preferences on disk.
+     */
+    fun applySafeModeConfig(config: SafeModeConfig) {
+        activeSafeModeConfig = config
+        if (!config.enabled && isStartupInitialized && !modsInitialized) {
+            modRegistry.initializeAndLoadAll()
+            modsInitialized = true
+        }
+        applySettings(currentSettings)
+        uiRenderer.reloadUiLayout(
+            bypassUserOverrides = config.enabled && config.bypassUserUiOverrides
+        )
+        uiRenderer.settingsScreen.refreshDynamicState()
+        onSafeModeChanged?.invoke(config)
+    }
+
+    /**
+     * Exits Safe Mode back into normal runtime configuration without modifying user settings on disk.
+     */
+    fun restartNormallyFromSafeMode(): Result<Unit> {
+        val normalConfig = SafeModeConfig(enabled = false)
+        return if (!isStartupInitialized) {
+            initializeStartup(normalConfig)
+        } else {
+            try {
+                applySafeModeConfig(normalConfig)
+                Result.success(Unit)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+    }
+
+    /**
+     * Safely cleans up any partially initialized subsystems after a startup failure.
+     * Idempotent and null-safe regardless of how far initialization progressed.
+     */
+    fun cleanupPartialInitialization(
+        failedStage: StartupStage = startupFailureStage ?: startupStage,
+        category: StartupFailureCategory = startupFailureCategory ?: StartupFailureCategory.UNKNOWN,
+        error: Throwable? = startupFailure
+    ) {
+        synchronized(startupLock) {
+            isStartupInitialized = false
+            rendererInitialized = false
+            hasRenderedFirstFrame = false
+            startupFailure = error
+            startupFailureStage = failedStage
+            startupFailureCategory = category
+            cleanupPartialGlResourcesLocked()
+            if (failedStage == StartupStage.REGISTRY_INITIALIZING || failedStage == StartupStage.MODS_INITIALIZING) {
+                contentInitialized = false
+                try {
+                    com.nitrous.tessellate.registry.RegistryBootstrap.resetAfterFailedInitialization()
+                } catch (_: Throwable) {
+                    // Best-effort cleanup
                 }
             }
-            uiRenderer.settingsScreen.rebuildLayout()
+            updateStartupStage(StartupStage.FAILED, error)
         }
+    }
+
+    private fun cleanupPartialGlResourcesLocked() {
+        try {
+            panoramaCapture.releaseOnGlThread()
+        } catch (_: Throwable) {
+        }
+        try {
+            worldScene.invalidateGlResources()
+            showcaseScene.invalidateGlResources()
+            uiRenderer.invalidateGlResources()
+            texturePipeline.invalidateGlResources()
+        } catch (_: Throwable) {
+        }
+        glSurfaceInitialized = false
     }
 
     fun toggleMod(id: String, enabled: Boolean): Boolean {
@@ -198,6 +485,7 @@ class TessellateEngine(
             currentSettings = clean
             clean
         }
+        val safeMode = activeSafeModeConfig
 
         synchronized(camera) {
             camera.fovDegrees = sanitized.fov
@@ -215,13 +503,19 @@ class TessellateEngine(
         synchronized(modeLock) {
             worldScene.player.autoJump = sanitized.autoJump
             worldScene.configuredRenderDistance = sanitized.renderDistance
-            worldScene.asyncMeshPrebuildEnabled = sanitized.asyncMeshPrebuild
+            worldScene.asyncMeshPrebuildEnabled =
+                sanitized.asyncMeshPrebuild && !(safeMode.enabled && safeMode.disableAsyncMeshPrebuild)
             worldScene.worldRenderer.showHitboxes = sanitized.showHitboxes
             worldScene.worldRenderer.useNativeMemoryPooling = sanitized.useNativeMemoryPooling
-            worldScene.worldRenderer.parallelMeshingEnabled = sanitized.parallelChunkMeshing
-            worldScene.profiler.enabled = sanitized.enableNanoTimeProfiler
-            texturePipeline.mipmappingEnabled = sanitized.mipmapping
-            texturePipeline.anisotropicFilteringEnabled = sanitized.anisotropicFiltering
+            worldScene.worldRenderer.parallelMeshingEnabled =
+                sanitized.parallelChunkMeshing && !(safeMode.enabled && safeMode.disableParallelMeshing)
+            worldScene.profiler.enabled =
+                sanitized.enableNanoTimeProfiler && !(safeMode.enabled && safeMode.disableNanoTimeProfiler)
+            texturePipeline.mipmappingEnabled =
+                sanitized.mipmapping && !(safeMode.enabled && safeMode.disableMipmapping)
+            texturePipeline.anisotropicFilteringEnabled =
+                sanitized.anisotropicFiltering && !(safeMode.enabled && safeMode.disableAnisotropicFiltering)
+            texturePipeline.allowAstcTextures = !(safeMode.enabled && safeMode.disableAstcTextures)
 
             if (!worldScene.world.isDestroyed && worldScene.world.isInfinite &&
                 worldScene.world.renderDistance != sanitized.renderDistance
@@ -301,11 +595,70 @@ class TessellateEngine(
         uiRenderer.settingsScreen.rebuildLayout()
     }
 
+    fun requestPanoramaCapture(
+        resolution: Int = PanoramaCapture.RES_1080,
+        autoShare: Boolean = true,
+        onComplete: ((Result<PanoramaCaptureResult>) -> Unit)? = null
+    ): ReferenceActionResult {
+        if (resolution !in PanoramaCapture.SUPPORTED_RESOLUTIONS) {
+            return ReferenceActionResult(false, "Unsupported panorama resolution $resolution. Use 1080 or 2048.")
+        }
+        val queued = panoramaCapture.requestCapture(
+            resolution = resolution,
+            camera = camera,
+            rendererScene = {
+                when (currentSceneMode) {
+                    SceneMode.WORLD -> worldScene.renderScene(this, includeFirstPersonHand = false)
+                    SceneMode.SHOWCASE -> showcaseScene.render(this)
+                }
+            },
+            onProgress = { status ->
+                onPanoramaStatusChanged?.invoke(status, false)
+            },
+            onComplete = { result ->
+                result.onSuccess { capture ->
+                    onPanoramaStatusChanged?.invoke("Panorama ZIP ready (${capture.zipFile.name})", false)
+                    if (autoShare) {
+                        val shareAction = {
+                            val shareRes = SystemSettingsActions.sharePanoramaZip(
+                                context = context,
+                                zipFile = capture.zipFile,
+                                customLauncher = panoramaShareIntentLauncher
+                            )
+                            onPanoramaStatusChanged?.invoke(shareRes.message, !shareRes.success)
+                        }
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            shareAction()
+                        } else {
+                            Handler(Looper.getMainLooper()).post { shareAction() }
+                        }
+                    }
+                }.onFailure { err ->
+                    onPanoramaStatusChanged?.invoke("Panorama capture failed: ${err.message ?: "error"}", true)
+                }
+                onComplete?.invoke(result)
+            }
+        )
+        return if (queued) {
+            ReferenceActionResult(true, "Capturing ${resolution}x${resolution} 6-face panorama...")
+        } else {
+            ReferenceActionResult(false, "Unable to start panorama capture (already running or invalid).")
+        }
+    }
+
     /**
      * Parses and executes a slash command string against the active world scene.
      */
     fun executeCommand(rawInput: String): CommandResult {
-        val res = CommandConsole.execute(rawInput, worldScene, camera)
+        val res = CommandConsole.execute(
+            rawInput = rawInput,
+            worldScene = worldScene,
+            camera = camera,
+            onRequestPanorama = { resolution ->
+                val actionRes = requestPanoramaCapture(resolution)
+                CommandResult(actionRes.success, actionRes.message)
+            }
+        )
         settingsRegistry.notifyListeners()
         uiRenderer.settingsScreen.refreshDynamicState()
         return res
@@ -323,6 +676,9 @@ class TessellateEngine(
     @Volatile
     var hasRenderedFirstFrame: Boolean = false
         private set
+
+    @Volatile
+    private var glSurfaceInitialized: Boolean = false
 
     @Volatile
     var startupFailure: Throwable? = null
@@ -535,6 +891,350 @@ class TessellateEngine(
         Log.i(TAG, "Saved & quit world session -> WORLD_SELECT")
     }
 
+    /**
+     * Initiates asynchronous Save & Quit from the Pause overlay without blocking the main or GL thread.
+     * Transitions immediately to [AppState.SAVING_WORLD], keeps [worldScene] intact until disk IO succeeds,
+     * and exposes Retry / Return to World controls on failure.
+     */
+    fun requestSaveAndQuitAsync(): CompletableDeferred<Boolean> {
+        val deferred: CompletableDeferred<Boolean>
+        val seq: Long
+        synchronized(saveQuitLock) {
+            if (isEngineDestroyed) {
+                return CompletableDeferred(false)
+            }
+            val existing = activeSaveQuitDeferred
+            if (isSaveQuitInProgress && existing != null) {
+                return existing
+            }
+            seq = activeSaveQuitSeq.incrementAndGet()
+            deferred = CompletableDeferred()
+            activeSaveQuitDeferred = deferred
+            isSaveQuitInProgress = true
+            pendingSaveQuitCompletion.set(null)
+        }
+
+        val worldName: String
+        val saveDeferred: CompletableDeferred<Boolean>?
+        synchronized(modeLock) {
+            worldName = worldScene.currentSession?.name ?: "World"
+            isPaused = false
+            touchController.resetAllInputs()
+            uiRenderer.saveQuitScreen.beginSaving(worldName)
+            currentAppState = AppState.SAVING_WORLD
+            uiRenderer.onAppStateChanged(AppState.SAVING_WORLD)
+            saveDeferred = worldScene.saveCurrentWorldAsync()
+        }
+        onPauseStateChanged?.invoke(false)
+        onAppStateChanged?.invoke(AppState.SAVING_WORLD)
+
+        if (saveDeferred == null) {
+            val outcome = if (worldScene.currentSession == null) {
+                Result.success(true)
+            } else {
+                Result.failure(IllegalStateException("Save storage is unavailable."))
+            }
+            pendingSaveQuitCompletion.set(seq to outcome)
+            Handler(Looper.getMainLooper()).post { processPendingSaveQuitCompletion() }
+            if (!rendererInitialized) {
+                processPendingSaveQuitCompletion()
+            }
+            return deferred
+        }
+
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        saveDeferred.invokeOnCompletion { throwable ->
+            val ok = if (throwable != null || saveDeferred.isCancelled) {
+                false
+            } else {
+                try {
+                    saveDeferred.getCompleted()
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+            val result = if (ok) {
+                Result.success(true)
+            } else {
+                val rawErr = throwable?.message ?: worldScene.saveManager?.saveOperationStatus?.errorMessage
+                Result.failure(RuntimeException(sanitizeConciseError(rawErr, "Unable to write world save to storage.")))
+            }
+            pendingSaveQuitCompletion.set(seq to result)
+            Handler(Looper.getMainLooper()).post { processPendingSaveQuitCompletion() }
+        }
+        return deferred
+    }
+
+    private fun processPendingSaveQuitCompletion() {
+        val pending = pendingSaveQuitCompletion.getAndSet(null) ?: return
+        val seq = pending.first
+        val result = pending.second
+        val deferredToComplete: CompletableDeferred<Boolean>?
+        synchronized(saveQuitLock) {
+            if (seq != activeSaveQuitSeq.get()) {
+                return
+            }
+            isSaveQuitInProgress = false
+            deferredToComplete = activeSaveQuitDeferred
+        }
+
+        if (result.isSuccess) {
+            synchronized(modeLock) {
+                if (!isEngineDestroyed) {
+                    worldScene.destroySession()
+                    touchController.resetAllInputs()
+                    currentAppState = AppState.WORLD_SELECT
+                    uiRenderer.onAppStateChanged(AppState.WORLD_SELECT)
+                }
+            }
+            if (!isEngineDestroyed) {
+                onPauseStateChanged?.invoke(false)
+                onAppStateChanged?.invoke(AppState.WORLD_SELECT)
+            }
+            deferredToComplete?.complete(true)
+            Log.i(TAG, "Async Save & Quit completed -> WORLD_SELECT")
+        } else {
+            val errMsg = sanitizeConciseError(
+                result.exceptionOrNull()?.message,
+                "Unable to write world save to storage."
+            )
+            synchronized(modeLock) {
+                if (!isEngineDestroyed) {
+                    touchController.resetAllInputs()
+                    uiRenderer.saveQuitScreen.showFailure(errMsg)
+                }
+            }
+            deferredToComplete?.complete(false)
+            Log.w(TAG, "Async Save & Quit failed cleanly without losing session: $errMsg")
+        }
+    }
+
+    fun returnToWorldFromFailedSaveQuit() {
+        if (isSaveQuitInProgress || isEngineDestroyed) return
+        var restored = false
+        synchronized(modeLock) {
+            if (currentAppState != AppState.SAVING_WORLD || worldScene.currentSession == null) {
+                return
+            }
+            isPaused = true
+            touchController.resetAllInputs()
+            currentAppState = AppState.PLAYING
+            uiRenderer.onAppStateChanged(AppState.PLAYING)
+            uiRenderer.onPauseStateChanged(true)
+            restored = true
+        }
+        if (restored) {
+            onAppStateChanged?.invoke(AppState.PLAYING)
+            onPauseStateChanged?.invoke(true)
+        }
+    }
+
+    /**
+     * Starts staged off-thread creation of a new [WorldSession] from UI actions.
+     */
+    fun requestCreateWorldAsync(session: WorldSession): Long {
+        return requestLoadTargetAsync(WorldLoadTarget.NewWorld(session))
+    }
+
+    /**
+     * Starts staged off-thread validation, chunk reading, and CPU preparation for [saveData] from UI actions.
+     */
+    fun requestLoadSavedWorldAsync(saveData: WorldSaveData): Long {
+        return requestLoadTargetAsync(WorldLoadTarget.ExistingWorld(saveData))
+    }
+
+    private fun requestLoadTargetAsync(target: WorldLoadTarget): Long {
+        val gen: Long
+        synchronized(worldLoadLock) {
+            if (isEngineDestroyed) return -1L
+            activeWorldLoadJob?.cancel()
+            activeWorldLoadJob = null
+            pendingPreparedWorldLoad.getAndSet(null)?.world?.destroy()
+            pendingWorldLoadError.set(null)
+            gen = worldLoadGen.incrementAndGet()
+            uiRenderer.worldLoadingScreen.beginLoading(target.displayName)
+        }
+
+        val stateChanged: Boolean
+        synchronized(modeLock) {
+            isPaused = false
+            touchController.resetAllInputs()
+            stateChanged = (currentAppState != AppState.LOADING_WORLD)
+            currentAppState = AppState.LOADING_WORLD
+            uiRenderer.onAppStateChanged(AppState.LOADING_WORLD)
+        }
+        if (stateChanged) {
+            onAppStateChanged?.invoke(AppState.LOADING_WORLD)
+        }
+
+        val loader = AsyncWorldLoader(
+            context = context,
+            graphicsBackend = backend,
+            texturePipeline = texturePipeline,
+            ioDispatcher = worldLoadIoDispatcher,
+            cpuDispatcher = worldLoadCpuDispatcher
+        ).apply {
+            testWorkerBoundaryHook = testWorldLoadWorkerHook
+        }
+
+        val job = asyncTransitionScope.launch {
+            try {
+                val prepared = loader.prepareWorldLoad(
+                    generationId = gen,
+                    target = target,
+                    renderDistance = currentSettings.renderDistance.coerceIn(1, 16),
+                    onStageProgress = { stage, completed, total ->
+                        if (worldLoadGen.get() == gen && !isEngineDestroyed) {
+                            uiRenderer.worldLoadingScreen.updateProgress(stage, completed, total)
+                        }
+                    }
+                )
+                if (worldLoadGen.get() != gen || isEngineDestroyed) {
+                    prepared.world.destroy()
+                    return@launch
+                }
+                val displaced = pendingPreparedWorldLoad.getAndSet(prepared)
+                displaced?.world?.destroy()
+
+                if (!rendererInitialized) {
+                    Handler(Looper.getMainLooper()).post {
+                        if (!rendererInitialized) {
+                            stepPendingAsyncTransitions(isGlThread = false)
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Cancelled cleanly by user or superseded by a newer world selection
+            } catch (t: Throwable) {
+                if (worldLoadGen.get() == gen && !isEngineDestroyed) {
+                    val msg = sanitizeConciseError(t.message, "Unable to load world.")
+                    pendingWorldLoadError.set(gen to msg)
+                    Handler(Looper.getMainLooper()).post {
+                        processPendingWorldLoadFailure()
+                    }
+                }
+            }
+        }
+
+        synchronized(worldLoadLock) {
+            if (worldLoadGen.get() == gen && !isEngineDestroyed) {
+                activeWorldLoadJob = job
+            } else {
+                job.cancel()
+            }
+        }
+        return gen
+    }
+
+    fun cancelWorldLoading() {
+        synchronized(worldLoadLock) {
+            worldLoadGen.incrementAndGet()
+            activeWorldLoadJob?.cancel()
+            activeWorldLoadJob = null
+            pendingPreparedWorldLoad.getAndSet(null)?.world?.destroy()
+            pendingWorldLoadError.set(null)
+        }
+        if (!isEngineDestroyed) {
+            setAppState(AppState.WORLD_SELECT)
+        }
+    }
+
+    fun dismissFailedWorldLoad() {
+        synchronized(worldLoadLock) {
+            worldLoadGen.incrementAndGet()
+            pendingPreparedWorldLoad.getAndSet(null)?.world?.destroy()
+            pendingWorldLoadError.set(null)
+        }
+        if (!isEngineDestroyed) {
+            setAppState(AppState.WORLD_SELECT)
+        }
+    }
+
+    private fun processPendingWorldLoadFailure() {
+        val pending = pendingWorldLoadError.getAndSet(null) ?: return
+        if (pending.first != worldLoadGen.get() || isEngineDestroyed) return
+        uiRenderer.worldLoadingScreen.showFailure(pending.second)
+    }
+
+    internal fun stepPendingAsyncTransitions(isGlThread: Boolean) {
+        processPendingSaveQuitCompletion()
+        processPendingWorldLoadFailure()
+
+        val prepared = pendingPreparedWorldLoad.getAndSet(null) ?: return
+        if (prepared.generationId != worldLoadGen.get() || isEngineDestroyed) {
+            prepared.world.destroy()
+            return
+        }
+
+        val uploadedMeshes = ArrayList<ChunkMesh>(prepared.preparedMeshes.size)
+        try {
+            if (isGlThread) {
+                uiRenderer.worldLoadingScreen.updateProgress(
+                    WorldLoadStage.UPLOADING_BUFFERS,
+                    0,
+                    prepared.preparedMeshes.size
+                )
+                for ((idx, item) in prepared.preparedMeshes.withIndex()) {
+                    if (prepared.generationId != worldLoadGen.get() || isEngineDestroyed) {
+                        throw CancellationException("World load cancelled before GL upload completed")
+                    }
+                    testGlUploadHook?.invoke(idx)
+                    item.mesh.uploadCpuMeshToGpu(
+                        bufferPool = worldScene.worldRenderer.nativeBufferPool,
+                        currentFrameIndex = currentFrameIndex
+                    )
+                    uploadedMeshes.add(item.mesh)
+                    uiRenderer.worldLoadingScreen.updateProgress(
+                        WorldLoadStage.UPLOADING_BUFFERS,
+                        idx + 1,
+                        prepared.preparedMeshes.size
+                    )
+                }
+                if (prepared.generationId != worldLoadGen.get() || isEngineDestroyed) {
+                    throw CancellationException("World load cancelled before commit")
+                }
+            }
+
+            synchronized(modeLock) {
+                if (prepared.generationId != worldLoadGen.get() || isEngineDestroyed) {
+                    throw CancellationException("World load cancelled during commit")
+                }
+                isPaused = false
+                currentSceneMode = SceneMode.WORLD
+                worldScene.attachPreparedWorld(prepared, camera, texturePipeline)
+                touchController.resetAllInputs()
+                uiRenderer.onSceneModeChanged(SceneMode.WORLD)
+                currentAppState = AppState.PLAYING
+                uiRenderer.onAppStateChanged(AppState.PLAYING)
+                lastFrameTimeNs = 0L
+            }
+            onPauseStateChanged?.invoke(false)
+            onAppStateChanged?.invoke(AppState.PLAYING)
+            Log.i(TAG, "Staged world load committed -> PLAYING (${prepared.session.name})")
+        } catch (_: CancellationException) {
+            for (mesh in uploadedMeshes) {
+                mesh.release()
+            }
+            prepared.world.destroy()
+        } catch (t: Throwable) {
+            for (mesh in uploadedMeshes) {
+                mesh.release()
+            }
+            prepared.world.destroy()
+            if (prepared.generationId == worldLoadGen.get() && !isEngineDestroyed) {
+                val msg = sanitizeConciseError(t.message, "Failed uploading world buffers.")
+                uiRenderer.worldLoadingScreen.showFailure(msg)
+            }
+            Log.e(TAG, "Stage 4 GL upload failed cleanly; rolled back staged load", t)
+        }
+    }
+
+    private fun sanitizeConciseError(raw: String?, fallback: String): String {
+        val line = raw?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        if (line.isBlank()) return fallback
+        return if (line.length > 96) line.take(93) + "..." else line
+    }
+
     fun handleMenuButtonAction(buttonId: MenuButtonId) {
         when (buttonId) {
             MenuButtonId.SINGLEPLAYER -> setAppState(AppState.WORLD_SELECT)
@@ -558,9 +1258,13 @@ class TessellateEngine(
             MenuButtonId.CREATE_WORLD_TYPE,
             MenuButtonId.CREATE_WORLD_CREATE,
             MenuButtonId.CREATE_WORLD_CANCEL -> uiRenderer.createWorldScreen.handleButtonClick(buttonId)
+            MenuButtonId.LOADING_CANCEL,
+            MenuButtonId.LOADING_BACK -> uiRenderer.worldLoadingScreen.handleButtonClick(buttonId)
             MenuButtonId.PAUSE_RESUME,
             MenuButtonId.PAUSE_SETTINGS,
             MenuButtonId.PAUSE_SAVE_AND_QUIT -> uiRenderer.pauseScreen.handleButtonClick(buttonId)
+            MenuButtonId.SAVE_QUIT_RETRY,
+            MenuButtonId.SAVE_QUIT_RETURN_TO_WORLD -> uiRenderer.saveQuitScreen.handleButtonClick(buttonId)
             MenuButtonId.MODS -> openModsScreen()
             MenuButtonId.MODS_BACK,
             MenuButtonId.MODS_OPEN_FOLDER,
@@ -594,7 +1298,33 @@ class TessellateEngine(
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         Log.i(TAG, "onSurfaceCreated: Initializing Tessellate Graphics Runtime")
+        if (isEngineDestroyed) return
+        hasGlSurfaceCreationBeenAttempted = true
+        if (!isStartupInitialized) {
+            if (autoInitialize) {
+                val res = initializeStartup(activeSafeModeConfig)
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()!!
+                    onStartupFailure?.invoke(err)
+                    return
+                }
+            } else {
+                Log.w(TAG, "onSurfaceCreated skipped: deferred startup has not succeeded yet")
+                return
+            }
+        }
         try {
+            updateStartupStage(StartupStage.RENDERER_INITIALIZING)
+            testRendererInitHook?.invoke()
+            val isContextRecreation = glSurfaceInitialized
+            glSurfaceInitialized = true
+            if (isContextRecreation) {
+                Log.i(TAG, "onSurfaceCreated: Context recreation detected; invalidating stale GL handles")
+                texturePipeline.invalidateGlResources()
+                worldScene.invalidateGlResources()
+                showcaseScene.invalidateGlResources()
+                uiRenderer.invalidateGlResources()
+            }
             backend.initialize()
 
             // Initialize texture pipeline on the active GL thread
@@ -628,8 +1358,13 @@ class TessellateEngine(
             lastFrameTimeNs = SystemClock.elapsedRealtimeNanos()
             fpsTimerNs = lastFrameTimeNs
             frameCount = 0
+            rendererInitialized = true
         } catch (t: Throwable) {
-            startupFailure = t
+            cleanupPartialInitialization(
+                failedStage = StartupStage.RENDERER_INITIALIZING,
+                category = StartupFailureCategory.GL_RENDERER_INIT,
+                error = t
+            )
             Log.e(TAG, "Startup initialization failed on GL thread", t)
             val failureListener = onStartupFailure
             if (failureListener != null) {
@@ -652,6 +1387,13 @@ class TessellateEngine(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        if (isEngineDestroyed) return
+        if (isStartupInitialized && !rendererInitialized && startupFailure == null && hasGlSurfaceCreationBeenAttempted) {
+            onSurfaceCreated(gl, null)
+        }
+        if (!isStartupInitialized || !rendererInitialized || startupFailure != null) {
+            return
+        }
         val frameStartNs = SystemClock.elapsedRealtimeNanos()
         val currentNs = frameStartNs
         if (lastFrameTimeNs == 0L) lastFrameTimeNs = currentNs
@@ -670,6 +1412,7 @@ class TessellateEngine(
 
         val hadFirstFrame = hasRenderedFirstFrame
         try {
+            stepPendingAsyncTransitions(isGlThread = true)
             synchronized(modeLock) {
                 val activeFrameIndex = ++currentFrameIndex
                 worldScene.renderFrameIndex = activeFrameIndex
@@ -679,6 +1422,9 @@ class TessellateEngine(
                 texturePipeline.applyPendingFilterMode()
                 if (gl != null) {
                     worldScene.worldRenderer.processPendingGpuFlushIfSafe(texturePipeline, isGlThread = true)
+                }
+                if (panoramaCapture.isCaptureInProgress) {
+                    panoramaCapture.stepGlCapture(camera)
                 }
 
                 val frameAppState = currentAppState
@@ -728,12 +1474,18 @@ class TessellateEngine(
             }
             if (!hadFirstFrame) {
                 hasRenderedFirstFrame = true
+                updateStartupStage(StartupStage.FIRST_FRAME_PRODUCED)
+                updateStartupStage(StartupStage.READY)
                 onFirstFrameRendered?.invoke()
             }
             applyFrameRateCap(gl, frameStartNs)
         } catch (t: Throwable) {
             if (!hadFirstFrame) {
-                startupFailure = t
+                cleanupPartialInitialization(
+                    failedStage = StartupStage.FIRST_FRAME_PRODUCED,
+                    category = StartupFailureCategory.GL_RENDERER_INIT,
+                    error = t
+                )
                 Log.e(TAG, "First frame render failed on GL thread", t)
                 val failureListener = onStartupFailure
                 if (failureListener != null) {
@@ -867,6 +1619,35 @@ class TessellateEngine(
         onDrawFrame(null)
     }
 
+    fun requestLifecycleSave(reason: LifecycleSaveReason): Job? {
+        if (isEngineDestroyed || worldScene.currentSession == null) return null
+        if (isSaveQuitInProgress) {
+            return activeSaveQuitDeferred
+        }
+        return synchronized(lifecycleSaveLock) {
+            when (reason) {
+                LifecycleSaveReason.PAUSE_CHECKPOINT -> {
+                    if (checkpointSavedSinceLastActivity) return@synchronized lastLifecycleSaveJob
+                    checkpointSavedSinceLastActivity = true
+                }
+                LifecycleSaveReason.SHUTDOWN_FINAL -> {
+                    if (checkpointSavedSinceLastActivity || shutdownSaveDispatched) {
+                        return@synchronized lastLifecycleSaveJob
+                    }
+                    shutdownSaveDispatched = true
+                }
+                LifecycleSaveReason.USER_PAUSE_OVERLAY,
+                LifecycleSaveReason.AUTOSAVE -> Unit
+            }
+            val job = worldScene.saveCurrentWorld(blocking = false)
+            if (job != null) {
+                lifecycleSaveDispatchCount++
+                lastLifecycleSaveJob = job
+            }
+            job
+        }
+    }
+
     fun requestGracefulQuit() {
         Log.i(TAG, "TessellateEngine: requestGracefulQuit")
         onPause()
@@ -879,7 +1660,7 @@ class TessellateEngine(
         synchronized(modeLock) {
             touchController.resetAllInputs()
             if (currentAppState == AppState.PLAYING || currentAppState == AppState.INVENTORY) {
-                worldScene.saveCurrentWorld(blocking = false)
+                requestLifecycleSave(LifecycleSaveReason.PAUSE_CHECKPOINT)
             }
         }
     }
@@ -887,26 +1668,65 @@ class TessellateEngine(
     override fun onResume() {
         Log.i(TAG, "TessellateEngine: onResume")
         touchController.resetAllInputs()
+        synchronized(lifecycleSaveLock) {
+            checkpointSavedSinceLastActivity = false
+        }
     }
 
-    override fun onDestroy() {
-        Log.i(TAG, "TessellateEngine: onDestroy - Releasing resources")
+    /**
+     * Called by [MainActivity.onDestroy] on the main thread.
+     * Must NEVER perform blocking disk IO on the Android main thread or duplicate a pause checkpoint.
+     * In-flight writes remain owned by [WorldSaveManager]'s coroutine scope.
+     */
+    fun onActivityDestroy() {
+        Log.i(TAG, "TessellateEngine: onActivityDestroy (non-blocking lifecycle handoff)")
         synchronized(modeLock) {
             touchController.resetAllInputs()
             if (currentAppState == AppState.INVENTORY) {
                 uiRenderer.inventoryScreen.returnAllItemsAndReset()
             }
             if (worldScene.currentSession != null) {
-                worldScene.saveCurrentWorld(blocking = true)
+                requestLifecycleSave(LifecycleSaveReason.SHUTDOWN_FINAL)
+            } else {
+                luaModRuntimeOrNull()?.saveAllScratchpads()
             }
-            luaModRuntimeOrNull()?.saveAllScratchpads()
+        }
+    }
+
+    override fun onDestroy() {
+        Log.i(TAG, "TessellateEngine: onDestroy - Releasing resources")
+        synchronized(worldLoadLock) {
+            worldLoadGen.incrementAndGet()
+            activeWorldLoadJob?.cancel()
+            activeWorldLoadJob = null
+            pendingPreparedWorldLoad.getAndSet(null)?.world?.destroy()
+            pendingWorldLoadError.set(null)
+        }
+        asyncTransitionScope.cancel()
+        synchronized(modeLock) {
+            if (isEngineDestroyed) return
+            touchController.resetAllInputs()
+            if (currentAppState == AppState.INVENTORY) {
+                uiRenderer.inventoryScreen.returnAllItemsAndReset()
+            }
+            if (worldScene.currentSession != null) {
+                // Single lifecycle owner: non-blocking final save only if pause/activity-destroy didn't already dispatch one
+                requestLifecycleSave(LifecycleSaveReason.SHUTDOWN_FINAL)
+            } else {
+                luaModRuntimeOrNull()?.saveAllScratchpads()
+            }
+            isEngineDestroyed = true
+            isStartupInitialized = false
+            rendererInitialized = false
             worldScene.worldRenderer.parallelMesher.shutdown()
             worldScene.worldRenderer.nativeBufferPool.release()
             worldScene.release()
+            panoramaCapture.releaseOnGlThread()
             showcaseScene.release()
             uiRenderer.release()
             texturePipeline.release()
             backend.release()
+            glSurfaceInitialized = false
             logcatReader.stop()
         }
     }

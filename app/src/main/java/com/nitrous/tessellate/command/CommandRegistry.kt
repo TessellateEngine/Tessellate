@@ -98,7 +98,8 @@ object CommandRegistry {
     fun dispatch(
         rawInput: String,
         worldScene: WorldScene,
-        camera: Camera3D? = null
+        camera: Camera3D? = null,
+        onRequestPanorama: ((Int) -> CommandResult)? = null
     ): CommandResult {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) {
@@ -120,7 +121,8 @@ object CommandRegistry {
             worldScene = worldScene,
             camera = camera,
             args = args,
-            rawCommand = rawCommand
+            rawCommand = rawCommand,
+            panoramaHandler = onRequestPanorama
         )
         return synchronized(worldScene) {
             command.execute(context)

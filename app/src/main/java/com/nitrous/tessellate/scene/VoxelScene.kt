@@ -265,6 +265,13 @@ class VoxelScene(
         mesh.drawUniformBlock(pipeline, shader, textureId)
     }
 
+    fun invalidateGlResources() {
+        voxelShader?.invalidate()
+        voxelShader = null
+        voxelMesh?.invalidateGlResources()
+        voxelMesh = null
+    }
+
     override fun release() {
         voxelShader?.release()
         voxelShader = null

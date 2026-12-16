@@ -32,7 +32,8 @@ private data class WorldSelectRenderSnapshot(
  */
 class WorldSelectScreen(
     private val context: Context,
-    private val engine: TessellateEngine
+    private val engine: TessellateEngine,
+    autoRefresh: Boolean = true
 ) {
     private val stateLock = Any()
 
@@ -127,7 +128,9 @@ class WorldSelectScreen(
     )
 
     init {
-        refreshWorlds()
+        if (autoRefresh) {
+            refreshWorlds()
+        }
     }
 
     fun refreshWorlds() {
@@ -334,14 +337,14 @@ class WorldSelectScreen(
                 true
             }
             if (!handled) return false
-            doubleTapTarget?.let { engine.loadSavedWorld(it) }
+            doubleTapTarget?.let { engine.requestLoadSavedWorldAsync(it) }
             return true
         }
 
         return when (id) {
             MenuButtonId.WORLD_SELECT_PLAY -> {
                 val target = selectedWorld ?: return false
-                engine.loadSavedWorld(target)
+                engine.requestLoadSavedWorldAsync(target)
                 true
             }
             MenuButtonId.WORLD_SELECT_CREATE_NEW -> {
