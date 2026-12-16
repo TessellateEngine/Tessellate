@@ -268,6 +268,15 @@ The desktop target is a harness for exercising shared-core behavior without laun
 12. Mark experimental and disabled-by-default systems honestly; existence in source is not proof of default activation.
 13. Treat mod APIs and serialized formats as evolving until compatibility guarantees are explicitly established.
 
+## 18. Key subsystem source mapping
+
+Key source files implementing core architectural subsystems include:
+- World & Voxel storage: `Chunk.kt`
+- Meshing & Geometry generation: `ChunkMesh.kt`
+- Entity lifecycle & simulation: `Entity.kt`
+- Entity rendering & animation: `EntityRenderer.kt`
+- Settings registry & persistence: `SettingsManager.kt`
+
 ---
 
 For the project overview and build entry points, see [README.md](README.md).

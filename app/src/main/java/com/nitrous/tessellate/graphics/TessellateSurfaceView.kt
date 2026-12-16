@@ -31,14 +31,19 @@ class TessellateSurfaceView @JvmOverloads constructor(
         // Custom resilient EGLContextFactory requesting OpenGL ES 3.2 with safe fallback to 3.0 / 2.0
         setEGLContextFactory(object : EGLContextFactory {
             override fun createContext(egl: EGL10, display: EGLDisplay, config: EGLConfig): EGLContext {
+                // Clear any lingering EGL errors from prior attempts or driver initialization
+                while (egl.eglGetError() != EGL10.EGL_SUCCESS) {}
+
                 val gles32Attribs = buildGles32ContextAttribs()
                 var context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, gles32Attribs)
                 if (context == null || context == EGL10.EGL_NO_CONTEXT) {
+                    while (egl.eglGetError() != EGL10.EGL_SUCCESS) {}
                     Log.w(TAG, "GLES 3.2 context creation failed, falling back to GLES 3.0")
                     val gles30Attribs = intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 3, EGL10.EGL_NONE)
                     context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, gles30Attribs)
                 }
                 if (context == null || context == EGL10.EGL_NO_CONTEXT) {
+                    while (egl.eglGetError() != EGL10.EGL_SUCCESS) {}
                     Log.w(TAG, "GLES 3.0 context creation failed, attempting fallback to GLES 2.0")
                     val fallbackAttrib = intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 2, EGL10.EGL_NONE)
                     context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, fallbackAttrib)
@@ -53,7 +58,7 @@ class TessellateSurfaceView @JvmOverloads constructor(
             }
         })
 
-        // Resilient ConfigChooser: ES3 RGBA8888 with Depth >= 16
+        // Resilient ConfigChooser: ES3 RGBA8888 with Depth >= 16 and verified EGL_WINDOW_BIT
         setEGLConfigChooser(object : EGLConfigChooser {
             override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
                 val primarySpec = buildGles3ConfigSpec()
@@ -63,10 +68,12 @@ class TessellateSurfaceView @JvmOverloads constructor(
                     EGL10.EGL_BLUE_SIZE, 8,
                     EGL10.EGL_ALPHA_SIZE, 8,
                     EGL10.EGL_DEPTH_SIZE, 16,
+                    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
                     EGL10.EGL_NONE
                 )
                 val fallbackSpec = intArrayOf(
                     EGL10.EGL_DEPTH_SIZE, 16,
+                    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
                     EGL10.EGL_NONE
                 )
                 val numConfigs = IntArray(1)
@@ -83,7 +90,16 @@ class TessellateSurfaceView @JvmOverloads constructor(
 
                 val configs = arrayOfNulls<EGLConfig>(numConfigs[0])
                 egl.eglChooseConfig(display, chosenSpec, configs, numConfigs[0], numConfigs)
-                return configs[0] ?: throw IllegalStateException("Failed to pick valid EGL config")
+
+                // Select the first non-null config that explicitly supports EGL_WINDOW_BIT
+                val attribVal = IntArray(1)
+                val windowConfig = configs.filterNotNull().firstOrNull { cfg ->
+                    if (egl.eglGetConfigAttrib(display, cfg, EGL_SURFACE_TYPE, attribVal)) {
+                        (attribVal[0] and EGL_WINDOW_BIT) != 0
+                    } else false
+                } ?: configs.filterNotNull().firstOrNull() ?: throw IllegalStateException("Failed to pick valid EGL config")
+
+                return windowConfig
             }
         })
 
@@ -121,6 +137,8 @@ class TessellateSurfaceView @JvmOverloads constructor(
         const val EGL_CONTEXT_CLIENT_VERSION = 0x3098
         const val EGL_CONTEXT_MINOR_VERSION_KHR = 0x30FB
         const val EGL_OPENGL_ES3_BIT_KHR = 0x0040
+        const val EGL_SURFACE_TYPE = 0x3033
+        const val EGL_WINDOW_BIT = 0x0004
 
         fun buildGles32ContextAttribs(): IntArray = intArrayOf(
             EGL_CONTEXT_CLIENT_VERSION, 3,
@@ -134,6 +152,7 @@ class TessellateSurfaceView @JvmOverloads constructor(
             EGL10.EGL_BLUE_SIZE, 8,
             EGL10.EGL_ALPHA_SIZE, 8,
             EGL10.EGL_DEPTH_SIZE, 16,
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
             EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
             EGL10.EGL_NONE
         )

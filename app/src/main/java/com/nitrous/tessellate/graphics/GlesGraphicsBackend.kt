@@ -199,7 +199,7 @@ class GlesGraphicsBackend : GraphicsBackend {
     }
 
     private fun compileShader(type: Int, source: String): Int {
-        val shaderId = GLES30.glCreateShader(type)
+        var shaderId = GLES30.glCreateShader(type)
         if (shaderId == 0) {
             Log.e(TAG, "Could not create shader of type $type")
             return 0
@@ -213,8 +213,28 @@ class GlesGraphicsBackend : GraphicsBackend {
         if (compileStatus[0] == 0) {
             val log = GLES30.glGetShaderInfoLog(shaderId)
             val typeStr = if (type == GLES30.GL_VERTEX_SHADER) "VERTEX" else "FRAGMENT"
+
+            // If the shader used #version 310 es, try fallback to #version 300 es for GLES 3.0 virtual emulators
+            if (source.contains("#version 310 es")) {
+                Log.w(TAG, "$typeStr compilation failed with #version 310 es, attempting fallback to #version 300 es...")
+                GLES30.glDeleteShader(shaderId)
+                val fallbackSource = source.replace("#version 310 es", "#version 300 es")
+                shaderId = GLES30.glCreateShader(type)
+                if (shaderId != 0) {
+                    GLES30.glShaderSource(shaderId, fallbackSource)
+                    GLES30.glCompileShader(shaderId)
+                    GLES30.glGetShaderiv(shaderId, GLES30.GL_COMPILE_STATUS, compileStatus, 0)
+                    if (compileStatus[0] != 0) {
+                        Log.i(TAG, "$typeStr fallback to #version 300 es succeeded!")
+                        return shaderId
+                    }
+                }
+            }
+
             Log.e(TAG, "$typeStr compilation failed:\n$log")
-            GLES30.glDeleteShader(shaderId)
+            if (shaderId != 0) {
+                GLES30.glDeleteShader(shaderId)
+            }
             return 0
         }
         return shaderId
