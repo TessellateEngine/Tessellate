@@ -15,7 +15,7 @@ Tessellate is organized as four Gradle modules:
 
 The application and desktop harness depend on `:core`; `:app` also depends on `:luakt`. Shared simulation code must not acquire Android or graphics dependencies merely because a client needs a feature.
 
-The Android application currently uses Compose for application-level UI. The in-world UI and world renderer are separate custom rendering systems. The desktop module is a diagnostic harness, not a complete desktop game client.
+The Android application uses native Android Views and widgets for platform-level UI, with a custom OpenGL renderer for in-world UI and world graphics. The desktop module is a JVM diagnostic harness, not a complete desktop game client.
 
 ## 2. Runtime ownership and startup
 

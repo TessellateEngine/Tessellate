@@ -1,55 +1,43 @@
-# AI Studio Internal Folders & Artifacts
+# Google AI Studio working files
 .aistudio/
-/.aistudio/
-**/.aistudio/**
-public/
-/public/
-**/public/**
+**/.aistudio/
 
-# Environment & Sensitive Credentials
+# Local configuration and credentials
 .env
 .env.*
+!.env.example
 local.properties
-/local.properties
 *.jks
 *.keystore
-release-keystore.jks
-release.keystore
-my-upload-key.jks
-debug.keystore
-debug.keystore.base64
 *.key
 *.pem
 *.p12
 signing.properties
 release-signing.properties
-release-keystore-base64.txt
+*.base64
 *.base64.txt
 
-# Gradle & Build Outputs
+# Gradle and build outputs
 .gradle/
-/.gradle/
-**/.gradle/**
+**/.gradle/
 build/
-/build/
-app/build/
-**/build/**
+**/build/
 .kotlin/
-/.kotlin/
-**/.kotlin/**
+**/.kotlin/
 bin/
-**/bin/**
+**/bin/
 
-# IDE & Editor Files
+# IDE and editor files
 *.iml
 .idea/
-/.idea/
-**/.idea/**
+**/.idea/
 .vscode/
-**/.vscode/**
+**/.vscode/
+
+# OS and diagnostic artifacts
 .DS_Store
 Thumbs.db
-/captures/
+captures/
 .externalNativeBuild/
 .cxx/
 *.hprof
