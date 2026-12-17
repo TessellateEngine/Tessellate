@@ -1,13 +1,11 @@
 # Tessellate
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=flat&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
-[![Kotlin Multiplatform](https://img.shields.io/badge/Kotlin%20Multiplatform-7F52FF?style=flat&logo=kotlin&logoColor=white)](https://kotlinlang.org/multiplatform/)
 [![Android](https://img.shields.io/badge/Android-3DDC84?style=flat&logo=android&logoColor=white)](https://developer.android.com/)
-[![Windows](https://img.shields.io/badge/Windows-0078D4?style=flat&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEgMWgxMHYxMEgxek0xMyAxaDEwdjEwSDEzek0xIDEzaDEwdjEwSDF6TTEzIDEzaDEwdjEwSDEzeiIvPjwvc3ZnPg==&logoWidth=16)](https://www.microsoft.com/windows)
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.gg/dVgxpu4NGm)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg?style=flat)](LICENSE)
 
-**Tessellate** is a Kotlin Multiplatform voxel sandbox project targeting **Android and Windows**. It is built around a custom Kotlin engine and an OpenGL ES 3.0 renderer, with an evolving focus on procedural worlds, block-based building, data-driven content, and modded-sandbox foundations.
+**Tessellate** is an Android-first voxel sandbox built around a custom Kotlin/JVM engine and an OpenGL ES 3.2 rendering context. Its shared simulation code is kept in a platform-independent JVM module, with an evolving focus on procedural worlds, block-based building, data-driven content, and modded-sandbox foundations.
 
 > **We MIGHT mog Minecraft, but no promises.**
 
@@ -15,7 +13,7 @@
 
 Tessellate is in **early development**. The repository contains working engine systems and an expanding gameplay foundation, but the project is not presented as a finished game or a stable release. APIs, content formats, and internal architecture may change.
 
-The project targets Android and Windows. The `:core` module contains shared engine systems, while the Android application and Windows desktop target provide platform-specific integration. The desktop module also serves as a JVM-side harness for exercising shared core systems.
+The current application target is Android. The `:core` module contains shared Kotlin/JVM engine systems. The `:desktop` module is a JVM diagnostic harness for exercising shared core behavior; it is not a Windows game client or a second supported platform target.
 
 ## Current foundations
 
@@ -26,7 +24,7 @@ The codebase currently includes:
 - **Block content:** namespaced identifiers, numeric registry IDs, block definitions, and JSON-backed content bootstrap.
 - **Chunk geometry:** CPU-side greedy geometry generation with separate opaque and transparent output.
 - **Lighting:** signed voxel-light values with separate intended and rendered state, plus queued, time-sliced propagation.
-- **Rendering:** a custom OpenGL ES 3.0 backend, texture atlas pipeline, frustum culling, chunk sorting, and entity rendering.
+- **Rendering:** a custom OpenGL ES 3.2 context/backend, texture atlas pipeline, frustum culling, chunk sorting, and entity rendering.
 - **Entities:** a platform-independent entity model, item drops, physics, sleeping/active ticking, and nearby item-stack merging.
 - **Inventory and crafting:** stack-aware inventory operations, hotbar selection, item definitions, and recipe registry foundations.
 - **Commands:** a command registry and in-game command console, with built-in command definitions loaded from content assets.
@@ -41,13 +39,13 @@ This list describes implemented foundations, not a promise that every system is 
 | Area | Implementation |
 |---|---|
 | Language | Kotlin |
-| Android application | Android SDK, Jetpack Compose for application UI |
-| World renderer | OpenGL ES 3.0 |
-| Multiplatform targets | Android and Windows |
+| Android application | Android SDK, native Android Views/widgets, custom OpenGL ES rendering |
+| Graphics context | OpenGL ES 3.2 (the current backend uses Android's GLES30 API surface for its implemented calls) |
+| Application platform | Android |
 | Shared engine systems | Kotlin in `:core` |
 | Concurrency | Kotlin coroutines and JVM concurrency primitives |
 | JSON | Moshi |
-| Lua runtime | LuaJ |
+| Lua runtime | In-repository LuaJ-derived runtime in `:luakt` |
 | Tests | JUnit and Robolectric |
 
 The shared `:core` module is deliberately separated from Android and OpenGL APIs. World data, geometry generation, registries, entities, and world-generation logic live there so they can be exercised without an Android rendering context.
@@ -60,7 +58,7 @@ Tessellate/
 │              content assets, settings, saves, and Lua mod runtime
 ├── core/      Platform-independent world, entity, item, registry, math,
 │              geometry, lighting, and world-generation systems
-├── desktop/   Windows/JVM desktop target and shared-core diagnostics
+├── desktop/   JVM diagnostic harness for shared-core behavior
 ├── gradle/    Gradle version catalog and build configuration
 ├── README.md
 ├── ARCHITECTURE.md
@@ -71,7 +69,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for subsystem responsibilities, data flow
 
 ## Building
 
-You need a compatible JDK and Android SDK installed, with the Android SDK platforms and build tools required by the project available locally.
+You need JDK 17 or newer and an Android SDK installation with the platform and build tools required by the project. The wrapper uses Gradle 9.3.1; the Android build uses Android Gradle Plugin 9.1.1.
 
 Build the Android debug APK:
 
@@ -112,7 +110,7 @@ Built-in content definitions are stored under:
 
 Content is loaded during application bootstrap and registered under namespaced identifiers. Registries are frozen after bootstrap so runtime world systems can rely on stable registrations.
 
-The current Lua integration loads mod directories from the app's external files area. A mod directory can contain Lua source files and a `permissions.yml` file. Lua scripts execute in isolated sandbox environments, and the runtime exposes permission-checked integration points, including mod settings. The modding API is still evolving; consult the source and architecture notes before relying on a particular API surface.
+The current Lua integration uses the in-repository LuaJ-derived runtime in `:luakt` and loads mod directories from the app's external files area. A mod directory can contain Lua source files and a `permissions.yml` file. Lua scripts execute in isolated sandbox environments, and the runtime exposes permission-checked integration points, including mod settings. The modding API is still evolving; consult the source and architecture notes before relying on a particular API surface.
 
 ## Community
 
