@@ -1,6 +1,5 @@
 {
   "name": "Tessellate",
-  "description": "Voxel game, really peak trust.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "description": "Android-first voxel sandbox built around a custom Kotlin/JVM engine.",
+  "requestFramePermissions": []
 }
