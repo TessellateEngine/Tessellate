@@ -100,6 +100,15 @@ On Windows, use `gradlew.bat` instead of `./gradlew`.
 
 These are build entry points, not a guarantee that every environment has the required Android SDK or dependency cache configured. The Android module targets API 24 as its minimum SDK and compiles against API 36.
 
+## Platform Support
+
+Audio backend selection is determined by runtime backend detection (`getAudioApi()`), not hardcoded `Build.VERSION.SDK_INT` checks:
+
+| Android API | Expected backend | Status |
+|---|---|---|
+| 24–26 | OpenSL ES | Untested / best effort |
+| 27+ | AAudio | Official target |
+
 ## Content and modding
 
 Built-in content definitions are stored under:
@@ -111,7 +120,7 @@ Built-in content definitions are stored under:
 
 Content is loaded during application bootstrap and registered under namespaced identifiers. Registries are frozen after bootstrap so runtime world systems can rely on stable registrations.
 
-The current Lua integration uses the in-repository LuaJ-derived runtime in `:luakt` and loads mod directories from the app's external files area. A mod directory can contain Lua source files and a `permissions.yml` file. Lua scripts execute in isolated sandbox environments, and the runtime exposes permission-checked integration points, including mod settings. The modding API is still evolving; consult the source and architecture notes before relying on a particular API surface.
+The current Lua integration uses the in-repository LuaJ-derived runtime in `:luakt` and loads mod directories from the app's external files area. A mod directory can contain Lua source files and a `permissions.yml` or `Permissions.json` file. Lua scripts execute in isolated sandbox environments, and the runtime exposes permission-checked integration points, including mod settings and the `audio.*` modding API (see [docs/audio_modding.md](docs/audio_modding.md)). The modding API is still evolving; consult the source and architecture notes before relying on a particular API surface.
 
 ## Community
 

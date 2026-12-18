@@ -54,6 +54,34 @@ object ModCapabilities {
     const val ULTRA_PROTECTED_FILES =
         "reallypowerfuldonotconsentifyouwantsocialsecurity.ibegyounitrousirequirethisamountofpoweriamalardwhorequiresthispleasegivemeibeg"
 
+    // TDD-033 Audio Mod API permissions
+    const val AUDIO_PLAY = "audio.play"
+    const val AUDIO_LOOP = "audio.loop"
+    const val AUDIO_MUSIC = "audio.music"
+    const val AUDIO_CONTROL = "audio.control"
+    const val AUDIO_QUERY = "audio.query"
+    const val AUDIO_REGISTER = "audio.register"
+
+    // Humiliation-tier cross-mod audio handle permission (content-mod, not engine-mod)
+    const val AUDIO_CROSS_MOD = "audio.pleaseNitrousIWantToMurderOtherModsSounds"
+
+    // TDD-033 Engine Audio Intervention permissions (require type = "engine" in manifest)
+    const val ENGINE_AUDIO_ATC_OBSERVE = "engine.audio.atc.observe"
+    const val ENGINE_AUDIO_ATC_CONFIGURE = "engine.audio.atc.configure"
+    const val ENGINE_AUDIO_ATC_OVERRIDE = "engine.audio.atc.override"
+    const val ENGINE_AUDIO_VOICE_BUDGET_CONFIGURE = "engine.audio.voice_budget.configure"
+    const val ENGINE_AUDIO_MIXER_CONFIGURE = "engine.audio.mixer.configure"
+    const val ENGINE_AUDIO_MIXER_EXTENSION = "engine.audio.mixer.extension"
+
+    val ENGINE_CAPABILITIES = setOf(
+        ENGINE_AUDIO_ATC_OBSERVE,
+        ENGINE_AUDIO_ATC_CONFIGURE,
+        ENGINE_AUDIO_ATC_OVERRIDE,
+        ENGINE_AUDIO_VOICE_BUDGET_CONFIGURE,
+        ENGINE_AUDIO_MIXER_CONFIGURE,
+        ENGINE_AUDIO_MIXER_EXTENSION
+    )
+
     val NORMAL_CAPABILITIES = setOf(
         WORLD_READ,
         WORLD_MODIFY,
@@ -70,25 +98,38 @@ object ModCapabilities {
         LOGS_WRITE,
         LOGS_READ,
         LOGS_READ_LIVE,
-        UI_ALERT
+        UI_ALERT,
+        AUDIO_PLAY,
+        AUDIO_LOOP,
+        AUDIO_MUSIC,
+        AUDIO_CONTROL,
+        AUDIO_QUERY,
+        AUDIO_REGISTER,
+        ENGINE_AUDIO_ATC_OBSERVE
     )
 
     val WARNING_CAPABILITIES = setOf(
         OS_QUIT,
         SETTINGS_MODIFY,
         SETTINGS_DEBUG_READ,
-        GAME_INFO_FULL_READ
+        GAME_INFO_FULL_READ,
+        ENGINE_AUDIO_ATC_CONFIGURE,
+        ENGINE_AUDIO_VOICE_BUDGET_CONFIGURE,
+        ENGINE_AUDIO_MIXER_CONFIGURE
     )
 
     val DANGER_ONLY_CAPABILITIES = setOf(
         SETTINGS_DEBUG_MODIFY,
-        LOGCAT_READ_LIVE
+        LOGCAT_READ_LIVE,
+        ENGINE_AUDIO_ATC_OVERRIDE,
+        ENGINE_AUDIO_MIXER_EXTENSION
     )
 
     val HUMILIATION_CAPABILITIES = setOf(
         FILES_IO_SYMLINKS,
         CONTENT_MORE_PROGRAMMATIC,
-        CONTENT_MORE_SCRATCHPAD
+        CONTENT_MORE_SCRATCHPAD,
+        AUDIO_CROSS_MOD
     )
 
     val ULTRA_CAPABILITIES = setOf(
@@ -104,6 +145,11 @@ object ModCapabilities {
 
     fun isKnownCapability(capability: String): Boolean {
         return ALL_CAPABILITIES.contains(capability.trim())
+    }
+
+    fun isEngineCapability(capability: String): Boolean {
+        val clean = capability.trim()
+        return ENGINE_CAPABILITIES.contains(clean) || clean.startsWith("engine.")
     }
 
     fun isHumiliationTier(capability: String): Boolean {
@@ -276,6 +322,77 @@ object ModCapabilities {
                 tier = ConsentTier.ULTRA,
                 description = "Bypass protected mod-security file restrictions (Permissions.json, manifest.yml, granted.json, consent.json).",
                 warningText = "ULTRA-TIER RISK: Protected mod-security files become accessible and potentially modifiable by this mod. Only consent if you completely trust the author."
+            )
+            AUDIO_PLAY -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Play 2D and 3D one-shot sounds and stop this mod's own sounds."
+            )
+            AUDIO_LOOP -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Play, update, and stop looping dynamic sounds owned by this mod."
+            )
+            AUDIO_MUSIC -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Start, stop, and inspect background music playback."
+            )
+            AUDIO_CONTROL -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Read and adjust master and category audio volumes."
+            )
+            AUDIO_QUERY -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Query active own sounds, durations, formats, and audio sample rate."
+            )
+            AUDIO_REGISTER -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Register and unregister sound definitions in the audio registry."
+            )
+            AUDIO_CROSS_MOD -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.DANGER,
+                description = "Inspect and control active audio handles owned by other mods.",
+                warningText = "This mod can inspect, modify, and stop sounds played by OTHER mods."
+            )
+            ENGINE_AUDIO_ATC_OBSERVE -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Observe engine audio voice budget, allocation, mixer configuration, and ATC state (engine mods only)."
+            )
+            ENGINE_AUDIO_ATC_CONFIGURE -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.WARNING,
+                description = "Configure engine ATC audio thresholds (engine mods only).",
+                warningText = "Engine-level audio configuration access."
+            )
+            ENGINE_AUDIO_ATC_OVERRIDE -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.DANGER,
+                description = "Override per-handle engine ATC modes (engine mods only).",
+                warningText = "Engine-level ATC override can bypass engine voice throttling."
+            )
+            ENGINE_AUDIO_VOICE_BUDGET_CONFIGURE -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.WARNING,
+                description = "Configure engine active voice pool budget (engine mods only).",
+                warningText = "Can alter engine voice cap up to hardware maximum."
+            )
+            ENGINE_AUDIO_MIXER_CONFIGURE -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.WARNING,
+                description = "Configure engine audio mixer behavior (engine mods only).",
+                warningText = "Can alter global mixer channel/clipping configuration."
+            )
+            ENGINE_AUDIO_MIXER_EXTENSION -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.DANGER,
+                description = "Register bounded per-block audio mixer extensions (engine mods only).",
+                warningText = "Engine-level mixer hook."
             )
             else -> CapabilityDescriptor(
                 capability = capability,

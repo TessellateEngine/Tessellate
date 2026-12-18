@@ -1,5 +1,7 @@
 package com.nitrous.tessellate.desktop
 
+import com.nitrous.tessellate.audio.AudioBackend
+import com.nitrous.tessellate.desktop.audio.OpenALAudioFramework
 import com.nitrous.tessellate.desktop.graphics.DesktopGraphicsBackend
 import com.nitrous.tessellate.entity.ItemDropEntity
 import com.nitrous.tessellate.graphics.GraphicsBackend
@@ -21,6 +23,15 @@ fun main() {
         true
     }
     check(stubThrown)
+
+    val audioBackend: AudioBackend = OpenALAudioFramework()
+    val audioStubThrown = try {
+        audioBackend.initialize()
+        false
+    } catch (_: NotImplementedError) {
+        true
+    }
+    check(audioStubThrown)
 
     // Verify platform-independent TDD-022.1 systems load & execute on Desktop JVM
     val world = World(chunksX = 1, chunksY = 1, chunksZ = 1)

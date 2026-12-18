@@ -276,6 +276,35 @@ Key source files implementing core architectural subsystems include:
 - Entity lifecycle & simulation: `Entity.kt`
 - Entity rendering & animation: `EntityRenderer.kt`
 - Settings registry & persistence: `SettingsManager.kt`
+- Audio contracts & pipeline: `AudioBackend.kt`, `AudioManager.kt`, `AudioDispatcher.kt`, `AudioMixer.kt`, `OboeAudioFramework.kt`
+
+## 19. Audio infrastructure and modding boundaries
+
+### Backend selection, ownership, and lifecycle
+
+- `:core` defines `AudioBackend`, `SoundEvent`, `SoundHandle`, `AudioCapabilities`, `AudioDispatcher` (`Tessellate-Audio` single-thread coroutine executor), `AudioManager`, `AudioBufferPool`, `AudioBufferQueue`, `VoiceManager`, `AudioMixer`, and `SoundRegistry`.
+- `:app` implements `OboeAudioFramework`, which owns the Android stream lifecycle, stream recreation on disconnection/route change, runtime API detection (`getAudioApi()` returning `AAudio` or `OpenSL ES` — never branching on `Build.VERSION.SDK_INT` as source of truth), and `LatencyTuner` (AAudio only; skipped on OpenSL ES, with `ErrorUnimplemented` treated as unsupported rather than failure).
+- `:desktop` implements `OpenALAudioFramework` (stub throwing `NotImplementedError`); `:server` (`com.nitrous.tessellate.server.audio.ServerAudioFramework`) emits audio commands with no server playback; `:test` (`NullAudioFramework`) records calls with no playback.
+- `OboeAudioFramework` queries the actual opened stream sample rate and buffer frame size rather than assuming 48 kHz and feeds that negotiated configuration into `AudioMixer` to prevent double-resampling.
+
+### Real-time callback rules
+
+- `OboeCallback` runs on a dedicated real-time thread (`Tessellate-OboeCallback`) separate from `Tessellate-Audio`.
+- It consumes primitive buffer slot indices from `AudioBufferQueue`, copies pre-mixed PCM blocks from `AudioBufferPool`, and returns slot indices without blocking.
+- Real-time callback restrictions enforced: no allocations or deallocations, no file or network I/O, no blocking mutexes, no coroutine suspension, no sleeping, no logging, no expensive world queries, no unbounded loops, and no per-sample JNI calls.
+
+### Mixer extensions and TDD-033.5 deferral
+
+- TDD-033 provides basic linear sample summing across active voices in `AudioMixer`.
+- MN spatial optimizations (ATC, voice tiering, sum-mixing, adaptive sample rate, event-driven state updates) and actual mixer extension execution are explicitly deferred to TDD-033.5 (stubs return `"not implemented"` / no-op).
+- When enabled in TDD-033.5, mixer extensions execute in bounded Lua per block under a strict 500-instruction budget with zero allocations, no I/O, and no JNI.
+
+### Handle ownership and cross-mod rules
+
+- Every `SoundHandle` stores `ownerModId` assigned authoritatively by the engine at creation time.
+- By default, `stopSound`, `isPlaying`, `updateLoop`, `stopLoop`, and `getActiveSounds` are strictly mod-scoped; passing another mod's handle throws `Permission Denied`.
+- Cross-mod handle inspection and control require the humiliation-tier `audio.pleaseNitrousIWantToMurderOtherModsSounds` capability.
+- Engine intervention APIs (`engine.audio.*`) require both `type = "engine"` in the mod manifest and explicit `engine.audio.*` capabilities.
 
 ---
 

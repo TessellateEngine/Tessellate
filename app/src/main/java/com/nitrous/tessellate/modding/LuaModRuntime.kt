@@ -117,6 +117,10 @@ class LuaModRuntime(
     private val modDisabled = ConcurrentHashMap<String, Boolean>()
     private val modErrors = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val modManifestPermissions = ConcurrentHashMap<String, ModManifestPermissions>()
+    private val modTypes = ConcurrentHashMap<String, ModType>()
+    private val modTypeLocked = ConcurrentHashMap<String, Boolean>()
+    private val modAutoApproveDeclared = ConcurrentHashMap<String, Boolean>()
+    private val modHasExplicitPermissions = ConcurrentHashMap<String, Boolean>()
     private val modDisplayNames = ConcurrentHashMap<String, String>()
     private val revokedCapabilitiesByMod = ConcurrentHashMap<String, MutableSet<String>>()
     private val modScratchpads = ConcurrentHashMap<String, LuaTable>()
@@ -197,7 +201,9 @@ class LuaModRuntime(
         displayName: String = modId,
         autoApproveDeclared: Boolean = true,
         manifestPermissions: ModManifestPermissions? = null,
-        scripts: List<ModScriptSource>? = null
+        scripts: List<ModScriptSource>? = null,
+        modType: ModType = ModType.CONTENT,
+        manifestTypeLocked: Boolean = false
     ): ModLoadResult {
         val cleanModId = modId.trim()
         require(cleanModId.isNotEmpty()) { "modId must not be blank" }
@@ -208,6 +214,10 @@ class LuaModRuntime(
         modDisabled[cleanModId] = false
         revokedCapabilitiesByMod.remove(cleanModId)
         modDisplayNames[cleanModId] = displayName.ifBlank { cleanModId }
+        modTypes[cleanModId] = modType
+        modTypeLocked[cleanModId] = manifestTypeLocked
+        modAutoApproveDeclared[cleanModId] = autoApproveDeclared
+        modHasExplicitPermissions[cleanModId] = (manifestPermissions != null)
         if (manifestPermissions != null) {
             modManifestPermissions[cleanModId] = manifestPermissions
         } else {
@@ -516,12 +526,17 @@ class LuaModRuntime(
     fun hasCapability(modId: String, capability: String): Boolean {
         val cleanCap = capability.trim()
         if (!ModCapabilities.isKnownCapability(cleanCap)) return false
+        if (ModCapabilities.isEngineCapability(cleanCap) && getModType(modId) != ModType.ENGINE) {
+            return false
+        }
         val revoked = revokedCapabilitiesByMod[modId]
         if (revoked != null && (revoked.contains(REVOKED_ALL_MARKER) || revoked.contains(cleanCap))) {
             return false
         }
         return modManifestPermissions[modId]?.hasCapability(cleanCap) == true
     }
+
+    fun getModType(modId: String): ModType = modTypes[modId] ?: ModType.CONTENT
 
     fun revokeCapability(modId: String, capability: String) {
         val cleanCap = capability.trim()
@@ -543,6 +558,15 @@ class LuaModRuntime(
     }
 
     private fun requireCapability(modId: String, capability: String) {
+        if (!hasCapability(modId, capability)) {
+            throw PermissionDeniedLuaError("Permission Denied: $capability required.")
+        }
+    }
+
+    private fun requireEngineCapability(modId: String, capability: String) {
+        if (getModType(modId) != ModType.ENGINE) {
+            throw PermissionDeniedLuaError("Permission Denied: type = \"engine\" manifest required for $capability.")
+        }
         if (!hasCapability(modId, capability)) {
             throw PermissionDeniedLuaError("Permission Denied: $capability required.")
         }
@@ -602,6 +626,33 @@ class LuaModRuntime(
         globals.set("settings", buildLowercaseSettingsApiTable(modId))
         globals.set("game", buildGameInfoApiTable(modId))
         globals.set("logging", buildLoggingApiTable(modId))
+        globals.set(
+            "mod",
+            LuaAudioApi.buildModNamespaceTable { declaredType, declaredCapabilities ->
+                if (modTypeLocked[modId] != true) {
+                    modTypes[modId] = declaredType
+                    if (modAutoApproveDeclared[modId] == true &&
+                        modHasExplicitPermissions[modId] != true &&
+                        declaredCapabilities.isNotEmpty()
+                    ) {
+                        modManifestPermissions[modId] = ModManifestPermissions(
+                            capabilities = declaredCapabilities,
+                            grantedScopes = declaredCapabilities
+                        )
+                    }
+                }
+            }
+        )
+        globals.set(
+            "audio",
+            LuaAudioApi.buildAudioTable(
+                modId = modId,
+                audioManager = engine.audioManager,
+                hasCapability = { cap -> hasCapability(modId, cap) },
+                requireCapability = { cap -> requireCapability(modId, cap) },
+                requireEngineCapability = { cap -> requireEngineCapability(modId, cap) }
+            )
+        )
         val tessTbl = buildTessellateApiTable(modId, scriptStateProvider)
         globals.set("tessellate", tessTbl)
 

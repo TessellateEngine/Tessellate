@@ -83,6 +83,20 @@ data class ModDependencyConstraint(
 )
 
 /**
+ * Mod privilege classification declared in `manifest.yml` or `mod.manifest({ type = ... })`.
+ */
+enum class ModType(val wireName: String) {
+    CONTENT("content"),
+    ENGINE("engine");
+
+    companion object {
+        fun fromWireName(raw: String?): ModType {
+            return if (raw?.trim()?.equals("engine", ignoreCase = true) == true) ENGINE else CONTENT
+        }
+    }
+}
+
+/**
  * Metadata parsed from a mod's `manifest.yml` plus associated `Permissions.json`.
  */
 data class ModManifest(
@@ -91,6 +105,7 @@ data class ModManifest(
     val version: String = "1.0.0",
     val author: String = "Unknown",
     val description: String = "",
+    val type: ModType = ModType.CONTENT,
     val links: Map<String, String> = emptyMap(),
     val dependencies: List<String> = emptyList(),
     val dependencyConstraints: List<ModDependencyConstraint> = emptyList(),

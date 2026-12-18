@@ -79,6 +79,8 @@ android {
       val useLocalOfflineRobolectric = !isCi && localRobolectricDir.isDirectory
       val localRobolectricPath = localRobolectricDir.absolutePath
       all {
+        it.maxHeapSize = "2048m"
+        it.maxParallelForks = 2
         if (useLocalOfflineRobolectric) {
           it.systemProperty("robolectric.offline", "true")
           it.systemProperty("robolectric.dependency.dir", localRobolectricPath)

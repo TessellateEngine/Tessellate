@@ -1,3 +1,4 @@
+// Total tests in this file: 4
 package com.nitrous.tessellate
 
 import com.nitrous.tessellate.storage.WorldStorage

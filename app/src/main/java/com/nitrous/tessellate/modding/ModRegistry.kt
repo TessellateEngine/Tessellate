@@ -137,7 +137,9 @@ class ModRegistry(
                         displayName = manifest.name,
                         autoApproveDeclared = false,
                         manifestPermissions = manifest.permissions,
-                        scripts = pkg.discoveredScripts
+                        scripts = pkg.discoveredScripts,
+                        modType = manifest.type,
+                        manifestTypeLocked = true
                     )
                     if (luaResult.success) {
                         loadedInSession = true

@@ -1,3 +1,4 @@
+// Total tests in this file: 8
 package com.nitrous.tessellate
 
 import android.content.Context

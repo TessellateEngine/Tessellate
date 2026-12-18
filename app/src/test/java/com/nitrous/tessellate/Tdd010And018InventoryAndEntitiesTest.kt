@@ -1,3 +1,4 @@
+// Total tests in this file: 20
 package com.nitrous.tessellate
 
 import android.content.Context
@@ -6,25 +7,35 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.test.core.app.ApplicationProvider
 import com.nitrous.tessellate.core.AppState
+import com.nitrous.tessellate.core.SceneMode
 import com.nitrous.tessellate.core.TessellateEngine
+import com.nitrous.tessellate.entity.Entity
 import com.nitrous.tessellate.entity.ItemDropEntity
 import com.nitrous.tessellate.item.Inventory
 import com.nitrous.tessellate.item.ItemRegistry
 import com.nitrous.tessellate.item.ItemStack
 import com.nitrous.tessellate.item.RecipeRegistry
+import com.nitrous.tessellate.math.AABB
 import com.nitrous.tessellate.math.Vec3
 import com.nitrous.tessellate.registry.AndroidRegistryBootstrap
 import com.nitrous.tessellate.save.WorldSaveManager
+import com.nitrous.tessellate.scene.WorldScene
 import com.nitrous.tessellate.settings.SettingsManager
 import com.nitrous.tessellate.texture.TextureConstants
 import com.nitrous.tessellate.ui.InventoryScreen
 import com.nitrous.tessellate.ui.UiLayoutLoader
+import com.nitrous.tessellate.world.BlockPos
+import com.nitrous.tessellate.world.BlockType
+import com.nitrous.tessellate.world.Direction
 import com.nitrous.tessellate.world.GameMode
+import com.nitrous.tessellate.world.RaycastHit
+import com.nitrous.tessellate.world.World
 import com.nitrous.tessellate.world.WorldSession
 import com.nitrous.tessellate.world.WorldType
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlinx.coroutines.Job
-import org.robolectric.shadows.ShadowLooper
-import org.robolectric.shadows.ShadowSystemClock
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,10 +47,248 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
-import java.util.concurrent.TimeUnit
-import kotlin.math.abs
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowSystemClock
 
+// --- Merged from Tdd010InventoryAndPickupTest.kt (5 tests) ---
+/**
+ * Verification test suite for TDD-010: Inventory UI & Pickup Loop.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class Tdd010InventoryAndPickupTest {
+
+    private lateinit var context: Context
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        val overrideLayout = File(context.filesDir, UiLayoutLoader.LAYOUT_FILE_NAME)
+        if (overrideLayout.exists()) {
+            overrideLayout.delete()
+        }
+    }
+
+    // =========================================================================
+    // 1. Asset & Data-Driven UI Layout (ui_layout.json + UI_gui_widgets.png)
+    // =========================================================================
+
+    @Test
+    fun `ui widget atlas exists and ui_layout json loads hotbar background and selection UVs`() {
+        assertTrue(TextureConstants.ALL_UI_IDS.contains(TextureConstants.UI_GUI_WIDGETS))
+        assertTrue(TextureConstants.ALL_ASSET_IDS.contains(TextureConstants.UI_GUI_WIDGETS))
+
+        val assetPath = TextureConstants.getAssetPath(TextureConstants.UI_GUI_WIDGETS)
+        context.assets.open(assetPath).use { stream ->
+            assertTrue("UI_gui_widgets.png must be non-empty", stream.available() > 0)
+        }
+
+        val layout = UiLayoutLoader.load(context)
+        val bg = layout.hotbar.background
+        val sel = layout.hotbar.selection
+
+        assertEquals(0.0f, bg.u1, 1e-4f)
+        assertEquals(0.0f, bg.v1, 1e-4f)
+        assertEquals(182f / 256f, bg.u2, 1e-4f)
+        assertEquals(22f / 256f, bg.v2, 1e-4f)
+
+        assertEquals(0.0f, sel.u1, 1e-4f)
+        assertEquals(22f / 256f, sel.v1, 1e-4f)
+        assertEquals(24f / 256f, sel.u2, 1e-4f)
+        assertEquals(46f / 256f, sel.v2, 1e-4f)
+
+        assertTrue(layout.hotbar.sliceU > 0f)
+        assertTrue(layout.hotbar.sliceV > 0f)
+    }
+
+    @Test
+    fun `modder ui_layout json override in filesDir takes precedence over bundled asset`() {
+        val overrideFile = File(context.filesDir, UiLayoutLoader.LAYOUT_FILE_NAME)
+        overrideFile.writeText(
+            """
+            {
+              "hotbar": {
+                "background": { "u1": 0.1, "v1": 0.1, "u2": 0.8, "v2": 0.2 },
+                "selection": { "u1": 0.05, "v1": 0.25, "u2": 0.15, "v2": 0.35 }
+              }
+            }
+            """.trimIndent()
+        )
+
+        val engine = TessellateEngine(context)
+        val loaded = engine.uiRenderer.uiLayout
+        assertEquals(0.1f, loaded.hotbar.background.u1, 1e-4f)
+        assertEquals(0.8f, loaded.hotbar.background.u2, 1e-4f)
+        assertEquals(0.05f, loaded.hotbar.selection.u1, 1e-4f)
+        assertEquals(0.35f, loaded.hotbar.selection.v2, 1e-4f)
+    }
+
+    // =========================================================================
+    // 2. Inventory Data Structure (9 slots, ItemStack, default selectedSlot = 0)
+    // =========================================================================
+
+    @Test
+    fun `player inventory has 9 slots defaults to slot 0 and stacks matching itemIds`() {
+        val inventory = Inventory()
+        assertEquals(9, inventory.size)
+        assertEquals(0, inventory.selectedSlot)
+        for (i in 0 until 9) {
+            assertNull(inventory.getSlot(i))
+        }
+
+        // Case-insensitive matching stacks "tessellate:dirt" and "Tessellate:dirt" together
+        assertEquals(0, inventory.addItem("tessellate:dirt", 1))
+        assertEquals(0, inventory.addItem("Tessellate:dirt", 2))
+
+        val slot0 = inventory.getSlot(0)
+        assertNotNull(slot0)
+        assertEquals(ItemStack("Tessellate:dirt", 3), slot0)
+        assertNull(inventory.getSlot(1))
+
+        // Different item goes into next empty slot
+        assertEquals(0, inventory.addItem("tessellate:stone", 5))
+        assertEquals(ItemStack("Tessellate:stone", 5), inventory.getSlot(1))
+
+        // Overflow past maxStackSize (64) spills into slot 2
+        assertEquals(0, inventory.addItem("tessellate:dirt", 63))
+        assertEquals(64, inventory.getSlot(0)?.count)
+        assertEquals(ItemStack("Tessellate:dirt", 2), inventory.getSlot(2))
+    }
+
+    // =========================================================================
+    // 3. Pickup Loop: Mine Dirt -> Drop Entity -> Walk Over -> Stack 1 -> 2 -> 3
+    // =========================================================================
+
+    @Test
+    fun `mining dirt spawns ItemDropEntity and walking over drops stacks 1 to 3 in slot 0`() {
+        val engine = TessellateEngine(context)
+        val scene = engine.worldScene
+        scene.world.clearEntities()
+
+        // Create a clean flat stone floor at y=5 and place 3 mineable dirt blocks at y=6
+        for (x in 18..26) {
+            for (z in 18..26) {
+                scene.world.setBlock(x, 5, z, BlockType.STONE)
+                for (y in 6..15) {
+                    scene.world.setBlock(x, y, z, BlockType.AIR)
+                }
+            }
+        }
+        val dirtPositions = listOf(
+            BlockPos(20, 6, 20),
+            BlockPos(22, 6, 20),
+            BlockPos(24, 6, 20)
+        )
+        dirtPositions.forEach { scene.world.setBlock(it, BlockType.DIRT) }
+
+        // Place player away from dirt blocks at (21.5, 6.0, 24.5)
+        scene.player.posX = 21.5
+        scene.player.posY = 6.0
+        scene.player.posZ = 24.5
+        scene.player.updateBoundingBox()
+
+        // Mine all 3 dirt blocks (dirt hardness = 0.5f)
+        for (pos in dirtPositions) {
+            val hit = RaycastHit(pos, BlockType.DIRT, Direction.SOUTH, 3.0f)
+            assertTrue(scene.startMining(pos))
+            assertTrue(scene.updateMining(0.55f, hit))
+            assertEquals(BlockType.AIR, scene.world.getBlock(pos))
+        }
+
+        // Verify 3 tiny dirt ItemDropEntities spawned in the world
+        val drops = scene.world.entities.filterIsInstance<ItemDropEntity>()
+        assertEquals(3, drops.size)
+        assertTrue(drops.all { it.itemId == "Tessellate:dirt" })
+
+        // Let gravity settle the drops onto the y=6 floor
+        repeat(45) {
+            scene.update(1f / 60f)
+        }
+        assertEquals(0, scene.player.inventory.getTotalCount("tessellate:dirt"))
+
+        // Walk player over drop #1, drop #2, drop #3 sequentially and verify count updates 1 -> 2 -> 3
+        scene.player.posX = 20.5
+        scene.player.posZ = 20.5
+        scene.update(1f / 60f)
+        assertTrue(drops[0].isRemoved)
+        assertEquals(1, scene.player.inventory.getSlot(0)?.count)
+
+        scene.player.posX = 22.5
+        scene.player.posZ = 20.5
+        scene.update(1f / 60f)
+        assertTrue(drops[1].isRemoved)
+        assertEquals(2, scene.player.inventory.getSlot(0)?.count)
+
+        scene.player.posX = 24.5
+        scene.player.posZ = 20.5
+        scene.update(1f / 60f)
+        assertTrue(drops[2].isRemoved)
+        assertEquals(3, scene.player.inventory.getSlot(0)?.count)
+        assertEquals(0, scene.world.entities.size)
+        assertEquals(ItemRegistry.DIRT, scene.selectedItem)
+    }
+
+    // =========================================================================
+    // 4. Touch Input: 9-Slot Hotbar Centered + Tap Slot 2 + Jump Button Works
+    // =========================================================================
+
+    @Test
+    fun `centered 9-slot hotbar switches selectedSlot on tap without interfering with jump or camera`() {
+        val engine = TessellateEngine(context)
+        engine.setAppState(AppState.PLAYING)
+        engine.switchSceneMode(SceneMode.WORLD)
+        engine.touchController.onSurfaceChanged(1920, 1080)
+        engine.uiRenderer.onSurfaceChanged(1920, 1080)
+
+        val slots = engine.uiRenderer.getHotbarSlotRects()
+        assertEquals(9, slots.size)
+        assertEquals(0, engine.worldScene.player.inventory.selectedSlot)
+
+        // Centered horizontally at the bottom of the screen
+        val bounds = engine.uiRenderer.hotbarBoundsRect
+        assertEquals(960f, bounds.centerX(), 1.0f)
+        assertTrue(bounds.bottom <= 1080f)
+        assertTrue(
+            "Hotbar must not overlap left D-pad",
+            bounds.left >= engine.touchController.dpadRect.right
+        )
+        assertTrue(
+            "Hotbar must not overlap right Jump button",
+            bounds.right <= engine.uiRenderer.jumpButtonRect.left
+        )
+
+        val initialYaw = engine.worldScene.player.yaw
+
+        // Tap the second hotbar slot (index 1)
+        val slot1 = slots[1]
+        val t0 = SystemClock.uptimeMillis()
+        val downSlot1 = MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, slot1.centerX(), slot1.centerY(), 0)
+        assertTrue(engine.onTouchEvent(downSlot1))
+        downSlot1.recycle()
+
+        val upSlot1 = MotionEvent.obtain(t0, t0 + 20, MotionEvent.ACTION_UP, slot1.centerX(), slot1.centerY(), 0)
+        assertTrue(engine.onTouchEvent(upSlot1))
+        upSlot1.recycle()
+
+        assertEquals(1, engine.worldScene.player.inventory.selectedSlot)
+        assertEquals(initialYaw, engine.worldScene.player.yaw, 1e-4f)
+
+        // Tapping jump button still triggers player jump cleanly
+        val player = engine.worldScene.player
+        player.spawnAtSurface(engine.worldScene.world, 24.5, 24.5)
+        assertTrue(player.isGrounded)
+
+        val jumpRect = engine.uiRenderer.jumpButtonRect
+        val downJump = MotionEvent.obtain(t0 + 50, t0 + 50, MotionEvent.ACTION_DOWN, jumpRect.centerX(), jumpRect.centerY(), 0)
+        assertTrue(engine.onTouchEvent(downJump))
+        downJump.recycle()
+
+        assertTrue("Jump button must still make player jump", player.velY > 0.0)
+        assertFalse(player.isGrounded)
+    }
+}
+
+// --- Merged from Tdd018InventoryAndCraftingTest.kt (6 tests) ---
 /**
  * Comprehensive verification test suite for TDD-018:
  * Inventory UI & 3x3 Crafting Loop, RecipeRegistry, Invisible 10th-Slot Hitbox,
@@ -418,5 +667,270 @@ class Tdd018InventoryAndCraftingTest {
         }
         ShadowLooper.idleMainLooper()
         assertTrue("Expected coroutine Job to finish within ${timeoutMs}ms", job.isCompleted)
+    }
+}
+
+// --- Merged from EntityAndItemDropTest.kt (9 tests) ---
+/**
+ * Verification test suite for TDD-007 PRIME: Base Entity & ItemDrop.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class EntityAndItemDropTest {
+
+    // =========================================================================
+    // 1. Math Primitives (Vec3)
+    // =========================================================================
+
+    @Test
+    fun `vec3 supports basic position and velocity math operations`() {
+        val pos = Vec3(1.0, 2.0, 3.0)
+        val vel = Vec3(0.0, -4.0, 2.0)
+
+        val next = pos + vel * 0.5
+        assertEquals(1.0, next.x, 1e-4)
+        assertEquals(0.0, next.y, 1e-4)
+        assertEquals(4.0, next.z, 1e-4)
+
+        val delta = next - pos
+        assertEquals(0.0, delta.x, 1e-4)
+        assertEquals(-2.0, delta.y, 1e-4)
+        assertEquals(1.0, delta.z, 1e-4)
+
+        pos.addLocal(vel * 0.25)
+        assertEquals(1.0, pos.x, 1e-4)
+        assertEquals(1.0, pos.y, 1e-4)
+        assertEquals(3.5, pos.z, 1e-4)
+    }
+
+    // =========================================================================
+    // 2. Base Entity Physics & Subclass Bounding-Box Ownership
+    // =========================================================================
+
+    @Test
+    fun `base entity applies time-scaled gravity in seconds and updates subclass bounding box`() {
+        val world = clearColumnWorld()
+        val halfW = 0.5
+        val height = 1.5
+
+        val customEntity = object : Entity(
+            position = Vec3(10.5, 12.0, 10.5),
+            boundingBox = AABB(10.5 - halfW, 12.0, 10.5 - halfW, 10.5 + halfW, 12.0 + height, 10.5 + halfW)
+        ) {
+            override fun updateBoundingBox() {
+                boundingBox.set(
+                    position.x - halfW,
+                    position.y,
+                    position.z - halfW,
+                    position.x + halfW,
+                    position.y + height,
+                    position.z + halfW
+                )
+            }
+        }
+
+        val dt = 0.25f
+        customEntity.tick(world, dt)
+
+        val expectedVy = -Entity.GRAVITY * dt.toDouble()
+        val expectedY = 12.0 + expectedVy * dt.toDouble()
+        assertEquals(expectedVy, customEntity.velocity.y, 1e-4)
+        assertEquals(expectedY, customEntity.position.y, 1e-4)
+
+        // Verify subclass owns its custom 1.0 x 1.5 x 1.0 dimensions
+        assertEquals(1.0, customEntity.boundingBox.maxX - customEntity.boundingBox.minX, 1e-4)
+        assertEquals(1.5, customEntity.boundingBox.maxY - customEntity.boundingBox.minY, 1e-4)
+        assertEquals(1.0, customEntity.boundingBox.maxZ - customEntity.boundingBox.minZ, 1e-4)
+        assertEquals(expectedY, customEntity.boundingBox.minY, 1e-4)
+        assertEquals(expectedY + 1.5, customEntity.boundingBox.maxY, 1e-4)
+    }
+
+    // =========================================================================
+    // 3. ItemDropEntity Hitbox & Collision
+    // =========================================================================
+
+    @Test
+    fun `item drop entity has 0_25 cube hitbox centered horizontally and resting on position y`() {
+        val drop = ItemDropEntity(Vec3(5.0, 10.0, 7.0))
+
+        assertEquals(0.25, drop.boundingBox.maxX - drop.boundingBox.minX, 1e-4)
+        assertEquals(0.25, drop.boundingBox.maxY - drop.boundingBox.minY, 1e-4)
+        assertEquals(0.25, drop.boundingBox.maxZ - drop.boundingBox.minZ, 1e-4)
+        assertEquals(4.875, drop.boundingBox.minX, 1e-4)
+        assertEquals(5.125, drop.boundingBox.maxX, 1e-4)
+        assertEquals(10.0, drop.boundingBox.minY, 1e-4)
+        assertEquals(10.25, drop.boundingBox.maxY, 1e-4)
+        assertEquals(6.875, drop.boundingBox.minZ, 1e-4)
+        assertEquals(7.125, drop.boundingBox.maxZ, 1e-4)
+    }
+
+    @Test
+    fun `item drop collides cleanly with solid block below and snaps to block top`() {
+        val world = clearColumnWorld()
+        // Solid 1-block floor at (10, 5, 10) -> top surface at Y = 6.0
+        world.setBlock(10, 5, 10, BlockType.STONE)
+
+        val drop = ItemDropEntity(Vec3(10.5, 8.0, 10.5))
+        world.spawnEntity(drop)
+
+        // Simulate 60Hz ticks for 1.5 seconds
+        repeat(90) {
+            world.tickEntities(1f / 60f)
+        }
+
+        assertEquals(6.0, drop.position.y, 1e-4)
+        assertEquals(0.0, drop.velocity.y, 1e-4)
+        assertEquals(6.0, drop.boundingBox.minY, 1e-4)
+        assertEquals(6.25, drop.boundingBox.maxY, 1e-4)
+    }
+
+    @Test
+    fun `item drop does not tunnel through 1-block thick floor under large timestep`() {
+        val world = clearColumnWorld()
+        world.setBlock(12, 10, 12, BlockType.GRASS) // Top is Y = 11.0
+
+        val drop = ItemDropEntity(Vec3(12.5, 15.0, 12.5))
+        // Large single timestep where unconstrained fall exceeds 1 block
+        drop.tick(world, 1.0f)
+
+        assertEquals(11.0, drop.position.y, 1e-4)
+        assertEquals(0.0, drop.velocity.y, 1e-4)
+    }
+
+    @Test
+    fun `item drop passes through air and custom non-solid blocks without colliding`() {
+        val world = clearColumnWorld()
+        // Place a STONE block at (8, 5, 8) and a solid floor much lower at (8, 1, 8)
+        world.setBlock(8, 5, 8, BlockType.STONE)
+        world.setBlock(8, 1, 8, BlockType.DIRT)
+
+        // Subclass treats STONE as non-solid (only DIRT is solid) to verify isBlockSolid rule
+        val passThroughDrop = object : ItemDropEntity(Vec3(8.5, 7.0, 8.5)) {
+            override fun isBlockSolid(block: BlockType): Boolean {
+                return block != BlockType.AIR && block != BlockType.STONE
+            }
+        }
+
+        repeat(60) {
+            passThroughDrop.tick(world, 1f / 60f)
+        }
+
+        // Should have passed cleanly through AIR and non-solid STONE (Y=5) and landed on DIRT (top Y=2.0)
+        assertEquals(2.0, passThroughDrop.position.y, 1e-4)
+        assertEquals(0.0, passThroughDrop.velocity.y, 1e-4)
+    }
+
+    // =========================================================================
+    // 4. World Entity Iteration Safety & Lifecycle
+    // =========================================================================
+
+    @Test
+    fun `removing entities during tick does not throw ConcurrentModificationException and prunes removed`() {
+        val world = clearColumnWorld()
+        world.setBlock(15, 2, 15, BlockType.STONE)
+
+        lateinit var selfRemoving: Entity
+        selfRemoving = object : ItemDropEntity(Vec3(15.5, 10.0, 15.5)) {
+            override fun tick(world: World, deltaTime: Float) {
+                super.tick(world, deltaTime)
+                world.removeEntity(this)
+            }
+        }
+        val survivor = ItemDropEntity(Vec3(15.5, 10.0, 15.5))
+
+        world.spawnEntity(selfRemoving)
+        world.spawnEntity(survivor)
+
+        world.tickEntities(0.05f)
+
+        assertTrue(selfRemoving.isRemoved)
+        assertFalse(world.entities.contains(selfRemoving))
+        assertEquals(1, world.entities.size)
+        assertTrue(world.entities.contains(survivor))
+    }
+
+    @Test
+    fun `spawning entity during tick defers its first tick until the next frame`() {
+        val world = clearColumnWorld()
+        var childTickCount = 0
+        val child = object : ItemDropEntity(Vec3(20.5, 15.0, 20.5)) {
+            override fun tick(world: World, deltaTime: Float) {
+                childTickCount++
+                super.tick(world, deltaTime)
+            }
+        }
+
+        val spawner = object : ItemDropEntity(Vec3(20.5, 15.0, 20.5)) {
+            var spawned = false
+            override fun tick(world: World, deltaTime: Float) {
+                super.tick(world, deltaTime)
+                if (!spawned) {
+                    spawned = true
+                    world.spawnEntity(child)
+                }
+            }
+        }
+
+        val scene = WorldScene()
+        scene.world.clearEntities()
+        scene.world.spawnEntity(spawner)
+
+        // Frame 1: spawner spawns child during tick -> child should be registered after iteration, 0 ticks yet
+        scene.update(0.05f)
+        assertEquals(0, childTickCount)
+        assertTrue(scene.world.entities.contains(child))
+
+        // Frame 2: child ticks once
+        scene.update(0.05f)
+        assertEquals(1, childTickCount)
+    }
+
+    // =========================================================================
+    // 5. Debug ItemDrop Spawn Integration
+    // =========================================================================
+
+    @Test
+    fun `spawnDebugItemDrop in world mode spawns ItemDropEntity ahead and above player`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val engine = TessellateEngine(context)
+        engine.setAppState(AppState.PLAYING)
+        engine.switchSceneMode(SceneMode.WORLD)
+        engine.uiRenderer.onSurfaceChanged(1920, 1080)
+
+        val scene = engine.worldScene
+        scene.player.posX = 24.5
+        scene.player.posY = 18.0
+        scene.player.posZ = 24.5
+        scene.player.yaw = 0f // Looking toward -Z
+        scene.player.pitch = 0f
+        engine.camera.setFirstPersonView(
+            scene.player.posX,
+            scene.player.eyeY,
+            scene.player.posZ,
+            scene.player.pitch,
+            scene.player.yaw
+        )
+        scene.world.clearEntities()
+
+        val drop = scene.spawnDebugItemDrop(engine.camera)
+
+        assertEquals(1, scene.world.entities.size)
+        assertTrue(scene.world.entities.first() === drop)
+        // Expected: ~3 blocks along -Z from (24.5, eyeY, 24.5), ~5 blocks up
+        assertEquals(24.5, drop.position.x, 1e-3)
+        assertEquals(scene.player.eyeY + 5.0, drop.position.y, 1e-3)
+        assertEquals(21.5, drop.position.z, 1e-3)
+    }
+
+    private fun clearColumnWorld(): World {
+        val world = World(chunksX = 3, chunksY = 2, chunksZ = 3)
+        for (x in 0 until world.sizeX) {
+            for (z in 0 until world.sizeZ) {
+                for (y in 0 until world.sizeY) {
+                    world.setBlock(x, y, z, BlockType.AIR)
+                }
+            }
+        }
+        return world
     }
 }

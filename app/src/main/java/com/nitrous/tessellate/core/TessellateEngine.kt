@@ -9,6 +9,12 @@ import android.view.ScaleGestureDetector
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import com.nitrous.tessellate.audio.AudioBackend
+import com.nitrous.tessellate.audio.AudioManager
+import com.nitrous.tessellate.audio.OboeAudioFramework
+import com.nitrous.tessellate.audio.SoundDecoder
+import com.nitrous.tessellate.audio.SoundRegistry
+import com.nitrous.tessellate.audio.WavSoundDecoder
 import com.nitrous.tessellate.command.CommandConsole
 import com.nitrous.tessellate.command.CommandResult
 import com.nitrous.tessellate.graphics.Camera3D
@@ -86,7 +92,8 @@ enum class LifecycleSaveReason {
 class TessellateEngine(
     private val context: Context,
     override val backend: GlesGraphicsBackend = GlesGraphicsBackend(),
-    private val autoInitialize: Boolean = true
+    private val autoInitialize: Boolean = true,
+    val audioBackend: AudioBackend = OboeAudioFramework(context)
 ) : IGraphicsRuntime, GLSurfaceView.Renderer {
 
     val appContext: Context
@@ -245,6 +252,20 @@ class TessellateEngine(
             )
         }
     )
+    val audioSoundRegistry = SoundRegistry(
+        decoder = SoundDecoder { path, bytes -> WavSoundDecoder.decode(path, bytes) },
+        rawAssetLoader = { path ->
+            try {
+                context.assets.open(path).use { it.readBytes() }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    )
+    val audioManager: AudioManager = AudioManager(
+        backend = audioBackend,
+        soundRegistry = audioSoundRegistry
+    )
     val uiRenderer: TexturedUiRenderer
 
     private var _luaModRuntime: LuaModRuntime? = null
@@ -362,6 +383,8 @@ class TessellateEngine(
                 updateStartupStage(StartupStage.MODS_INITIALIZING)
                 logcatReader.start()
                 memoryProfiler.sampleNow()
+                runCatching { audioManager.start() }
+                    .onFailure { Log.w(TAG, "AudioManager start failed; continuing silently", it) }
                 if (!safeModeConfig.enabled || !safeModeConfig.skipModsOnBoot) {
                     modRegistry.initializeAndLoadAll()
                     modsInitialized = true
@@ -553,6 +576,7 @@ class TessellateEngine(
             } else {
                 uiRenderer.invalidateHud()
             }
+            audioManager.setMasterVolume(sanitized.soundVolume)
         }
     }
 
@@ -1464,6 +1488,9 @@ class TessellateEngine(
                                     worldScene.updatePlayer(deltaSec, touchController, camera)
                                     worldScene.update(deltaSec)
                                 }
+                                audioManager.updateListenerPosition(
+                                    com.nitrous.tessellate.math.Vec3(camera.eyeX, camera.eyeY, camera.eyeZ)
+                                )
                                 worldScene.render(this)
                             }
                             SceneMode.SHOWCASE -> {
@@ -1733,6 +1760,7 @@ class TessellateEngine(
             uiRenderer.release()
             texturePipeline.release()
             backend.release()
+            audioManager.release()
             glSurfaceInitialized = false
             logcatReader.stop()
         }

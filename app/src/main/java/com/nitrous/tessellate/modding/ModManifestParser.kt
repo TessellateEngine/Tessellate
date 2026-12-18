@@ -296,6 +296,7 @@ object ModManifestParser {
         var version = "1.0.0"
         var author = "Unknown"
         var description = ""
+        var modType = ModType.CONTENT
         var icon: String? = null
         val links = LinkedHashMap<String, String>()
         val dependencies = mutableListOf<String>()
@@ -384,6 +385,7 @@ object ModManifestParser {
                         }
                     }
                     "description" -> description = rawVal.unquote().trim()
+                    "type", "mod_type" -> modType = ModType.fromWireName(rawVal.unquote().trim())
                     "icon", "icon_path", "logo", "logofile" -> {
                         val cleaned = rawVal.unquote().trim()
                         if (cleaned.isNotEmpty() && cleaned != "null" && cleaned != "~") {
@@ -497,6 +499,7 @@ object ModManifestParser {
             version = version.ifBlank { "1.0.0" },
             author = author.ifBlank { "Unknown" },
             description = description,
+            type = modType,
             links = links,
             dependencies = dependencies.distinct(),
             dependencyConstraints = constraints,
