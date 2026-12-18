@@ -161,16 +161,39 @@ class AndroidOboeStreamDriver(
             ?: 256
 
         val channels = 2
-        val minBytes = AudioTrack.getMinBufferSize(
-            queriedRate,
-            AudioFormat.CHANNEL_OUT_STEREO,
-            AudioFormat.ENCODING_PCM_FLOAT
-        ).coerceAtLeast(queriedFrames * channels * 4 * 2)
+        val defaultBytes = queriedFrames * channels * 4 * 2
+        val minBytes = try {
+            AudioTrack.getMinBufferSize(
+                queriedRate,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_FLOAT
+            )
+        } catch (_: Throwable) {
+            AudioTrack.ERROR_BAD_VALUE
+        }.let { raw ->
+            if (raw > 0) raw.coerceAtLeast(defaultBytes) else defaultBytes
+        }
 
-        val track = try {
-            createLowLatencyAudioTrack(queriedRate, minBytes)
+        var track: AudioTrack? = try {
+            createLowLatencyAudioTrack(queriedRate, minBytes)?.also { candidate ->
+                if (candidate.state != AudioTrack.STATE_INITIALIZED) {
+                    candidate.runCatching { release() }
+                }
+            }?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
         } catch (_: Throwable) {
             null
+        }
+        if (track != null) {
+            val started = try {
+                track.play()
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            if (!started) {
+                track.runCatching { release() }
+                track = null
+            }
         }
         audioTrack = track
 
@@ -194,7 +217,6 @@ class AndroidOboeStreamDriver(
         // Preallocated transfer block owned by callback thread (zero allocations in loop)
         val blockBuffer = FloatArray(queriedFrames * channels)
         running.set(true)
-        track?.runCatching { play() }
 
         val thread = Thread({
             try {
@@ -209,6 +231,7 @@ class AndroidOboeStreamDriver(
                 ((queriedFrames * 1000L) / queriedRate.coerceAtLeast(8000)).coerceIn(2L, 20L)
             }
             var fastWrites = 0
+            var hadSuccessfulWrite = false
             while (running.get() && !Thread.currentThread().isInterrupted) {
                 callback.onAudioReady(blockBuffer, queriedFrames)
                 val activeTrack = audioTrack
@@ -217,9 +240,22 @@ class AndroidOboeStreamDriver(
                         val t0 = System.nanoTime()
                         val written = activeTrack.write(blockBuffer, 0, blockBuffer.size, AudioTrack.WRITE_BLOCKING)
                         if (written < 0) {
-                            onDisconnected("AudioTrack write error: $written")
-                            break
+                            activeTrack.runCatching {
+                                pause()
+                                flush()
+                                release()
+                            }
+                            if (audioTrack === activeTrack) {
+                                audioTrack = null
+                            }
+                            if (hadSuccessfulWrite) {
+                                onDisconnected("AudioTrack write error: $written")
+                                break
+                            }
+                            Thread.sleep(sleepMs)
+                            continue
                         }
+                        hadSuccessfulWrite = true
                         val elapsedNs = System.nanoTime() - t0
                         if (isRobolectric || elapsedNs < 200_000L) {
                             fastWrites++
@@ -280,8 +316,12 @@ class AndroidOboeStreamDriver(
 
         val thread = activeThread
         activeThread = null
-        thread?.interrupt()
-        thread?.join(250L)
+        if (thread != null) {
+            thread.interrupt()
+            if (thread !== Thread.currentThread()) {
+                thread.join(250L)
+            }
+        }
 
         val track = audioTrack
         audioTrack = null
@@ -413,6 +453,9 @@ class OboeAudioFramework(
         private set
 
     val streamRecreationCount = AtomicInteger(0)
+    val disconnectRecoveryDisabled = AtomicBoolean(false)
+    private var consecutiveRapidDisconnects = 0
+    private var lastStreamOpenMs = 0L
     private val initialized = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
     private val lifecycleLock = Any()
@@ -437,6 +480,8 @@ class OboeAudioFramework(
     override fun initialize() {
         synchronized(lifecycleLock) {
             if (released.get() || initialized.get()) return
+            disconnectRecoveryDisabled.set(false)
+            consecutiveRapidDisconnects = 0
             openNewStreamLocked()
             initialized.set(true)
             startProducerLoopIfStandaloneLocked()
@@ -449,7 +494,20 @@ class OboeAudioFramework(
 
     fun onStreamDisconnected(reason: String = "disconnected") {
         synchronized(lifecycleLock) {
-            if (!initialized.get() || released.get()) return
+            if (!initialized.get() || released.get() || disconnectRecoveryDisabled.get()) return
+            val nowMs = System.nanoTime() / 1_000_000L
+            consecutiveRapidDisconnects = if ((nowMs - lastStreamOpenMs) <= RAPID_DISCONNECT_WINDOW_MS) {
+                consecutiveRapidDisconnects + 1
+            } else {
+                1
+            }
+            if (consecutiveRapidDisconnects > MAX_CONSECUTIVE_RAPID_DISCONNECTS) {
+                Log.w(TAG, "Oboe stream disconnected $consecutiveRapidDisconnects times rapidly ($reason); disabling stream recreation")
+                disconnectRecoveryDisabled.set(true)
+                currentSession?.let { old -> streamDriver.closeStream(old) }
+                currentSession = null
+                return
+            }
             Log.w(TAG, "Oboe stream disconnected ($reason); recreating stream...")
             currentSession?.let { old ->
                 streamDriver.closeStream(old)
@@ -553,6 +611,7 @@ class OboeAudioFramework(
         )
         activeCallback = callback
 
+        lastStreamOpenMs = System.nanoTime() / 1_000_000L
         val session = streamDriver.openStream(callback) { reason ->
             onStreamDisconnected(reason)
         }
@@ -603,5 +662,7 @@ class OboeAudioFramework(
 
     companion object {
         private const val TAG = "Tessellate.Oboe"
+        private const val RAPID_DISCONNECT_WINDOW_MS = 1000L
+        const val MAX_CONSECUTIVE_RAPID_DISCONNECTS = 3
     }
 }

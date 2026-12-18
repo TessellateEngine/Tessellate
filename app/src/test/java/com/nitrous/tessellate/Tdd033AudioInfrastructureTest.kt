@@ -1,4 +1,4 @@
-// Total tests in this file: 8
+// Total tests in this file: 9
 package com.nitrous.tessellate
 
 import android.content.Context
@@ -512,5 +512,24 @@ class Tdd033AudioInfrastructureTest {
         n.initialize()
         assertNotNull(n.getAudioCapabilities())
         n.release()
+    }
+
+    @Test
+    fun `OboeAudioFramework bounds consecutive rapid stream disconnects on headless audio HAL`() {
+        val fakeDriver = FakeOboeStreamDriver(driverAudioApi = OboeAudioApi.OPENSL_ES)
+        val oboe = OboeAudioFramework(context, streamDriver = fakeDriver)
+        oboe.initialize()
+        try {
+            repeat(OboeAudioFramework.MAX_CONSECUTIVE_RAPID_DISCONNECTS + 4) { idx ->
+                fakeDriver.simulateDisconnect("emulator_hal_error_$idx")
+            }
+            assertEquals(
+                OboeAudioFramework.MAX_CONSECUTIVE_RAPID_DISCONNECTS,
+                oboe.streamRecreationCount.get()
+            )
+            assertTrue(oboe.disconnectRecoveryDisabled.get())
+        } finally {
+            oboe.release()
+        }
     }
 }

@@ -1,4 +1,4 @@
-// Total tests in this file: 16
+// Total tests in this file: 17
 package com.nitrous.tessellate
 
 import android.content.Context
@@ -16,6 +16,7 @@ import com.nitrous.tessellate.graphics.PanoramaCapture
 import com.nitrous.tessellate.graphics.PanoramaCaptureResult
 import com.nitrous.tessellate.graphics.PanoramaFace
 import com.nitrous.tessellate.graphics.PanoramaStepOutcome
+import com.nitrous.tessellate.graphics.TessellateSurfaceView
 import com.nitrous.tessellate.registry.AndroidRegistryBootstrap
 import com.nitrous.tessellate.scene.VoxelMesh
 import com.nitrous.tessellate.settings.SystemSettingsActions
@@ -1599,5 +1600,53 @@ class Tdd032VaoLifecycleTest {
         assertTrue(backend.activeVaos.isEmpty())
         assertTrue(backend.activeBuffers.isEmpty())
         assertTrue(backend.activePrograms.isEmpty())
+    }
+
+    @Test
+    fun `TessellateSurfaceView provides ES2_BIT emulator EGL fallbacks and prioritizes ES3_ES2 configs`() {
+        val specs = TessellateSurfaceView.buildCandidateConfigSpecs()
+        assertTrue("Expected multi-tier EGL candidate specs", specs.size >= 4)
+
+        fun renderableTypeOf(spec: IntArray): Int? {
+            var i = 0
+            while (i + 1 < spec.size) {
+                if (spec[i] == javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE) {
+                    return spec[i + 1]
+                }
+                i += 2
+            }
+            return null
+        }
+
+        // Spec 0 tries ES3_BIT_KHR; Spec 1 falls back explicitly to ES2_BIT (not ES1 default!)
+        assertEquals(TessellateSurfaceView.EGL_OPENGL_ES3_BIT_KHR, renderableTypeOf(specs[0]))
+        assertEquals(TessellateSurfaceView.EGL_OPENGL_ES2_BIT, renderableTypeOf(specs[1]))
+
+        val es3Score = TessellateSurfaceView.scoreEglConfig(
+            surfaceType = TessellateSurfaceView.EGL_WINDOW_BIT,
+            renderableType = TessellateSurfaceView.EGL_OPENGL_ES3_BIT_KHR or TessellateSurfaceView.EGL_OPENGL_ES2_BIT,
+            depthSize = 24,
+            redSize = 8,
+            alphaSize = 8,
+            caveat = javax.microedition.khronos.egl.EGL10.EGL_NONE
+        )
+        val es2EmulatorScore = TessellateSurfaceView.scoreEglConfig(
+            surfaceType = TessellateSurfaceView.EGL_WINDOW_BIT,
+            renderableType = TessellateSurfaceView.EGL_OPENGL_ES2_BIT,
+            depthSize = 16,
+            redSize = 8,
+            alphaSize = 8,
+            caveat = javax.microedition.khronos.egl.EGL10.EGL_NONE
+        )
+        val es1OnlyScore = TessellateSurfaceView.scoreEglConfig(
+            surfaceType = TessellateSurfaceView.EGL_WINDOW_BIT,
+            renderableType = 0x0001,
+            depthSize = 16,
+            redSize = 8,
+            alphaSize = 8,
+            caveat = javax.microedition.khronos.egl.EGL10.EGL_NONE
+        )
+        assertTrue(es3Score > es2EmulatorScore)
+        assertTrue(es2EmulatorScore > es1OnlyScore)
     }
 }
