@@ -284,7 +284,7 @@ class ModRegistry(
     fun denyConsent(id: String): Boolean {
         val cleanId = id.trim()
         getMod(cleanId) ?: return false
-        consentStore.revokeConsent(cleanId)
+        consentStore.recordDenied(cleanId)
         synchronized(lock) {
             val idx = _mods.indexOfFirst { it.manifest.id == cleanId }
             if (idx >= 0) {

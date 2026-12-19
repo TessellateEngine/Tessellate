@@ -349,6 +349,15 @@ object VanillaSettingsRegistrar {
             engine.requestPanoramaCapture(com.nitrous.tessellate.graphics.PanoramaCapture.RES_2048)
         }
 
+        refs.registerAction(id = "Debug.runAudioBenchmark") {
+            try {
+                engine.requestAudioBenchmarkRecalibration()
+                ReferenceActionResult(true, "Audio benchmark consent prompt opened")
+            } catch (e: IllegalStateException) {
+                ReferenceActionResult(false, e.message ?: "Exit the world before running audio benchmark")
+            }
+        }
+
         // 3. Register Vanilla Settings Definitions (ONLY existing engine functionality)
         val defaults = GameSettings()
 
@@ -795,6 +804,20 @@ object VanillaSettingsRegistrar {
                 persist = false,
                 screen = SettingScreenTarget.DEBUG_OPTIONS,
                 order = 45
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_audio_benchmark",
+                label = "Audio Benchmark (Recalibrate)",
+                description = "Re-run Nitrous audio calibration (main menu only; requires consent)",
+                controlType = SettingControlType.BUTTON,
+                referenceId = "Debug.runAudioBenchmark",
+                categoryId = CAT_DEBUG_ACTIONS,
+                persist = false,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 50
             )
         )
 

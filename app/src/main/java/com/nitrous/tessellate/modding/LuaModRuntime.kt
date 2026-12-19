@@ -538,18 +538,26 @@ class LuaModRuntime(
 
     fun getModType(modId: String): ModType = modTypes[modId] ?: ModType.CONTENT
 
+    /**
+     * Runtime revocation is strictly forbidden (TDD-033.5 Part E3).
+     * Permissions cannot be revoked while the game is running; a restart is required.
+     */
     fun revokeCapability(modId: String, capability: String) {
-        val cleanCap = capability.trim()
-        if (cleanCap.isEmpty()) return
-        revokedCapabilitiesByMod
-            .computeIfAbsent(modId) { ConcurrentHashMap.newKeySet() }
-            .add(cleanCap)
+        Log.w(TAG, "Blocked runtime revocation of '$capability' for mod '$modId'; restart required.")
+        throw IllegalStateException(
+            "Runtime permission revocation is forbidden for '$modId' ('$capability'). Restart the game to change permissions."
+        )
     }
 
+    /**
+     * Runtime revocation is strictly forbidden (TDD-033.5 Part E3).
+     * Permissions cannot be revoked while the game is running; a restart is required.
+     */
     fun revokeAllCapabilities(modId: String) {
-        revokedCapabilitiesByMod
-            .computeIfAbsent(modId) { ConcurrentHashMap.newKeySet() }
-            .add(REVOKED_ALL_MARKER)
+        Log.w(TAG, "Blocked runtime revocation of all capabilities for mod '$modId'; restart required.")
+        throw IllegalStateException(
+            "Runtime permission revocation is forbidden for '$modId'. Restart the game to change permissions."
+        )
     }
 
     fun restoreCapabilities(modId: String, permissions: ModManifestPermissions) {
@@ -650,7 +658,19 @@ class LuaModRuntime(
                 audioManager = engine.audioManager,
                 hasCapability = { cap -> hasCapability(modId, cap) },
                 requireCapability = { cap -> requireCapability(modId, cap) },
-                requireEngineCapability = { cap -> requireEngineCapability(modId, cap) }
+                requireEngineCapability = { cap -> requireEngineCapability(modId, cap) },
+                moreAudioBudgetGrantsProvider = {
+                    modManifestPermissions[modId]?.effectiveMoreAudioBudgetGrants() ?: 0
+                },
+                runBudgeted = { budget, block ->
+                    val meter = globals.uraniumMeter
+                    meter.beginCallback(budget)
+                    try {
+                        block()
+                    } finally {
+                        meter.endCallback()
+                    }
+                }
             )
         )
         val tessTbl = buildTessellateApiTable(modId, scriptStateProvider)

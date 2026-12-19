@@ -46,7 +46,8 @@ data class ModManifestPermissions(
     val rawFlags: Map<String, Boolean> = emptyMap(),
     val capabilities: Set<String> = emptySet(),
     val reasons: Map<String, String> = emptyMap(),
-    val unknownCapabilities: Set<String> = emptySet()
+    val unknownCapabilities: Set<String> = emptySet(),
+    val moreAudioBudgetGrants: Int = 0
 ) {
     fun hasPermission(key: String): Boolean {
         val trimmed = key.trim()
@@ -62,6 +63,11 @@ data class ModManifestPermissions(
         val trimmed = capability.trim()
         if (!ModCapabilities.isKnownCapability(trimmed)) return false
         return capabilities.contains(trimmed)
+    }
+
+    fun effectiveMoreAudioBudgetGrants(): Int {
+        if (moreAudioBudgetGrants > 0) return moreAudioBudgetGrants
+        return if (hasCapability(ModCapabilities.AUDIO_MORE_BUDGET)) 1 else 0
     }
 
     fun reasonFor(capability: String): String? = reasons[capability.trim()]

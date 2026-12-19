@@ -106,6 +106,33 @@ class SoundRegistry(
             else -> throw IllegalArgumentException("Invalid 'duration' in sound registration '$canonicalId'.")
         }
 
+        val genre = if (parsed.containsKey("genre")) {
+            val gRaw = parsed["genre"] as? String
+                ?: throw IllegalArgumentException("Invalid 'genre' in sound registration '$canonicalId'.")
+            SoundGenre.fromWireName(gRaw)
+                ?: throw IllegalArgumentException("Unsupported audio genre '$gRaw'.")
+        } else {
+            SoundGenre.inferFromCategory(category)
+        }
+
+        val importance = when (val impVal = parsed["importance"]) {
+            null -> VoiceTieringSystem.DEFAULT_IMPORTANCE
+            is Number -> {
+                val f = impVal.toFloat()
+                if (!f.isFinite()) {
+                    throw IllegalArgumentException("'importance' must be finite.")
+                }
+                f.coerceIn(VoiceTieringSystem.MIN_IMPORTANCE, VoiceTieringSystem.MAX_IMPORTANCE)
+            }
+            else -> throw IllegalArgumentException("Invalid 'importance' in sound registration '$canonicalId'.")
+        }
+
+        val sumMixable = when (val smVal = parsed["sum_mixable"]) {
+            null -> true
+            is Boolean -> smVal
+            else -> throw IllegalArgumentException("Invalid 'sum_mixable' boolean in sound registration '$canonicalId'.")
+        }
+
         val decoded = decodeClip(rawFile, canonicalId)
         val duration = explicitDuration ?: decoded?.durationSeconds ?: 0.0
         val def = SoundDefinition(
@@ -115,7 +142,10 @@ class SoundRegistry(
             looping = looping,
             maxDistance = maxDistance,
             ownerModId = callingModId,
-            durationSeconds = duration
+            durationSeconds = duration,
+            genre = genre,
+            importance = importance,
+            sumMixable = sumMixable
         )
         definitions[canonicalId] = def
         if (decoded != null) {

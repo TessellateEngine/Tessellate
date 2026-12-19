@@ -448,10 +448,14 @@ class Tdd0325ModdingRuntimeExpansionTest {
         )
         assertFalse("Ultra + files.io must still respect mod directory boundary", otherModDenied.toboolean())
 
-        // Revoking Ultra-tier immediately restores protected-file denylist without restart
-        rt.revokeCapability("fs_probe", ModCapabilities.ULTRA_PROTECTED_FILES)
-        val afterRevoke = rt.evalInMod("fs_probe", "return pcall(function() io.open('granted.json', 'r') end)")
-        assertFalse("Revoking Ultra-tier must immediately re-block protected files", afterRevoke.toboolean())
+        // TDD-033.5 Part E3: runtime revocation is forbidden and throws IllegalStateException
+        var revokeThrew = false
+        try {
+            rt.revokeCapability("fs_probe", ModCapabilities.ULTRA_PROTECTED_FILES)
+        } catch (_: IllegalStateException) {
+            revokeThrew = true
+        }
+        assertTrue("Runtime revocation must be forbidden and throw IllegalStateException", revokeThrew)
         assertTrue(targetManifest.exists() && targetConsent.exists() && targetGranted.exists())
     }
 

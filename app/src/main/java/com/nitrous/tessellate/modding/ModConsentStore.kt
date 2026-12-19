@@ -73,22 +73,10 @@ class ModConsentStore(
         sessionOnlyGrants.remove(modId)
     }
 
-    fun revokeCapability(modId: String, capability: String) {
-        val cleanCap = capability.trim()
-        if (cleanCap.isEmpty()) return
-        revokedCapabilitiesByMod
-            .computeIfAbsent(modId) { ConcurrentHashMap.newKeySet() }
-            .add(cleanCap)
-        sessionOnlyGrants.remove(modId)
-        synchronized(lock) {
-            if (persistedHashes.remove(modId) != null) {
-                writeToDiskLocked()
-            }
-        }
-        onRevocationChanged?.invoke(modId, cleanCap)
-    }
-
-    fun revokeConsent(modId: String) {
+    /**
+     * Records denial of a **pending** consent prompt (mod was not yet granted/loaded).
+     */
+    fun recordDenied(modId: String) {
         revokedCapabilitiesByMod
             .computeIfAbsent(modId) { ConcurrentHashMap.newKeySet() }
             .add(ALL_MARKER)
@@ -98,7 +86,26 @@ class ModConsentStore(
                 writeToDiskLocked()
             }
         }
-        onRevocationChanged?.invoke(modId, null)
+    }
+
+    /**
+     * Runtime revocation is strictly forbidden (TDD-033.5 Part E3).
+     * Permissions may only be changed across a game restart.
+     */
+    fun revokeCapability(modId: String, capability: String) {
+        throw IllegalStateException(
+            "Runtime permission revocation is forbidden for '$modId' ('$capability'). Restart the game to change permissions."
+        )
+    }
+
+    /**
+     * Runtime revocation is strictly forbidden (TDD-033.5 Part E3).
+     * Permissions may only be changed across a game restart.
+     */
+    fun revokeConsent(modId: String) {
+        throw IllegalStateException(
+            "Runtime permission revocation is forbidden for '$modId'. Restart the game to change permissions."
+        )
     }
 
     fun reload() {

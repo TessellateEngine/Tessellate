@@ -1,11 +1,17 @@
 package com.nitrous.tessellate.modding
 
+import com.nitrous.tessellate.audio.AtcOverrideMode
 import com.nitrous.tessellate.audio.AudioManager
 import com.nitrous.tessellate.audio.HandleOwnershipDeniedException
+import com.nitrous.tessellate.audio.MixerExtensionBudgetExceededException
+import com.nitrous.tessellate.audio.MixerExtensionMode
+import com.nitrous.tessellate.audio.MixerExtensionProcessor
 import com.nitrous.tessellate.audio.SoundCategory
 import com.nitrous.tessellate.audio.SoundHandle
 import com.nitrous.tessellate.audio.VoiceSnapshot
 import com.nitrous.tessellate.math.Vec3
+import org.luaj.vm2.BudgetExceededLuaError
+import org.luaj.vm2.LuaClosure
 import org.luaj.vm2.LuaError
 import org.luaj.vm2.LuaTable
 import org.luaj.vm2.LuaValue
@@ -54,11 +60,17 @@ object LuaAudioApi {
         audioManager: AudioManager,
         hasCapability: (String) -> Boolean,
         requireCapability: (String) -> Unit,
-        requireEngineCapability: (String) -> Unit
+        requireEngineCapability: (String) -> Unit,
+        moreAudioBudgetGrantsProvider: () -> Int = {
+            if (hasCapability(ModCapabilities.AUDIO_MORE_BUDGET)) 1 else 0
+        },
+        runBudgeted: (budget: Int, block: () -> LuaValue) -> LuaValue = { _, block -> block() }
     ): LuaTable {
         val table = LuaTable()
 
-        fun crossModAllowed(): Boolean = hasCapability(ModCapabilities.AUDIO_CROSS_MOD)
+        // Part E1: Separate Lower Humiliation cross-mod permissions (do NOT imply each other)
+        fun crossModAllowed(): Boolean = hasCapability(ModCapabilities.AUDIO_CROSS_MOD_DISFIGURE)
+        fun canSeeOtherMods(): Boolean = hasCapability(ModCapabilities.AUDIO_CROSS_MOD_SEE)
 
         fun <T> runOwnershipGuarded(block: () -> T): T {
             return try {
@@ -349,7 +361,11 @@ object LuaAudioApi {
 
         table.set("getAllActiveSounds", object : ZeroArgFunction() {
             override fun call(): LuaValue {
-                requireCapability(ModCapabilities.AUDIO_CROSS_MOD)
+                if (!canSeeOtherMods()) {
+                    throw PermissionDeniedLuaError(
+                        "Permission Denied: ${ModCapabilities.AUDIO_CROSS_MOD_SEE} required."
+                    )
+                }
                 val list = audioManager.getAllActiveSounds()
                 return voiceListToLuaTable(list, includeModId = true)
             }
@@ -441,10 +457,17 @@ object LuaAudioApi {
         table.set("getATCState", object : ZeroArgFunction() {
             override fun call(): LuaValue {
                 requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE)
+                val st = audioManager.getATCState()
                 val out = LuaTable()
-                out.set("enabled", LuaValue.FALSE)
-                out.set("implemented", LuaValue.FALSE)
-                out.set("status", LuaValue.valueOf("not implemented"))
+                out.set("enabled", LuaValue.valueOf(st.enabled))
+                out.set("implemented", LuaValue.valueOf(st.implemented))
+                out.set("status", LuaValue.valueOf(st.status))
+                out.set("cullRatio", LuaValue.valueOf(st.cullRatio.toDouble()))
+                out.set("restoreRatio", LuaValue.valueOf(st.restoreRatio.toDouble()))
+                out.set("engineFloorEnabled", LuaValue.valueOf(st.engineFloorEnabled))
+                out.set("engineFloorRatio", LuaValue.valueOf(st.engineFloorRatio.toDouble()))
+                out.set("culledCount", LuaValue.valueOf(st.culledCount))
+                out.set("protectedCount", LuaValue.valueOf(st.protectedCount))
                 return out
             }
         })
@@ -452,9 +475,13 @@ object LuaAudioApi {
         table.set("getATCThresholds", object : ZeroArgFunction() {
             override fun call(): LuaValue {
                 requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE)
+                val t = audioManager.getATCThresholds()
                 val out = LuaTable()
-                out.set("implemented", LuaValue.FALSE)
-                out.set("status", LuaValue.valueOf("not implemented"))
+                out.set("implemented", LuaValue.TRUE)
+                out.set("cullRatio", LuaValue.valueOf(t.cullRatio.toDouble()))
+                out.set("restoreRatio", LuaValue.valueOf(t.restoreRatio.toDouble()))
+                out.set("engineFloorEnabled", LuaValue.valueOf(t.engineFloorEnabled))
+                out.set("engineFloorRatio", LuaValue.valueOf(t.engineFloorRatio.toDouble()))
                 return out
             }
         })
@@ -509,17 +536,47 @@ object LuaAudioApi {
         })
 
         // Tier 1 (configure)
-        table.set("setATCThresholds", object : VarArgFunction() {
-            override fun invoke(args: Varargs): Varargs {
+        table.set("setATCThresholds", object : OneArgFunction() {
+            override fun call(arg: LuaValue): LuaValue {
                 requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_CONFIGURE)
-                return LuaValue.varargsOf(arrayOf(LuaValue.FALSE, LuaValue.valueOf("not implemented")))
+                val tbl = arg.checktable()
+                val cur = audioManager.getATCThresholds()
+                val cull = if (!tbl.get("cullRatio").isnil()) optFiniteFloat(tbl.get("cullRatio"), cur.cullRatio, "cullRatio") else cur.cullRatio
+                val restore = if (!tbl.get("restoreRatio").isnil()) optFiniteFloat(tbl.get("restoreRatio"), cur.restoreRatio, "restoreRatio") else cur.restoreRatio
+                val floorEnabled = if (!tbl.get("engineFloorEnabled").isnil()) tbl.get("engineFloorEnabled").checkboolean() else cur.engineFloorEnabled
+                val floorRatio = if (!tbl.get("engineFloorRatio").isnil()) optFiniteFloat(tbl.get("engineFloorRatio"), cur.engineFloorRatio, "engineFloorRatio") else cur.engineFloorRatio
+                val updated = runOwnershipGuarded {
+                    audioManager.setATCThresholds(
+                        cullRatio = cull,
+                        restoreRatio = restore,
+                        engineFloorEnabled = floorEnabled,
+                        engineFloorRatio = floorRatio,
+                        hasGlobalDisablePermission = hasCapability(ModCapabilities.AUDIO_DISABLE_ATC_GLOBAL)
+                    )
+                }
+                val out = LuaTable()
+                out.set("cullRatio", LuaValue.valueOf(updated.cullRatio.toDouble()))
+                out.set("restoreRatio", LuaValue.valueOf(updated.restoreRatio.toDouble()))
+                out.set("engineFloorEnabled", LuaValue.valueOf(updated.engineFloorEnabled))
+                out.set("engineFloorRatio", LuaValue.valueOf(updated.engineFloorRatio.toDouble()))
+                return out
             }
         })
 
-        table.set("setATCEnabled", object : VarArgFunction() {
-            override fun invoke(args: Varargs): Varargs {
-                requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_CONFIGURE)
-                return LuaValue.varargsOf(arrayOf(LuaValue.FALSE, LuaValue.valueOf("not implemented")))
+        // TDD-033.5 Part A3:
+        // - audio.setATCEnabled(true) is ALWAYS allowed (safe operation).
+        // - audio.setATCEnabled(false) requires Upper Humiliation permission strictly at this API boundary.
+        table.set("setATCEnabled", object : OneArgFunction() {
+            override fun call(arg: LuaValue): LuaValue {
+                val enabled = arg.checkboolean()
+                val hasGlobalDisable = hasCapability(ModCapabilities.AUDIO_DISABLE_ATC_GLOBAL)
+                val updated = runOwnershipGuarded {
+                    audioManager.setATCEnabled(
+                        enabled = enabled,
+                        hasGlobalDisablePermission = hasGlobalDisable
+                    )
+                }
+                return LuaValue.valueOf(updated)
             }
         })
 
@@ -556,26 +613,196 @@ object LuaAudioApi {
             }
         })
 
-        // Tier 2 (override) — stubs in 033
-        table.set("setATCOverride", object : VarArgFunction() {
-            override fun invoke(args: Varargs): Varargs {
-                requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OVERRIDE)
-                return LuaValue.varargsOf(arrayOf(LuaValue.FALSE, LuaValue.valueOf("not implemented")))
+        // Tier 2 (override):
+        // - "protected" strictly requires `audio.nullifyATC`
+        // - "force_cull" and "automatic" allowed with `engine.audio.atc.override` (or own voice w/ audio.nullifyATC)
+        table.set("setATCOverride", object : TwoArgFunction() {
+            override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue {
+                val hasNullifyAtc = hasCapability(ModCapabilities.AUDIO_NULLIFY_ATC)
+                val hasEnginePerm = hasCapability(ModCapabilities.ENGINE_AUDIO_ATC_OVERRIDE)
+                if (!hasNullifyAtc && !hasEnginePerm) {
+                    throw PermissionDeniedLuaError(
+                        "Permission Denied: ${ModCapabilities.AUDIO_NULLIFY_ATC} or ${ModCapabilities.ENGINE_AUDIO_ATC_OVERRIDE} required."
+                    )
+                }
+                val handle = parseHandle(arg1)
+                val modeRaw = arg2.checkjstring()
+                val mode = AtcOverrideMode.fromWireName(modeRaw)
+                    ?: throw LuaError("Invalid ATC override mode '$modeRaw'. Expected 'automatic', 'protected', or 'force_cull'.")
+
+                if (mode == AtcOverrideMode.PROTECTED && !hasNullifyAtc) {
+                    throw PermissionDeniedLuaError(
+                        "Permission Denied: ${ModCapabilities.AUDIO_NULLIFY_ATC} required for 'protected' ATC override."
+                    )
+                }
+                if (mode != AtcOverrideMode.PROTECTED && !hasEnginePerm && !hasNullifyAtc) {
+                    requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OVERRIDE)
+                }
+
+                val ok = runOwnershipGuarded {
+                    audioManager.setATCOverride(
+                        handle = handle,
+                        mode = mode,
+                        callingModId = modId,
+                        allowCrossMod = crossModAllowed() || hasEnginePerm
+                    )
+                }
+                return LuaValue.valueOf(ok)
             }
         })
 
-        table.set("clearATCOverride", object : VarArgFunction() {
-            override fun invoke(args: Varargs): Varargs {
-                requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OVERRIDE)
-                return LuaValue.varargsOf(arrayOf(LuaValue.FALSE, LuaValue.valueOf("not implemented")))
+        table.set("clearATCOverride", object : OneArgFunction() {
+            override fun call(arg: LuaValue): LuaValue {
+                val hasContentPerm = hasCapability(ModCapabilities.AUDIO_NULLIFY_ATC)
+                val hasEnginePerm = hasCapability(ModCapabilities.ENGINE_AUDIO_ATC_OVERRIDE)
+                if (!hasContentPerm && !hasEnginePerm) {
+                    throw PermissionDeniedLuaError(
+                        "Permission Denied: ${ModCapabilities.AUDIO_NULLIFY_ATC} required."
+                    )
+                }
+                if (!hasContentPerm && hasEnginePerm) {
+                    requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OVERRIDE)
+                }
+                val handle = parseHandle(arg)
+                val cleared = runOwnershipGuarded {
+                    audioManager.clearATCOverride(
+                        handle = handle,
+                        callingModId = modId,
+                        allowCrossMod = crossModAllowed() || hasEnginePerm
+                    )
+                }
+                return LuaValue.valueOf(cleared)
             }
         })
 
-        // Tier 3 (extend) — stub in 033
+        // Tier 3 (extend): MN-real per-block (default, 100 blocks/sec) & per-sample (Upper Humiliation)
         table.set("registerMixerExtension", object : VarArgFunction() {
             override fun invoke(args: Varargs): Varargs {
                 requireEngineCapability(ModCapabilities.ENGINE_AUDIO_MIXER_EXTENSION)
-                return LuaValue.varargsOf(arrayOf(LuaValue.FALSE, LuaValue.valueOf("not implemented")))
+                val extTable = args.checktable(1)
+                val extId = extTable.get("id").optjstring("$modId:mixer_ext").trim()
+                val rawMode = extTable.get("mode").optjstring("block")
+                val mode = MixerExtensionMode.fromWireName(rawMode)
+                    ?: throw LuaError("Invalid mixer extension mode '$rawMode'. Expected 'block' or 'sample'.")
+
+                if (mode == MixerExtensionMode.PER_SAMPLE && !hasCapability(ModCapabilities.AUDIO_PER_SAMPLE_LUA)) {
+                    throw PermissionDeniedLuaError(
+                        "Permission Denied: ${ModCapabilities.AUDIO_PER_SAMPLE_LUA} required for per-sample Lua mixer extensions."
+                    )
+                }
+
+                val processFn = extTable.get("process")
+                if (!processFn.isfunction()) {
+                    throw LuaError("audio.registerMixerExtension: 'process' function is required.")
+                }
+
+                // Appendix A4: explicit state table declared at creation and persisted live across blocks.
+                // `state = nil` -> stateless (receives `nil` at runtime).
+                val stateVal = extTable.get("state")
+                val stateTable: LuaTable? = when {
+                    stateVal.istable() -> stateVal.checktable()
+                    stateVal.isnil() -> null
+                    else -> throw LuaError("audio.registerMixerExtension: 'state' must be a table if provided.")
+                }
+                val runtimeStateArg: LuaValue = stateTable ?: LuaValue.NIL
+                val expectsSelf = processFn is LuaClosure && processFn.p.numparams >= 6
+
+                val grants = moreAudioBudgetGrantsProvider().coerceAtLeast(0)
+                val bufferProxy = FloatArrayLuaUserdata(FloatArray(0), 0)
+
+                val processor = object : MixerExtensionProcessor {
+                    override fun processBlock(
+                        buffer: FloatArray,
+                        frameCount: Int,
+                        channels: Int,
+                        sampleRate: Int,
+                        mode: MixerExtensionMode,
+                        instructionBudget: Int
+                    ) {
+                        val totalSamples = (frameCount * channels).coerceAtMost(buffer.size)
+                        bufferProxy.rebind(buffer, totalSamples)
+                        val lvChannels = LuaValue.valueOf(channels)
+                        val lvSampleRate = LuaValue.valueOf(sampleRate)
+                        try {
+                            if (mode == MixerExtensionMode.PER_BLOCK) {
+                                val lvFrames = LuaValue.valueOf(frameCount)
+                                val callArgs = if (expectsSelf) {
+                                    arrayOf(extTable, bufferProxy, lvFrames, lvChannels, lvSampleRate, runtimeStateArg)
+                                } else {
+                                    arrayOf(bufferProxy, lvFrames, lvChannels, lvSampleRate, runtimeStateArg)
+                                }
+                                runBudgeted(instructionBudget) {
+                                    processFn.invoke(LuaValue.varargsOf(callArgs)).arg1()
+                                }
+                            } else {
+                                // Per-sample mode: 500 base (+ moreAudioBudget stack) instructions PER SAMPLE
+                                for (i in 0 until totalSamples) {
+                                    val lvSample = LuaValue.valueOf(buffer[i].toDouble())
+                                    val lvIndex = LuaValue.valueOf(i + 1)
+                                    val callArgs = if (expectsSelf) {
+                                        arrayOf(extTable, lvSample, lvIndex, lvChannels, lvSampleRate, runtimeStateArg)
+                                    } else {
+                                        arrayOf(lvSample, lvIndex, lvChannels, lvSampleRate, runtimeStateArg)
+                                    }
+                                    val outVal = runBudgeted(instructionBudget) {
+                                        processFn.invoke(LuaValue.varargsOf(callArgs)).arg1()
+                                    }
+                                    if (outVal.isnumber()) {
+                                        val d = outVal.todouble()
+                                        buffer[i] = if (d.isFinite()) d.toFloat() else 0.0f
+                                    }
+                                }
+                            }
+                        } catch (e: BudgetExceededLuaError) {
+                            throw MixerExtensionBudgetExceededException()
+                        }
+                    }
+
+                    override fun getStateKeys(): List<String> {
+                        return stateTable?.keys()?.map { it.tojstring() }?.sorted() ?: emptyList()
+                    }
+                }
+
+                val registered = audioManager.registerMixerExtension(
+                    id = extId,
+                    ownerModId = modId,
+                    mode = mode,
+                    moreAudioBudgetGrants = grants,
+                    processor = processor
+                )
+
+                val out = LuaTable()
+                out.set("ok", LuaValue.TRUE)
+                out.set("id", LuaValue.valueOf(registered.id))
+                out.set("mode", LuaValue.valueOf(registered.mode.wireName))
+                out.set("instructionBudget", LuaValue.valueOf(registered.instructionBudget))
+                out.set("state", runtimeStateArg)
+                return out
+            }
+        })
+
+        table.set("getMixerExtensions", object : ZeroArgFunction() {
+            override fun call(): LuaValue {
+                requireEngineCapability(ModCapabilities.ENGINE_AUDIO_MIXER_EXTENSION)
+                val out = LuaTable()
+                val snaps = audioManager.getMixerExtensions()
+                for ((idx, s) in snaps.withIndex()) {
+                    val row = LuaTable()
+                    row.set("id", LuaValue.valueOf(s.id))
+                    row.set("modId", LuaValue.valueOf(s.ownerModId))
+                    row.set("mode", LuaValue.valueOf(s.mode.wireName))
+                    row.set("instructionBudget", LuaValue.valueOf(s.instructionBudget))
+                    row.set("enabled", LuaValue.valueOf(s.enabled))
+                    row.set("blocksProcessed", LuaValue.valueOf(s.blocksProcessed.toDouble()))
+                    row.set("disabledReason", s.disabledReason?.let { LuaValue.valueOf(it) } ?: LuaValue.NIL)
+                    val keysTbl = LuaTable()
+                    for ((kIdx, k) in s.stateKeys.withIndex()) {
+                        keysTbl.set(kIdx + 1, LuaValue.valueOf(k))
+                    }
+                    row.set("stateKeys", keysTbl)
+                    out.set(idx + 1, row)
+                }
+                return out
             }
         })
 
@@ -623,6 +850,26 @@ object LuaAudioApi {
                 row.set("position", LuaValue.NIL)
             }
             row.set("volume", LuaValue.valueOf(v.volume.toDouble()))
+            row.set("vOriginal", LuaValue.valueOf(v.volume.toDouble()))
+            row.set("vEffective", LuaValue.valueOf(v.vEffective.toDouble()))
+            row.set("distanceAttenuation", LuaValue.valueOf(v.distanceAttenuation.toDouble()))
+            row.set("occlusionAttenuation", LuaValue.valueOf(v.occlusionAttenuation.toDouble()))
+            row.set("pan", LuaValue.valueOf(v.stereoPan.toDouble()))
+            row.set("reverbZone", LuaValue.valueOf(v.reverbZone.wireName))
+            row.set("sampleRateTier", LuaValue.valueOf(v.sampleRateTier))
+            row.set("sampleRateTierHz", LuaValue.valueOf(v.sampleRateTierHz))
+            row.set("culled", LuaValue.valueOf(v.isCulledByAtc))
+            row.set("atcOverride", LuaValue.valueOf(v.atcOverrideMode.wireName))
+            row.set("boost", LuaValue.valueOf(v.boost.toDouble()))
+            row.set("genre", LuaValue.valueOf(v.genre.wireName))
+            row.set("importance", LuaValue.valueOf(v.importance.toDouble()))
+            row.set("sumMixable", LuaValue.valueOf(v.sumMixable))
+            row.set("voiceTier", LuaValue.valueOf(v.voiceTier.level))
+            row.set("priority", LuaValue.valueOf(v.priorityScore.toDouble()))
+            row.set("weightW", LuaValue.valueOf(v.weightW.toDouble()))
+            row.set("sumMixed", LuaValue.valueOf(v.isSumMixed))
+            row.set("sumMixGroupId", LuaValue.valueOf(v.sumMixGroupId.toDouble()))
+            row.set("protectedPriority", LuaValue.valueOf(v.isProtectedPriority))
             if (includeModId) {
                 row.set("modId", LuaValue.valueOf(v.handle.ownerModId))
             }

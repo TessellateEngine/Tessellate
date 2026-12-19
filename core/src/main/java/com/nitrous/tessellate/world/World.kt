@@ -139,6 +139,9 @@ class World private constructor(
     val lightQueue: LightEngine
         get() = lightEngine
 
+    @Volatile
+    var onBlockChangedListener: ((Long, Long, Long, BlockType, BlockType) -> Unit)? = null
+
     private val streamExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable !is CancellationException) {
             LOGGER.log(Level.WARNING, "World chunk streaming failed safely", throwable)
@@ -371,6 +374,7 @@ class World private constructor(
 
         if (changed) {
             lightEngine.onBlockChanged(this, wx, wy, wz, oldBlock, type)
+            onBlockChangedListener?.invoke(wx, wy, wz, oldBlock, type)
 
             if (lx == 0) getChunk(cx - 1L, cy, cz)?.markDirty()
             if (lx == Chunk.MASK) getChunk(cx + 1L, cy, cz)?.markDirty()

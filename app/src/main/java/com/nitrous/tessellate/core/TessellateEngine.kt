@@ -266,6 +266,45 @@ class TessellateEngine(
         backend = audioBackend,
         soundRegistry = audioSoundRegistry
     )
+
+    @Volatile
+    var isAudioBenchmarkPaused: Boolean = false
+        private set
+
+    private val audioPrefs by lazy {
+        context.getSharedPreferences(AUDIO_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    val audioBenchmarkController: com.nitrous.tessellate.audio.AudioBenchmarkController by lazy {
+        val alreadyOffered = audioPrefs.getBoolean(KEY_FIRST_LAUNCH_BENCHMARK_OFFERED, false)
+        com.nitrous.tessellate.audio.AudioBenchmarkController(
+            audioManager = audioManager,
+            onPauseGameplayChanged = { shouldPause ->
+                isAudioBenchmarkPaused = shouldPause
+                if (currentAppState == AppState.PLAYING) {
+                    setPaused(shouldPause)
+                }
+            },
+            onFirstLaunchOfferPersisted = {
+                audioPrefs.edit().putBoolean(KEY_FIRST_LAUNCH_BENCHMARK_OFFERED, true).apply()
+            },
+            initialFirstLaunchOffered = alreadyOffered
+        )
+    }
+
+    fun isInActiveWorld(): Boolean {
+        return (!worldScene.world.isDestroyed && worldScene.currentSession != null) ||
+            currentAppState == AppState.PLAYING
+    }
+
+    /**
+     * Requests a manual audio benchmark recalibration from Debug Settings.
+     * Strictly throws [IllegalStateException] while inside an active world.
+     */
+    fun requestAudioBenchmarkRecalibration() {
+        audioBenchmarkController.requestRecalibration(inWorld = isInActiveWorld())
+    }
+
     val uiRenderer: TexturedUiRenderer
 
     private var _luaModRuntime: LuaModRuntime? = null
@@ -292,10 +331,12 @@ class TessellateEngine(
         _luaModRuntime = LuaModRuntime(this, settingsRegistry)
         worldScene.onTickListener = { dt ->
             checkpointSavedSinceLastActivity = false
+            audioManager.onGameTick()
             luaModRuntimeOrNull()?.dispatchTick(dt)
         }
         worldScene.onBlockBrokenListener = { x, y, z, id ->
             checkpointSavedSinceLastActivity = false
+            audioManager.onBlockChanged(x.toInt(), y.toInt(), z.toInt())
             luaModRuntimeOrNull()?.dispatchBlockBroken(x, y, z, id)
         }
         worldScene.onPlayerInteractListener = { x, y, z, face, item ->
@@ -306,11 +347,15 @@ class TessellateEngine(
             luaModRuntimeOrNull()?.saveAllScratchpads()
         }
         worldScene.onWorldOpenedListener = { worldId ->
+            attachSpatialAudioWorldBindings()
+            audioManager.onWorldGeometryChanged()
             luaModRuntimeOrNull()?.onWorldOpened(worldId)
         }
         worldScene.onWorldClosedListener = {
+            audioManager.onWorldGeometryChanged()
             luaModRuntimeOrNull()?.onWorldClosed()
         }
+        attachSpatialAudioWorldBindings()
         modRegistry = ModRegistry(context, _luaModRuntime)
         uiRenderer = TexturedUiRenderer(context, this, backend, autoLoadDiskResources = autoInitialize)
         modRegistry.onRestartStateChanged = {
@@ -1488,8 +1533,13 @@ class TessellateEngine(
                                     worldScene.updatePlayer(deltaSec, touchController, camera)
                                     worldScene.update(deltaSec)
                                 }
-                                audioManager.updateListenerPosition(
-                                    com.nitrous.tessellate.math.Vec3(camera.eyeX, camera.eyeY, camera.eyeZ)
+                                audioManager.updateListenerTransform(
+                                    position = com.nitrous.tessellate.math.Vec3(camera.eyeX, camera.eyeY, camera.eyeZ),
+                                    forward = com.nitrous.tessellate.math.Vec3(
+                                        camera.forwardX.toDouble(),
+                                        camera.forwardY.toDouble(),
+                                        camera.forwardZ.toDouble()
+                                    )
                                 )
                                 worldScene.render(this)
                             }
@@ -1766,7 +1816,67 @@ class TessellateEngine(
         }
     }
 
+    private fun attachSpatialAudioWorldBindings() {
+        val world = worldScene.world
+        world.onBlockChangedListener = { wx, wy, wz, _, _ ->
+            audioManager.onBlockChanged(wx.toInt(), wy.toInt(), wz.toInt())
+        }
+        audioManager.occlusionSystem.blockShapeResolver = com.nitrous.tessellate.audio.BlockShapeResolver { wx, wy, wz ->
+            val block = world.getBlock(wx, wy, wz)
+            when {
+                block.isAir || block.isCrossModel || !block.isSolid -> com.nitrous.tessellate.audio.BlockShapeDescriptor.AIR
+                block.model.contains("stair", ignoreCase = true) -> com.nitrous.tessellate.audio.BlockShapeDescriptor.STAIRS
+                block.model.contains("slab", ignoreCase = true) -> com.nitrous.tessellate.audio.BlockShapeDescriptor.SLAB
+                block.isOpaque -> com.nitrous.tessellate.audio.BlockShapeDescriptor.FULL
+                else -> com.nitrous.tessellate.audio.BlockShapeDescriptor(
+                    kind = com.nitrous.tessellate.audio.BlockShapeKind.CUSTOM,
+                    baseOcclusion = if (block.isTransparent) 0.25f else 0.75f
+                )
+            }
+        }
+        audioManager.spatialAudioSystem.reverbGeometryProbe = com.nitrous.tessellate.audio.ReverbGeometryProbe { cx, cy, cz ->
+            val baseX = cx * 16 + 8
+            val baseY = (cy * 16 + 8).coerceIn(0, (world.sizeY - 1).coerceAtLeast(0))
+            val baseZ = cz * 16 + 8
+            var roofHits = 0
+            var roofSamples = 0
+            for (dz in -4..4 step 4) {
+                for (dx in -4..4 step 4) {
+                    roofSamples++
+                    for (dy in 1..10) {
+                        val b = world.getBlock(baseX + dx, baseY + dy, baseZ + dz)
+                        if (b.isOpaque) {
+                            roofHits++
+                            break
+                        }
+                    }
+                }
+            }
+            var wallHits = 0
+            val wallOffsets = arrayOf(intArrayOf(4, 0), intArrayOf(-4, 0), intArrayOf(0, 4), intArrayOf(0, -4))
+            for (off in wallOffsets) {
+                if (world.getBlock(baseX + off[0], baseY, baseZ + off[1]).isOpaque ||
+                    world.getBlock(baseX + off[0], baseY + 1, baseZ + off[1]).isOpaque
+                ) {
+                    wallHits++
+                }
+            }
+            val roofCoverage = roofHits.toFloat() / roofSamples.coerceAtLeast(1).toFloat()
+            val wallCoverage = wallHits.toFloat() / wallOffsets.size.toFloat()
+            val skyExposure = (1.0f - roofCoverage).coerceIn(0.0f, 1.0f)
+            val isNaturalTerrain = world.getBlock(baseX, (baseY + 2).coerceAtMost(world.sizeY - 1), baseZ).identifier.path.contains("stone")
+            com.nitrous.tessellate.audio.ReverbGeometrySample(
+                roofCoverage = roofCoverage,
+                wallCoverage = wallCoverage,
+                skyExposure = skyExposure,
+                isNaturalTerrain = isNaturalTerrain
+            )
+        }
+    }
+
     companion object {
         private const val TAG = "Tessellate.Engine"
+        const val AUDIO_PREFS_NAME = "tessellate_audio_prefs"
+        const val KEY_FIRST_LAUNCH_BENCHMARK_OFFERED = "mn_benchmark_first_launch_offered"
     }
 }

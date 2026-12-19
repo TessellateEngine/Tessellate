@@ -393,13 +393,15 @@ class Tdd033AudioInfrastructureTest {
         assertEquals(1, mixerCfg.get("channels").toint())
         assertFalse(mixerCfg.get("softClip").toboolean())
 
-        // Deferred 033.5 stubs report not implemented / false
+        // TDD-033.5 Part A + E: ATC & Tier 3 mixer extensions are implemented
         val atcState = rt.evalInMod("example.audio_overhaul", "return audio.getATCState()").checktable()
-        assertFalse(atcState.get("implemented").toboolean())
-        assertEquals("not implemented", atcState.get("status").tojstring())
-        assertFalse(rt.evalInMod("example.audio_overhaul", "local ok = audio.setATCEnabled(true); return ok").toboolean())
-        assertFalse(rt.evalInMod("example.audio_overhaul", "local ok = audio.setATCOverride(1, 'force'); return ok").toboolean())
-        assertFalse(rt.evalInMod("example.audio_overhaul", "local ok = audio.registerMixerExtension(function() end); return ok").toboolean())
+        assertTrue(atcState.get("implemented").toboolean())
+        assertTrue(atcState.get("enabled").toboolean())
+        assertEquals("enabled", atcState.get("status").tojstring())
+        assertTrue(rt.evalInMod("example.audio_overhaul", "local ok = audio.setATCEnabled(true); return ok").toboolean())
+        assertTrue(rt.evalInMod("example.audio_overhaul", "local ok = audio.setATCOverride(1, 'force_cull'); return ok").toboolean())
+        assertTrue(rt.evalInMod("example.audio_overhaul", "local ok = audio.clearATCOverride(1); return ok").toboolean())
+        assertTrue(rt.evalInMod("example.audio_overhaul", "return audio.registerMixerExtension({ id = 'smoke', process = function() end }).ok").toboolean())
     }
 
     @Test
@@ -450,8 +452,11 @@ class Tdd033AudioInfrastructureTest {
             assertTrue(e.message!!.contains("handle does not belong to this mod"))
         }
 
-        // Mod with humiliation-tier cross-mod permission CAN query all and stop other mod's handle
-        val adminCaps = basicAudioCaps + ModCapabilities.AUDIO_CROSS_MOD
+        // Mod with separate Lower Humiliation Disfigure + See permissions CAN query all and stop other mod's handle
+        val adminCaps = basicAudioCaps + setOf(
+            ModCapabilities.AUDIO_CROSS_MOD_DISFIGURE,
+            ModCapabilities.AUDIO_CROSS_MOD_SEE
+        )
         rt.loadMod("mod_murderer", "local ok = true", manifestPermissions = ModManifestPermissions(capabilities = adminCaps))
 
         val allTbl = rt.evalInMod("mod_murderer", "return audio.getAllActiveSounds()").checktable()

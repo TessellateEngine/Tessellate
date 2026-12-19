@@ -22,13 +22,78 @@ class ActiveVoice(
     initialPosition: Vec3?,
     initialVolume: Float,
     initialPitch: Float,
-    initialLooping: Boolean
+    initialLooping: Boolean,
+    val genre: SoundGenre = SoundGenre.inferFromCategory(category),
+    val importance: Float = VoiceTieringSystem.DEFAULT_IMPORTANCE,
+    val sumMixable: Boolean = true
 ) {
     @Volatile
     var position: Vec3? = initialPosition?.copyVector()
 
     @Volatile
     var volume: Float = initialVolume.coerceIn(0.0f, 1.0f)
+
+    /** Separate boost multiplier so [volume] (`V_original`) is never stored above `1.0f`. */
+    @Volatile
+    var boost: Float = 1.0f
+
+    /** Effective audible volume: `V_original * A_distance * A_occlusion`. Never conflated with [volume] or [sampleRateTier]. */
+    @Volatile
+    var vEffective: Float = initialVolume.coerceIn(0.0f, 1.0f)
+
+    @Volatile
+    var distanceAttenuation: Float = 1.0f
+
+    @Volatile
+    var occlusionAttenuation: Float = 1.0f
+
+    @Volatile
+    var stereoPan: Float = 0.0f
+
+    @Volatile
+    var reverbZone: ReverbZone = ReverbZone.OPEN_SKY
+
+    /** Adaptive processing quality tier index (TDD-033.5 Part C); kept distinct from volume fields. */
+    @Volatile
+    var sampleRateTier: Int = 0
+
+    @Volatile
+    var activeSampleRateTier: SampleRateTier = SampleRateTier.TIER_48K
+
+    @Volatile
+    var pendingSampleRateTier: SampleRateTier? = null
+
+    @Volatile
+    var hasInitializedSampleRateTier: Boolean = false
+
+    /** Separate anti-aliasing low-pass filter states per channel (never coupled to interpolation method). */
+    val antiAliasFilterL: AntiAliasLowPassFilter = AntiAliasLowPassFilter()
+    val antiAliasFilterR: AntiAliasLowPassFilter = AntiAliasLowPassFilter()
+
+    @Volatile
+    var isCulledByAtc: Boolean = false
+
+    @Volatile
+    var atcOverrideMode: AtcOverrideMode = AtcOverrideMode.NONE
+
+    @Volatile
+    var voiceTier: VoiceTier = VoiceTier.TIER_0
+
+    @Volatile
+    var priorityScore: Float = 0.0f
+
+    @Volatile
+    var weightW: Float = 1.0f
+
+    @Volatile
+    var isSumMixed: Boolean = false
+
+    @Volatile
+    var sumMixGroupId: Long = 0L
+
+    @Volatile
+    var isProtectedPriority: Boolean = isMusic || genre.isProtectedByDefault ||
+        importance >= VoiceTieringSystem.PROTECTED_IMPORTANCE_THRESHOLD
 
     @Volatile
     var pitch: Float = initialPitch.coerceIn(0.5f, 2.0f)
@@ -77,13 +142,15 @@ class VoiceManager(
     fun updateHardwareMaxVoices(maxVoices: Int) {
         val clamped = maxVoices.coerceAtLeast(1)
         hardwareMaxVoices = clamped
-        if (voiceBudget > clamped) {
-            voiceBudget = clamped
+        val cap = minOf(clamped, MAX_ENGINE_VOICE_BUDGET_CAP)
+        if (voiceBudget > cap) {
+            voiceBudget = cap
         }
     }
 
     fun setVoiceBudget(requestedMaxVoices: Int): VoiceBudgetConfig {
-        val clamped = requestedMaxVoices.coerceIn(1, hardwareMaxVoices)
+        val effectiveCap = minOf(hardwareMaxVoices, MAX_ENGINE_VOICE_BUDGET_CAP).coerceAtLeast(1)
+        val clamped = requestedMaxVoices.coerceIn(1, effectiveCap)
         voiceBudget = clamped
         return VoiceBudgetConfig(maxVoices = clamped, hardwareMaxVoices = hardwareMaxVoices)
     }
@@ -92,11 +159,18 @@ class VoiceManager(
         return VoiceBudgetConfig(maxVoices = voiceBudget, hardwareMaxVoices = hardwareMaxVoices)
     }
 
+    companion object {
+        const val MAX_ENGINE_VOICE_BUDGET_CAP = 512
+    }
+
     fun allocateHandle(ownerModId: String): SoundHandle {
         val id = nextHandleId.getAndIncrement()
         handleOwners[id] = ownerModId
         return SoundHandle(id = id, ownerModId = ownerModId)
     }
+
+    @Volatile
+    var priorityReserveCount: Int = VoiceTieringSystem.DEFAULT_PRIORITY_RESERVE
 
     fun spawnVoice(
         event: SoundEvent,
@@ -120,16 +194,48 @@ class VoiceManager(
             hasActiveMusicFlag.set(true)
         }
 
-        // Enforce voice budget cap in TDD-033 (no priority tiering yet; drop oldest non-music voice if full)
-        while (voices.size >= voiceBudget) {
-            val victimKey = voices.entries
-                .filter { !it.value.isMusic }
-                .minByOrNull { it.key }
-                ?.key ?: voices.keys.minOrNull()
-            if (victimKey != null) {
+        val safeImportance = event.importance.coerceIn(
+            VoiceTieringSystem.MIN_IMPORTANCE,
+            VoiceTieringSystem.MAX_IMPORTANCE
+        )
+        val incomingProtected = isMusic ||
+            event.genre.isProtectedByDefault ||
+            safeImportance >= VoiceTieringSystem.PROTECTED_IMPORTANCE_THRESHOLD
+
+        val effectiveReserve = if (voiceBudget <= 1 || priorityReserveCount <= 0) {
+            0
+        } else {
+            minOf(priorityReserveCount, (voiceBudget - 1).coerceAtLeast(0))
+        }
+        val ordinaryCap = (voiceBudget - effectiveReserve).coerceAtLeast(1)
+
+        // Enforce TDD-033.5 Part B2 priority reserve:
+        // Ordinary low-priority voices may ONLY consume up to (voiceBudget - reserve).
+        // Protected UI/gameplay voices can consume the full voiceBudget (stealing lowest-priority ordinary first).
+        if (!incomingProtected) {
+            while (countOrdinaryVoices() >= ordinaryCap || voices.size >= voiceBudget) {
+                val victimKey = voices.entries
+                    .filter { !it.value.isProtectedPriority && !it.value.isMusic }
+                    .minWithOrNull(compareBy<Map.Entry<Long, ActiveVoice>> { it.value.priorityScore }.thenBy { it.key })
+                    ?.key ?: break
                 voices.remove(victimKey)?.isPlaying = false
-            } else {
-                break
+            }
+        } else {
+            while (voices.size >= voiceBudget) {
+                val victimKey = voices.entries
+                    .filter { !it.value.isProtectedPriority && !it.value.isMusic }
+                    .minWithOrNull(compareBy<Map.Entry<Long, ActiveVoice>> { it.value.priorityScore }.thenBy { it.key })
+                    ?.key
+                    ?: voices.entries
+                        .filter { !it.value.isMusic }
+                        .minWithOrNull(compareBy<Map.Entry<Long, ActiveVoice>> { it.value.priorityScore }.thenBy { it.key })
+                        ?.key
+                    ?: voices.keys.minOrNull()
+                if (victimKey != null) {
+                    voices.remove(victimKey)?.isPlaying = false
+                } else {
+                    break
+                }
             }
         }
 
@@ -144,10 +250,25 @@ class VoiceManager(
             initialPosition = event.position,
             initialVolume = event.volume,
             initialPitch = event.pitch,
-            initialLooping = event.looping
+            initialLooping = event.looping,
+            genre = event.genre,
+            importance = safeImportance,
+            sumMixable = event.sumMixable
         )
+        voice.isProtectedPriority = incomingProtected
+        voice.priorityScore = voice.vEffective * (voice.genre.basePriority * voice.importance)
         voices[handle.id] = voice
         return handle
+    }
+
+    private fun countOrdinaryVoices(): Int {
+        var count = 0
+        for (v in voices.values) {
+            if (v.isPlaying && !v.isProtectedPriority && !v.isMusic) {
+                count++
+            }
+        }
+        return count
     }
 
     fun verifyHandleOwnership(
@@ -282,34 +403,49 @@ class VoiceManager(
         return voices.values
             .filter { it.isPlaying && it.handle.ownerModId == modId }
             .sortedBy { it.handle.id }
-            .map { v ->
-                VoiceSnapshot(
-                    handle = v.handle,
-                    soundId = v.soundId,
-                    position = v.position?.copyVector(),
-                    volume = v.volume,
-                    pitch = v.pitch,
-                    looping = v.looping,
-                    category = v.category
-                )
-            }
+            .map { v -> toSnapshot(v) }
     }
 
     fun getAllActiveVoices(): List<VoiceSnapshot> {
         return voices.values
             .filter { it.isPlaying }
             .sortedBy { it.handle.id }
-            .map { v ->
-                VoiceSnapshot(
-                    handle = v.handle,
-                    soundId = v.soundId,
-                    position = v.position?.copyVector(),
-                    volume = v.volume,
-                    pitch = v.pitch,
-                    looping = v.looping,
-                    category = v.category
-                )
-            }
+            .map { v -> toSnapshot(v) }
+    }
+
+    fun getVoice(handleId: Long): ActiveVoice? = voices[handleId]
+
+    fun getActiveVoicesRaw(): List<ActiveVoice> = voices.values.filter { it.isPlaying }
+
+    private fun toSnapshot(v: ActiveVoice): VoiceSnapshot {
+        return VoiceSnapshot(
+            handle = v.handle,
+            soundId = v.soundId,
+            position = v.position?.copyVector(),
+            volume = v.volume,
+            pitch = v.pitch,
+            looping = v.looping,
+            category = v.category,
+            vEffective = v.vEffective,
+            distanceAttenuation = v.distanceAttenuation,
+            occlusionAttenuation = v.occlusionAttenuation,
+            stereoPan = v.stereoPan,
+            reverbZone = v.reverbZone,
+            sampleRateTier = v.sampleRateTier,
+            sampleRateTierHz = v.activeSampleRateTier.sampleRateHz,
+            isCulledByAtc = v.isCulledByAtc,
+            atcOverrideMode = v.atcOverrideMode,
+            boost = v.boost,
+            genre = v.genre,
+            importance = v.importance,
+            sumMixable = v.sumMixable,
+            voiceTier = v.voiceTier,
+            priorityScore = v.priorityScore,
+            weightW = v.weightW,
+            isSumMixed = v.isSumMixed,
+            sumMixGroupId = v.sumMixGroupId,
+            isProtectedPriority = v.isProtectedPriority
+        )
     }
 
     fun getAllocationSnapshot(): VoiceAllocationSnapshot {

@@ -27,6 +27,8 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.content.res.ResourcesCompat
+import com.nitrous.tessellate.audio.AudioBenchmarkController
+import com.nitrous.tessellate.audio.AudioBenchmarkOverlayController
 import com.nitrous.tessellate.core.AppState
 import com.nitrous.tessellate.graphics.TessellateSurfaceView
 import com.nitrous.tessellate.ui.CreateWorldField
@@ -69,6 +71,8 @@ class MainActivity : ComponentActivity() {
         private set
 
     lateinit var watchdogOverlay: WatchdogOverlayController
+        private set
+    lateinit var audioBenchmarkOverlay: AudioBenchmarkOverlayController
         private set
     lateinit var startupWatchdog: StartupWatchdog
         private set
@@ -118,6 +122,18 @@ class MainActivity : ComponentActivity() {
             onActionClicked = { issue, action -> handleWatchdogAction(issue, action) },
             diagnosticsProvider = { startupWatchdog.generateDiagnosticsReport() },
             onRestartNormalClicked = { handleRestartNormallyFromSafeMode() }
+        )
+        audioBenchmarkOverlay = AudioBenchmarkOverlayController(
+            context = this,
+            rootContainer = rootContainer,
+            pixelTypeface = resolvePixelTypeface(),
+            pixelBoldTypeface = resolvePixelTypeface(Typeface.BOLD),
+            onProceedClicked = { glView.engine.audioBenchmarkController.proceedWithConsent() },
+            onDeclineClicked = { glView.engine.audioBenchmarkController.declineConsent() },
+            onToggleRawNumbers = { glView.engine.audioBenchmarkController.toggleRawNumbers() },
+            onToggleChange = { key, accepted -> glView.engine.audioBenchmarkController.setChangeAccepted(key, accepted) },
+            onApplyClicked = { glView.engine.audioBenchmarkController.acceptProposalAndApply() },
+            onDismissResultsClicked = { glView.engine.audioBenchmarkController.dismissProposal() }
         )
         setContentView(rootContainer)
 
@@ -179,9 +195,20 @@ class MainActivity : ComponentActivity() {
                 watchdogOverlay.updateSafeModeBanner(config)
             }
         }
+        glView.engine.audioBenchmarkController.onStateChanged = { benchState ->
+            runOnUiThread {
+                audioBenchmarkOverlay.render(benchState)
+                refreshBackCallbackEnabled()
+            }
+        }
         glView.engine.onFirstFrameRendered = {
             runOnUiThread {
                 startupWatchdog.notifyFirstFrameRendered()
+                if (!watchdogOverlay.isVisible && glView.engine.currentAppState == AppState.MENU) {
+                    glView.engine.audioBenchmarkController.maybeOfferFirstLaunch(
+                        inWorld = glView.engine.isInActiveWorld()
+                    )
+                }
             }
         }
         glView.engine.onStartupFailure = { error ->
@@ -876,8 +903,9 @@ class MainActivity : ComponentActivity() {
         if (!::backPressedCallback.isInitialized) return
         val engine = surfaceView?.engine
         val watchdogOpen = ::watchdogOverlay.isInitialized && watchdogOverlay.isVisible
+        val benchmarkOpen = ::audioBenchmarkOverlay.isInitialized && audioBenchmarkOverlay.isVisible
         val consoleOpen = ::consoleOverlayContainer.isInitialized && consoleOverlayContainer.visibility == View.VISIBLE
-        backPressedCallback.isEnabled = watchdogOpen || consoleOpen || (engine != null && engine.currentAppState != AppState.MENU)
+        backPressedCallback.isEnabled = watchdogOpen || benchmarkOpen || consoleOpen || (engine != null && engine.currentAppState != AppState.MENU)
     }
 
     private fun handleBackNavigation(callback: OnBackPressedCallback) {
@@ -888,6 +916,17 @@ class MainActivity : ComponentActivity() {
                 return
             }
             closeAppFromWatchdog()
+            return
+        }
+        if (::audioBenchmarkOverlay.isInitialized && audioBenchmarkOverlay.isVisible) {
+            val engine = surfaceView?.engine
+            when (audioBenchmarkOverlay.currentState) {
+                is AudioBenchmarkController.UiState.AwaitingConsent -> engine?.audioBenchmarkController?.declineConsent()
+                is AudioBenchmarkController.UiState.ReviewingResults -> engine?.audioBenchmarkController?.dismissProposal()
+                is AudioBenchmarkController.UiState.Running -> Unit // Wait for background benchmark to finish
+                is AudioBenchmarkController.UiState.Idle -> Unit
+            }
+            refreshBackCallbackEnabled()
             return
         }
         val engine = surfaceView?.engine

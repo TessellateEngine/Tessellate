@@ -18,7 +18,13 @@ data class ModConsentItemSnapshot(
     val tier: ConsentTier,
     val description: String,
     val warningText: String?,
-    val modReason: String? = null
+    val modReason: String? = null,
+    val shortName: String = capability,
+    val isLowerHumiliation: Boolean = false,
+    val isUpperHumiliation: Boolean = false,
+    val isEnginePermission: Boolean = false,
+    val isExpanded: Boolean = false,
+    val helpButton: UiButton? = null
 )
 
 /**
@@ -134,6 +140,8 @@ class ModsScreen(
     @Volatile
     var selectedModId: String? = null
         private set
+
+    private val expandedConsentCapabilities = LinkedHashSet<String>()
 
     @Volatile
     var statusBannerText: String? = null
@@ -410,24 +418,49 @@ class ModsScreen(
                 val modalT = (h - modalH) * 0.5f
                 val modalRect = RectF(modalL, modalT, modalL + modalW, modalT + modalH)
 
+                val modalContentLeft = modalRect.left + 24f
+                val modalContentW = (modalRect.width() - 48f).coerceAtLeast(160f)
+                var rowPreviewY = modalRect.top + 52f
                 val items = cMod.manifest.permissions.capabilities.sorted().map { cap ->
                     val desc = ModCapabilities.describe(cap)
+                    val isExpanded = expandedConsentCapabilities.contains(cap)
+                    val helpBtn = UiButton(
+                        id = MenuButtonId.MODS_DYNAMIC,
+                        label = "?",
+                        enabled = true,
+                        actionKey = "consent_toggle_help:$cap"
+                    ).apply {
+                        rect.set(
+                            modalContentLeft + modalContentW - 48f,
+                            rowPreviewY,
+                            modalContentLeft + modalContentW,
+                            rowPreviewY + 48f
+                        )
+                    }
+                    rowPreviewY += if (isExpanded) 86f else 54f
                     ModConsentItemSnapshot(
                         capability = cap,
                         tier = desc.tier,
                         description = desc.description,
                         warningText = desc.warningText,
-                        modReason = cMod.manifest.permissions.reasonFor(cap)
+                        modReason = cMod.manifest.permissions.reasonFor(cap),
+                        shortName = desc.shortName,
+                        isLowerHumiliation = desc.isLowerHumiliation,
+                        isUpperHumiliation = desc.isUpperHumiliation,
+                        isEnginePermission = desc.isEnginePermission,
+                        isExpanded = isExpanded,
+                        helpButton = helpBtn
                     )
                 }
                 val hasUltraTier = items.any { it.tier == ConsentTier.ULTRA }
+                val hasUpperTier = items.any { it.isUpperHumiliation }
 
                 val btnW = 180f
                 val btnH = 50f
                 val btnY = modalRect.bottom - pad - btnH
                 val allowBtn = UiButton(
                     id = MenuButtonId.MODS_DYNAMIC,
-                    label = "Allow",
+                    label = if (hasUpperTier) "[ GRANT ]" else "Allow",
                     enabled = true,
                     actionKey = "consent_allow:${cMod.manifest.id}"
                 ).apply {
@@ -435,7 +468,7 @@ class ModsScreen(
                 }
                 val denyBtn = UiButton(
                     id = MenuButtonId.MODS_DYNAMIC,
-                    label = "Deny",
+                    label = if (hasUpperTier) "[ DENY ]" else "Deny",
                     enabled = true,
                     actionKey = "consent_deny:${cMod.manifest.id}"
                 ).apply {
@@ -457,7 +490,13 @@ class ModsScreen(
         }
 
         val effectiveInteractive = if (modalSnapshot != null) {
-            listOf(modalSnapshot.allowButton, modalSnapshot.denyButton)
+            buildList {
+                add(modalSnapshot.allowButton)
+                add(modalSnapshot.denyButton)
+                for (item in modalSnapshot.items) {
+                    item.helpButton?.let { add(it) }
+                }
+            }
         } else {
             interactive.toList()
         }
@@ -673,11 +712,22 @@ class ModsScreen(
                 }
                 true
             }
+            key.startsWith("consent_toggle_help:") -> {
+                val cap = key.removePrefix("consent_toggle_help:")
+                synchronized(layoutLock) {
+                    if (!expandedConsentCapabilities.add(cap)) {
+                        expandedConsentCapabilities.remove(cap)
+                    }
+                    rebuildLayoutLocked()
+                }
+                true
+            }
             key.startsWith("consent_allow:") -> {
                 val id = key.removePrefix("consent_allow:")
                 engine.modRegistry.grantConsent(id)
                 synchronized(layoutLock) {
                     activeConsentModId = null
+                    expandedConsentCapabilities.clear()
                     statusBannerText = "Allowed permissions for $id"
                     rebuildLayoutLocked()
                 }
@@ -688,6 +738,7 @@ class ModsScreen(
                 engine.modRegistry.denyConsent(id)
                 synchronized(layoutLock) {
                     activeConsentModId = null
+                    expandedConsentCapabilities.clear()
                     statusBannerText = "Denied permissions for $id"
                     rebuildLayoutLocked()
                 }
@@ -1106,9 +1157,9 @@ class ModsScreen(
             val contentBottomLimit = modal.allowButton.rect.top - 10f
             val idLineH = fontRenderer.measureHeight(1)
 
-            // 3b. Prominent Red Ultra-tier Warning Banner
+            // 3b. Prominent Red Demon King (Ultra) tier Warning Banner
             if (modal.hasUltraTier) {
-                val ultraWarnText = "RED WARNING [ULTRA TIER]: Protected mod-security files (Permissions.json, manifest.yml, granted.json, consent.json) become accessible!"
+                val ultraWarnText = "RED WARNING [DEMON KING / ULTRA TIER]: Protected mod-security files (Permissions.json, manifest.yml, granted.json, consent.json) become accessible!"
                 val warnLines = wrapText(ultraWarnText, contentMaxW - 20f, 1, fontRenderer)
                 val warnBoxH = (warnLines.size * (idLineH + 3f) + 12f).coerceAtLeast(30f)
                 drawQuadFn(contentLeft, itemY, contentMaxW, warnBoxH, 0.52f, 0.05f, 0.06f, 0.96f)
@@ -1131,73 +1182,162 @@ class ModsScreen(
                 itemY += warnBoxH + 10f
             }
 
-            // 4. Capability rows (always render full unwrapped identifier, tier, description, warning, and untrusted mod reason)
+            // 4. Capability rows (TDD-033.5 Part E3):
+            // - Short readable name by default; "?" reveals full identifier + short description
+            // - Lower vs Upper Humiliation distinct colors; Upper gets dark-red shimmer accent
+            // - Engine permissions get yellow/black diagonal stripes (slanted left, moving right slowly)
+            // - Genre and importance are NEVER shown in consent UI
+            val animPhaseSec = (System.nanoTime() / 1_000_000_000.0)
+            val upperShimmer = (0.5 + 0.5 * kotlin.math.sin(animPhaseSec * 3.8)).toFloat()
+            val stripeOffset = ((animPhaseSec * 18.0) % 24.0).toFloat()
+
             for (item in modal.items) {
-                if (itemY + idLineH * 2f > contentBottomLimit) break
-                val (r, g, b) = when (item.tier) {
-                    ConsentTier.ULTRA -> Triple(1.0f, 0.16f, 0.16f)
-                    ConsentTier.DANGER -> Triple(1.0f, 0.38f, 0.28f)
-                    ConsentTier.WARNING -> Triple(1.0f, 0.88f, 0.25f)
-                    ConsentTier.NORMAL -> Triple(0.85f, 0.90f, 0.86f)
-                }
-                val tierPrefix = when (item.tier) {
-                    ConsentTier.ULTRA -> "[ULTRA RED ALERT] "
-                    ConsentTier.DANGER -> "[DANGER] "
-                    ConsentTier.WARNING -> "[WARNING] "
-                    ConsentTier.NORMAL -> "[NORMAL] "
-                }
-                val capLines = wrapIdentifierOrText("$tierPrefix${item.capability}", contentMaxW, 1, fontRenderer)
-                for (cLine in capLines) {
-                    if (itemY + idLineH > contentBottomLimit) break
-                    fontRenderer.drawText(
-                        shader = shader,
-                        orthoMatrix = orthoMatrix,
-                        quadVaoId = quadVaoId,
-                        text = cLine,
-                        x = contentLeft,
-                        y = itemY,
-                        scale = 1,
-                        r = r, g = g, b = b, a = 1f,
-                        shadow = true
-                    )
-                    itemY += idLineH + 2f
+                if (itemY + 48f > contentBottomLimit) break
+                val rowLeft = contentLeft
+                val rowW = contentMaxW
+                val headerH = 48f
+
+                val (r, g, b) = when {
+                    item.tier == ConsentTier.ULTRA -> Triple(1.0f, 0.16f, 0.16f)
+                    item.isUpperHumiliation -> Triple(0.82f + 0.18f * upperShimmer, 0.10f + 0.12f * upperShimmer, 0.12f + 0.08f * upperShimmer)
+                    item.isLowerHumiliation -> Triple(1.0f, 0.58f, 0.22f)
+                    item.isEnginePermission -> Triple(1.0f, 0.88f, 0.18f)
+                    item.tier == ConsentTier.WARNING -> Triple(1.0f, 0.88f, 0.25f)
+                    else -> Triple(0.85f, 0.90f, 0.86f)
                 }
 
-                val detailText = buildString {
-                    append(item.description)
-                    if (!item.warningText.isNullOrBlank()) {
-                        append(" Warning: ").append(item.warningText)
+                // Background accents per tier
+                when {
+                    item.isUpperHumiliation -> {
+                        // Dark-red shimmering accent
+                        drawQuadFn(rowLeft, itemY, rowW, headerH, 0.28f + 0.16f * upperShimmer, 0.03f, 0.04f, 0.92f)
+                        drawOutlineFn(rowLeft, itemY, rowW, headerH, 2f, r, g, b, 1f)
+                    }
+                    item.isEnginePermission -> {
+                        // Slow yellow/black diagonal stripes slanted left while moving right
+                        drawQuadFn(rowLeft, itemY, rowW, headerH, 0.06f, 0.06f, 0.06f, 0.94f)
+                        val stripePeriod = 24f
+                        val bandW = 10f
+                        var sx = rowLeft - stripePeriod + stripeOffset
+                        while (sx < rowLeft + rowW) {
+                            val clampedX = sx.coerceAtLeast(rowLeft)
+                            val clampedRight = (sx + bandW).coerceAtMost(rowLeft + rowW)
+                            if (clampedRight > clampedX) {
+                                // Stepped left-slanted stripe bar (moving right with stripeOffset)
+                                val topW = (clampedRight - clampedX)
+                                drawQuadFn(clampedX, itemY, topW, headerH * 0.34f, 0.92f, 0.78f, 0.08f, 0.55f)
+                                val midX = (clampedX + 4f).coerceAtMost(rowLeft + rowW)
+                                val midW = (clampedRight + 4f).coerceAtMost(rowLeft + rowW) - midX
+                                if (midW > 0f) drawQuadFn(midX, itemY + headerH * 0.33f, midW, headerH * 0.34f, 0.92f, 0.78f, 0.08f, 0.55f)
+                                val botX = (clampedX + 8f).coerceAtMost(rowLeft + rowW)
+                                val botW = (clampedRight + 8f).coerceAtMost(rowLeft + rowW) - botX
+                                if (botW > 0f) drawQuadFn(botX, itemY + headerH * 0.66f, botW, headerH * 0.34f, 0.92f, 0.78f, 0.08f, 0.55f)
+                            }
+                            sx += stripePeriod
+                        }
+                        drawOutlineFn(rowLeft, itemY, rowW, headerH, 2f, 0.96f, 0.82f, 0.14f, 1f)
+                    }
+                    item.isLowerHumiliation -> {
+                        drawQuadFn(rowLeft, itemY, rowW, headerH, 0.24f, 0.12f, 0.04f, 0.82f)
+                        drawOutlineFn(rowLeft, itemY, rowW, headerH, 1f, 0.95f, 0.55f, 0.22f, 0.95f)
                     }
                 }
-                for (dLine in wrapText(detailText, contentMaxW - 14f, 1, fontRenderer)) {
-                    if (itemY + idLineH > contentBottomLimit) break
-                    fontRenderer.drawText(
-                        shader = shader,
-                        orthoMatrix = orthoMatrix,
-                        quadVaoId = quadVaoId,
-                        text = dLine,
-                        x = contentLeft + 14f,
-                        y = itemY,
-                        scale = 1,
-                        r = (r * 0.92f).coerceIn(0.65f, 1f),
-                        g = (g * 0.92f).coerceIn(0.65f, 1f),
-                        b = (b * 0.92f).coerceIn(0.65f, 1f),
-                        a = 1f,
-                        shadow = true
-                    )
-                    itemY += idLineH + 2f
+
+                val tierPrefix = when {
+                    item.tier == ConsentTier.ULTRA -> "[DEMON KING] "
+                    item.isUpperHumiliation -> "[UPPER] "
+                    item.isLowerHumiliation -> "[LOWER] "
+                    item.isEnginePermission -> "[ENGINE] "
+                    item.tier == ConsentTier.WARNING -> "[WARNING] "
+                    else -> "[NORMAL] "
                 }
 
+                // Short readable name by default
+                val headerText = "$tierPrefix${item.shortName}"
+                fontRenderer.drawText(
+                    shader = shader,
+                    orthoMatrix = orthoMatrix,
+                    quadVaoId = quadVaoId,
+                    text = truncateToWidth(headerText, rowW - 60f, 1, fontRenderer),
+                    x = rowLeft + 8f,
+                    y = itemY + (headerH - idLineH) * 0.5f,
+                    scale = 1,
+                    r = r, g = g, b = b, a = 1f,
+                    shadow = true
+                )
+
+                // "?" toggle button (48x48 minimum touch target)
+                item.helpButton?.let { hBtn ->
+                    hBtn.rect.set(rowLeft + rowW - 48f, itemY, rowLeft + rowW, itemY + 48f)
+                    drawButtonFn(hBtn, 1)
+                }
+                itemY += headerH + 4f
+
+                // Expanded details when "?" tapped (full identifier + short description)
+                if (item.isExpanded) {
+                    val idLines = wrapIdentifierOrText("ID: ${item.capability}", contentMaxW - 16f, 1, fontRenderer)
+                    for (cLine in idLines) {
+                        if (itemY + idLineH > contentBottomLimit) break
+                        fontRenderer.drawText(
+                            shader = shader,
+                            orthoMatrix = orthoMatrix,
+                            quadVaoId = quadVaoId,
+                            text = cLine,
+                            x = contentLeft + 10f,
+                            y = itemY,
+                            scale = 1,
+                            r = r, g = g, b = b, a = 1f,
+                            shadow = true
+                        )
+                        itemY += idLineH + 2f
+                    }
+                    for (dLine in wrapText(item.description, contentMaxW - 16f, 1, fontRenderer)) {
+                        if (itemY + idLineH > contentBottomLimit) break
+                        fontRenderer.drawText(
+                            shader = shader,
+                            orthoMatrix = orthoMatrix,
+                            quadVaoId = quadVaoId,
+                            text = dLine,
+                            x = contentLeft + 10f,
+                            y = itemY,
+                            scale = 1,
+                            r = 0.86f, g = 0.90f, b = 0.94f, a = 1f,
+                            shadow = true
+                        )
+                        itemY += idLineH + 2f
+                    }
+                }
+
+                // Exact warnings for Upper Humiliation / Ultra always remain visible
+                if (!item.warningText.isNullOrBlank() && (item.isUpperHumiliation || item.tier == ConsentTier.ULTRA || item.isExpanded)) {
+                    for (wLine in wrapText(item.warningText, contentMaxW - 16f, 1, fontRenderer)) {
+                        if (itemY + idLineH > contentBottomLimit) break
+                        fontRenderer.drawText(
+                            shader = shader,
+                            orthoMatrix = orthoMatrix,
+                            quadVaoId = quadVaoId,
+                            text = wLine,
+                            x = contentLeft + 10f,
+                            y = itemY,
+                            scale = 1,
+                            r = r, g = (g * 0.95f).coerceAtLeast(0.45f), b = (b * 0.95f).coerceAtLeast(0.45f), a = 1f,
+                            shadow = true
+                        )
+                        itemY += idLineH + 2f
+                    }
+                }
+
+                // Mod-provided reason (optional, clearly marked untrusted)
                 if (!item.modReason.isNullOrBlank()) {
                     val reasonLabel = "Mod reason (untrusted): ${item.modReason}"
-                    for (rLine in wrapText(reasonLabel, contentMaxW - 14f, 1, fontRenderer)) {
+                    for (rLine in wrapText(reasonLabel, contentMaxW - 16f, 1, fontRenderer)) {
                         if (itemY + idLineH > contentBottomLimit) break
                         fontRenderer.drawText(
                             shader = shader,
                             orthoMatrix = orthoMatrix,
                             quadVaoId = quadVaoId,
                             text = rLine,
-                            x = contentLeft + 14f,
+                            x = contentLeft + 10f,
                             y = itemY,
                             scale = 1,
                             r = 0.72f, g = 0.86f, b = 0.96f, a = 1f,

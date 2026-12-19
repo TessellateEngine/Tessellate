@@ -34,7 +34,10 @@ data class SoundEvent(
     val volume: Float,             // 0.0 to 1.0
     val pitch: Float,              // 0.5 to 2.0
     val looping: Boolean,
-    val category: SoundCategory    // MUSIC, SFX, VOICE, AMBIENT
+    val category: SoundCategory,   // MUSIC, SFX, VOICE, AMBIENT
+    val genre: SoundGenre = SoundGenre.inferFromCategory(category),
+    val importance: Float = VoiceTieringSystem.DEFAULT_IMPORTANCE,
+    val sumMixable: Boolean = true
 )
 
 data class SoundHandle(val id: Long, val ownerModId: String) {
@@ -60,7 +63,10 @@ data class SoundDefinition(
     val looping: Boolean = false,
     val maxDistance: Float = 16.0f,
     val ownerModId: String? = null,
-    val durationSeconds: Double = 0.0
+    val durationSeconds: Double = 0.0,
+    val genre: SoundGenre = SoundGenre.inferFromCategory(category),
+    val importance: Float = VoiceTieringSystem.DEFAULT_IMPORTANCE,
+    val sumMixable: Boolean = true
 )
 
 /**
@@ -86,7 +92,26 @@ data class VoiceSnapshot(
     val volume: Float,
     val pitch: Float,
     val looping: Boolean,
-    val category: SoundCategory
+    val category: SoundCategory,
+    val vEffective: Float = volume,
+    val distanceAttenuation: Float = 1.0f,
+    val occlusionAttenuation: Float = 1.0f,
+    val stereoPan: Float = 0.0f,
+    val reverbZone: ReverbZone = ReverbZone.OPEN_SKY,
+    val sampleRateTier: Int = 0,
+    val sampleRateTierHz: Int = SampleRateTier.TIER_48K.sampleRateHz,
+    val isCulledByAtc: Boolean = false,
+    val atcOverrideMode: AtcOverrideMode = AtcOverrideMode.NONE,
+    val boost: Float = 1.0f,
+    val genre: SoundGenre = SoundGenre.inferFromCategory(category),
+    val importance: Float = VoiceTieringSystem.DEFAULT_IMPORTANCE,
+    val sumMixable: Boolean = true,
+    val voiceTier: VoiceTier = VoiceTier.TIER_0,
+    val priorityScore: Float = 0.0f,
+    val weightW: Float = 1.0f,
+    val isSumMixed: Boolean = false,
+    val sumMixGroupId: Long = 0L,
+    val isProtectedPriority: Boolean = false
 )
 
 data class MusicStateSnapshot(
@@ -105,9 +130,9 @@ data class MixerConfiguration(
     val channels: Int = 2,
     val bufferCount: Int = 8,
     val softClip: Boolean = true,
-    val atcImplemented: Boolean = false,
-    val sumMixingImplemented: Boolean = false,
-    val adaptiveSampleRateImplemented: Boolean = false
+    val atcImplemented: Boolean = true,
+    val sumMixingImplemented: Boolean = true,
+    val adaptiveSampleRateImplemented: Boolean = true
 )
 
 data class VoiceBudgetConfig(
