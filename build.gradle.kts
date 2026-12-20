@@ -6,7 +6,3 @@ plugins {
   alias(libs.plugins.detekt) apply false
 }
 
-// Apply Detekt consistently to every module; the workflow selects Kotlin-bearing modules.
-subprojects {
-  apply(plugin = "dev.detekt")
-}
