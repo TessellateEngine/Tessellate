@@ -29,9 +29,18 @@ data class GameSettings(
     var asyncMeshPrebuild: Boolean = false,
     var logcatBufferSize: Int = 500,
     var enableVerboseLogging: Boolean = false,
+    // TDD-034b: benchmark-gated optimization flags (ALL disabled by default until benchmark confirmation)
+    var occlusionDepthPrePass: Boolean = false,
+    var hudFrequencyHz: Int = 20,
+    var enableOcclusionCulling: Boolean = false,
+    var enableUiFrequencyDecoupling: Boolean = false,
+    var enableFastBootPrefetch: Boolean = false,
+    var enableTextLayoutCache: Boolean = false,
+    var enableChunkSubDataUpload: Boolean = false,
     var modValues: Map<String, String> = emptyMap()
 ) {
     companion object {
         val VALID_MAX_FPS = setOf(0, 30, 60, 120)
+        val VALID_HUD_FREQUENCY_HZ = setOf(10, 15, 20, 30, 60)
     }
 }

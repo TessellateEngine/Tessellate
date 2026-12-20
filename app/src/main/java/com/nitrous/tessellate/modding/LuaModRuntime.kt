@@ -1162,6 +1162,36 @@ class LuaModRuntime(
             }
         })
 
+        table.set("getStartupTimings", object : ZeroArgFunction() {
+            override fun call(): LuaValue {
+                requireCapability(modId, ModCapabilities.TESS_STARTUP_READ)
+                val tracker = engine.startupLifecycleTracker
+                val records = tracker.snapshotRecords()
+                val out = LuaTable()
+                out.set("cborCache", LuaValue.valueOf(tracker.cborCacheOutcome.label))
+                out.set("isComplete", LuaValue.valueOf(tracker.isStartupComplete))
+                out.set("totalElapsedNanos", LuaValue.valueOf(tracker.totalElapsedNanos.toDouble()))
+                out.set("totalElapsedMs", LuaValue.valueOf(tracker.totalElapsedNanos / 1_000_000.0))
+                val stagesTbl = LuaTable()
+                for ((idx, rec) in records.withIndex()) {
+                    val entry = LuaTable()
+                    entry.set("name", LuaValue.valueOf(rec.name))
+                    entry.set("status", LuaValue.valueOf(rec.status.name))
+                    entry.set("startNanos", LuaValue.valueOf(rec.startNanos.toDouble()))
+                    entry.set("endNanos", LuaValue.valueOf(rec.endNanos.toDouble()))
+                    entry.set("elapsedNanos", LuaValue.valueOf(rec.elapsedNanos.toDouble()))
+                    entry.set("elapsedMs", LuaValue.valueOf(rec.elapsedMs))
+                    entry.set("completedUnits", LuaValue.valueOf(rec.completedUnits))
+                    entry.set("totalUnits", LuaValue.valueOf(rec.totalUnits))
+                    entry.set("error", if (rec.error != null) LuaValue.valueOf(rec.error) else LuaValue.NIL)
+                    entry.set("detail", if (rec.detail != null) LuaValue.valueOf(rec.detail) else LuaValue.NIL)
+                    stagesTbl.set(idx + 1, entry)
+                }
+                out.set("stages", stagesTbl)
+                return out
+            }
+        })
+
         return table
     }
 

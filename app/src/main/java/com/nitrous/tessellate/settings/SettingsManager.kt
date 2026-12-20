@@ -520,10 +520,25 @@ class SettingsManager(
             "useNativeMemoryPooling",
             "parallelChunkMeshing",
             "asyncMeshPrebuild",
-            "enableVerboseLogging"
+            "enableVerboseLogging",
+            "occlusionDepthPrePass",
+            "enableOcclusionCulling",
+            "enableUiFrequencyDecoupling",
+            "enableFastBootPrefetch",
+            "enableTextLayoutCache",
+            "enableChunkSubDataUpload"
         )
         for (k in boolKeys) {
             checkBool(k)?.let { return it }
+        }
+        if (obj.has("hudFrequencyHz")) {
+            if (obj.isNull("hudFrequencyHz")) return "'hudFrequencyHz' is null"
+            val v = obj.opt("hudFrequencyHz")
+            if (v !is Number) return "'hudFrequencyHz' is not a number"
+            val d = v.toDouble()
+            if (!d.isFinite() || d % 1.0 != 0.0 || d.toInt() !in GameSettings.VALID_HUD_FREQUENCY_HZ) {
+                return "'hudFrequencyHz' is not an allowed HUD frequency"
+            }
         }
 
         if (obj.has("modValues") && !obj.isNull("modValues") && obj.opt("modValues") !is JSONObject) {
@@ -628,6 +643,13 @@ class SettingsManager(
                 asyncMeshPrebuild = readBoolean("asyncMeshPrebuild", defaults.asyncMeshPrebuild),
                 logcatBufferSize = readInt("logcatBufferSize", defaults.logcatBufferSize),
                 enableVerboseLogging = readBoolean("enableVerboseLogging", defaults.enableVerboseLogging),
+                occlusionDepthPrePass = readBoolean("occlusionDepthPrePass", defaults.occlusionDepthPrePass),
+                hudFrequencyHz = readInt("hudFrequencyHz", defaults.hudFrequencyHz),
+                enableOcclusionCulling = readBoolean("enableOcclusionCulling", defaults.enableOcclusionCulling),
+                enableUiFrequencyDecoupling = readBoolean("enableUiFrequencyDecoupling", defaults.enableUiFrequencyDecoupling),
+                enableFastBootPrefetch = readBoolean("enableFastBootPrefetch", defaults.enableFastBootPrefetch),
+                enableTextLayoutCache = readBoolean("enableTextLayoutCache", defaults.enableTextLayoutCache),
+                enableChunkSubDataUpload = readBoolean("enableChunkSubDataUpload", defaults.enableChunkSubDataUpload),
                 modValues = modMap
             )
         )
@@ -808,6 +830,17 @@ class SettingsManager(
             asyncMeshPrebuild = candidate.asyncMeshPrebuild,
             logcatBufferSize = safeLogcatBufferSize,
             enableVerboseLogging = candidate.enableVerboseLogging,
+            occlusionDepthPrePass = candidate.occlusionDepthPrePass,
+            hudFrequencyHz = if (candidate.hudFrequencyHz in GameSettings.VALID_HUD_FREQUENCY_HZ) {
+                candidate.hudFrequencyHz
+            } else {
+                defaults.hudFrequencyHz
+            },
+            enableOcclusionCulling = candidate.enableOcclusionCulling,
+            enableUiFrequencyDecoupling = candidate.enableUiFrequencyDecoupling,
+            enableFastBootPrefetch = candidate.enableFastBootPrefetch,
+            enableTextLayoutCache = candidate.enableTextLayoutCache,
+            enableChunkSubDataUpload = candidate.enableChunkSubDataUpload,
             modValues = candidate.modValues.toMap()
         )
     }

@@ -55,6 +55,10 @@ class NativeBufferPool(
     var exhaustedWarningCount: Long = 0L
         private set
 
+    @Volatile
+    var trackedDirectBytes: Long = 0L
+        private set
+
     val availableCount: Int
         get() = synchronized(lock) { available.size }
 
@@ -189,12 +193,15 @@ class NativeBufferPool(
         synchronized(lock) {
             available.clear()
             inFlight.clear()
+            trackedDirectBytes = 0L
             isInitialized = false
         }
     }
 
     private fun allocateDirect(sizeBytes: Int): ByteBuffer {
-        return ByteBuffer.allocateDirect(sizeBytes).order(ByteOrder.nativeOrder())
+        val buf = ByteBuffer.allocateDirect(sizeBytes).order(ByteOrder.nativeOrder())
+        trackedDirectBytes += sizeBytes.toLong()
+        return buf
     }
 
     companion object {

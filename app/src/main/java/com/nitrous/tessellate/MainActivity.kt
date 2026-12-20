@@ -31,7 +31,10 @@ import com.nitrous.tessellate.audio.AudioBenchmarkController
 import com.nitrous.tessellate.audio.AudioBenchmarkOverlayController
 import com.nitrous.tessellate.core.AppState
 import com.nitrous.tessellate.graphics.TessellateSurfaceView
+import com.nitrous.tessellate.telemetry.StageStatus
+import com.nitrous.tessellate.telemetry.StartupLifecycleStage
 import com.nitrous.tessellate.ui.CreateWorldField
+import com.nitrous.tessellate.ui.StartupLoadingOverlayController
 import com.nitrous.tessellate.watchdog.RecoveryAction
 import com.nitrous.tessellate.watchdog.RecoveryActionResult
 import com.nitrous.tessellate.watchdog.StartupStage
@@ -70,6 +73,8 @@ class MainActivity : ComponentActivity() {
     lateinit var modConfigEditText: EditText
         private set
 
+    lateinit var loadingOverlay: StartupLoadingOverlayController
+        private set
     lateinit var watchdogOverlay: WatchdogOverlayController
         private set
     lateinit var audioBenchmarkOverlay: AudioBenchmarkOverlayController
@@ -112,6 +117,14 @@ class MainActivity : ComponentActivity() {
         buildCommandConsoleOverlay(rootContainer)
         buildCreateWorldInputsOverlay(rootContainer, glView)
         buildModsInputsOverlay(rootContainer, glView)
+        // Renderer-independent loading screen (TDD-034a): mounted above glView, below watchdogOverlay
+        loadingOverlay = StartupLoadingOverlayController(
+            context = this,
+            rootContainer = rootContainer,
+            pixelTypeface = resolvePixelTypeface(),
+            pixelBoldTypeface = resolvePixelTypeface(Typeface.BOLD),
+            snapshotProvider = { glView.engine.buildLoadingScreenSnapshot() }
+        )
         watchdogOverlay = WatchdogOverlayController(
             context = this,
             rootContainer = rootContainer,
@@ -137,15 +150,28 @@ class MainActivity : ComponentActivity() {
         )
         setContentView(rootContainer)
 
+        // Start Refresh Chronos UI presentation monitor independently of GL renderer
+        @Suppress("DEPRECATION")
+        val refreshHz = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.refreshRate else windowManager.defaultDisplay?.refreshRate)
+            ?.takeIf { it.isFinite() && it > 0f } ?: 60f
+        glView.engine.refreshChronos.displayRefreshRateHz = refreshHz
+        glView.engine.refreshChronos.startOnCurrentThread()
+
         // 3. Activate StartupWatchdog BEFORE failure-prone content/registry/renderer init runs
+        val lifecycleTracker = glView.engine.startupLifecycleTracker
+        lifecycleTracker.beginStage(StartupLifecycleStage.SHELL_CREATED)
+        lifecycleTracker.endStage(StartupLifecycleStage.SHELL_CREATED, StageStatus.OK)
+        lifecycleTracker.beginStage(StartupLifecycleStage.WATCHDOG_INSTALLED)
         startupWatchdog = StartupWatchdog(
             context = this,
             engine = glView.engine,
             onIssueDetected = { issue -> showWatchdogIssue(issue) }
         )
+        lifecycleTracker.endStage(StartupLifecycleStage.WATCHDOG_INSTALLED, StageStatus.OK)
         startupWatchdog.recordStage(StartupStage.SHELL_CREATED)
         startupWatchdog.recordStage(StartupStage.WATCHDOG_ACTIVE)
         startupWatchdog.recordStage(StartupStage.ENGINE_CONSTRUCTED)
+        loadingOverlay.show()
 
         rootContainer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val w = right - left
@@ -203,6 +229,9 @@ class MainActivity : ComponentActivity() {
         }
         glView.engine.onFirstFrameRendered = {
             runOnUiThread {
+                if (glView.engine.startupFailure == null) {
+                    loadingOverlay.hide()
+                }
                 startupWatchdog.notifyFirstFrameRendered()
                 if (!watchdogOverlay.isVisible && glView.engine.currentAppState == AppState.MENU) {
                     glView.engine.audioBenchmarkController.maybeOfferFirstLaunch(
@@ -213,6 +242,8 @@ class MainActivity : ComponentActivity() {
         }
         glView.engine.onStartupFailure = { error ->
             runOnUiThread {
+                // Keep renderer-independent loading overlay alive showing failure attribution
+                loadingOverlay.refreshNow()
                 startupWatchdog.notifyStartupFailure(error)
             }
         }
@@ -1008,6 +1039,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         surfaceView?.handleResume()
+        surfaceView?.engine?.refreshChronos?.startOnCurrentThread()
+        if (::loadingOverlay.isInitialized && loadingOverlay.isVisible) {
+            loadingOverlay.startTickerIfNeeded()
+        }
         if (::startupWatchdog.isInitialized) {
             startupWatchdog.onActivityResumed()
         }
@@ -1017,11 +1052,16 @@ class MainActivity : ComponentActivity() {
         if (::startupWatchdog.isInitialized) {
             startupWatchdog.onActivityPaused()
         }
+        surfaceView?.engine?.refreshChronos?.stop()
         surfaceView?.handlePause()
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (::loadingOverlay.isInitialized) {
+            loadingOverlay.dispose()
+        }
+        surfaceView?.engine?.refreshChronos?.stop()
         if (::startupWatchdog.isInitialized) {
             startupWatchdog.dispose()
         }

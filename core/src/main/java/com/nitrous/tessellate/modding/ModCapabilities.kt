@@ -48,6 +48,7 @@ object ModCapabilities {
     const val LOGS_READ_LIVE = "logs.read.live"
     const val UI_ALERT = "ui.alert"
     const val LOGCAT_READ_LIVE = "logcat.read.live"
+    const val TESS_STARTUP_READ = "tessellate.startup.read"
 
     // Humiliation / escalation tier (exact names preserved per C-9)
     const val FILES_IO_SYMLINKS = "files.io.pleaseNitrousIWantSymlinksINeedThemPlease"
@@ -133,6 +134,7 @@ object ModCapabilities {
         LOGS_READ,
         LOGS_READ_LIVE,
         UI_ALERT,
+        TESS_STARTUP_READ,
         AUDIO_PLAY,
         AUDIO_LOOP,
         AUDIO_MUSIC,
@@ -514,6 +516,12 @@ object ModCapabilities {
                 warningText = "Engine-level mixer hook.",
                 shortName = "Mixer Extensions",
                 isEnginePermission = true
+            )
+            TESS_STARTUP_READ -> CapabilityDescriptor(
+                capability = capability,
+                tier = ConsentTier.NORMAL,
+                description = "Read startup lifecycle stage timings via tessellate.getStartupTimings().",
+                shortName = "Startup Timings"
             )
             else -> CapabilityDescriptor(
                 capability = capability,

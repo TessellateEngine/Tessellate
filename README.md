@@ -120,7 +120,7 @@ Built-in content definitions are stored under:
 
 Content is loaded during application bootstrap and registered under namespaced identifiers. Registries are frozen after bootstrap so runtime world systems can rely on stable registrations.
 
-The current Lua integration uses the in-repository LuaJ-derived runtime in `:luakt` and loads mod directories from the app's external files area. A mod directory can contain Lua source files and a `permissions.yml` or `Permissions.json` file. Lua scripts execute in isolated sandbox environments, and the runtime exposes permission-checked integration points, including mod settings and the `audio.*` modding API (see [docs/audio_modding.md](docs/audio_modding.md)). The modding API is still evolving; consult the source and architecture notes before relying on a particular API surface.
+The current Lua integration uses the in-repository LuaJ-derived runtime in `:luakt` and loads mod directories from the app's external files area. A mod directory can contain Lua source files and a `permissions.yml` or `Permissions.json` file. Lua scripts execute in isolated sandbox environments, and the runtime exposes permission-checked integration points, including mod settings and the `audio.*` modding API. The modding API is still evolving; consult the source and architecture notes before relying on a particular API surface.
 
 ## Community
 

@@ -4,6 +4,8 @@ import com.nitrous.tessellate.graphics.GlConstants
 import com.nitrous.tessellate.graphics.GlesGraphicsBackend
 import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.math.AABB
+import com.nitrous.tessellate.optimization.BufferUploadMethod
+import com.nitrous.tessellate.optimization.ChunkBufferUploadTracker
 import com.nitrous.tessellate.texture.TexturePipeline
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -107,6 +109,36 @@ class ChunkMesh(
 
     var rebuildCount: Int = 0
         private set
+
+    // TDD-034b Section 2.1: gated OFF by default until benchmark confirmation
+    @Volatile
+    var subDataUploadEnabled: Boolean = false
+        set(value) {
+            field = value
+            opaqueVboTracker.subDataEnabled = value
+            opaqueEboTracker.subDataEnabled = value
+            cutoutVboTracker.subDataEnabled = value
+            cutoutEboTracker.subDataEnabled = value
+            translucentVboTracker.subDataEnabled = value
+            translucentEboTracker.subDataEnabled = value
+        }
+
+    private val opaqueVboTracker = ChunkBufferUploadTracker(subDataEnabled = false)
+    private val opaqueEboTracker = ChunkBufferUploadTracker(subDataEnabled = false)
+    private val cutoutVboTracker = ChunkBufferUploadTracker(subDataEnabled = false)
+    private val cutoutEboTracker = ChunkBufferUploadTracker(subDataEnabled = false)
+    private val translucentVboTracker = ChunkBufferUploadTracker(subDataEnabled = false)
+    private val translucentEboTracker = ChunkBufferUploadTracker(subDataEnabled = false)
+
+    val totalSubDataUploads: Long
+        get() = opaqueVboTracker.subDataUploadCount + opaqueEboTracker.subDataUploadCount +
+            cutoutVboTracker.subDataUploadCount + cutoutEboTracker.subDataUploadCount +
+            translucentVboTracker.subDataUploadCount + translucentEboTracker.subDataUploadCount
+
+    val totalBufferDataAllocs: Long
+        get() = opaqueVboTracker.bufferDataAllocCount + opaqueEboTracker.bufferDataAllocCount +
+            cutoutVboTracker.bufferDataAllocCount + cutoutEboTracker.bufferDataAllocCount +
+            translucentVboTracker.bufferDataAllocCount + translucentEboTracker.bufferDataAllocCount
 
     @Volatile
     var hasPendingGpuUpload: Boolean = false
@@ -243,6 +275,8 @@ class ChunkMesh(
             graphicsBackend.deleteBuffer(opaqueEboId)
             opaqueEboId = 0
         }
+        opaqueVboTracker.reset()
+        opaqueEboTracker.reset()
     }
 
     private fun releaseCutoutGl() {
@@ -258,6 +292,8 @@ class ChunkMesh(
             graphicsBackend.deleteBuffer(cutoutEboId)
             cutoutEboId = 0
         }
+        cutoutVboTracker.reset()
+        cutoutEboTracker.reset()
     }
 
     private fun releaseTranslucentGl() {
@@ -273,6 +309,8 @@ class ChunkMesh(
             graphicsBackend.deleteBuffer(translucentEboId)
             translucentEboId = 0
         }
+        translucentVboTracker.reset()
+        translucentEboTracker.reset()
     }
 
     private fun configureVao(vao: Int, vbo: Int, ebo: Int) {
@@ -432,6 +470,8 @@ class ChunkMesh(
                     vertexFloatLength = opaqueVertexFloatLength,
                     indices = rawOpaqueIndices,
                     indexLength = opaqueIndexArrayLength,
+                    vboTracker = opaqueVboTracker,
+                    eboTracker = opaqueEboTracker,
                     bufferPool = bufferPool,
                     currentFrameIndex = currentFrameIndex
                 )
@@ -451,6 +491,8 @@ class ChunkMesh(
                     vertexFloatLength = cutoutVertexFloatLength,
                     indices = rawCutoutIndices,
                     indexLength = cutoutIndexArrayLength,
+                    vboTracker = cutoutVboTracker,
+                    eboTracker = cutoutEboTracker,
                     bufferPool = bufferPool,
                     currentFrameIndex = currentFrameIndex
                 )
@@ -470,6 +512,8 @@ class ChunkMesh(
                     vertexFloatLength = transparentVertexFloatLength,
                     indices = rawTransparentIndices,
                     indexLength = transparentIndexArrayLength,
+                    vboTracker = translucentVboTracker,
+                    eboTracker = translucentEboTracker,
                     bufferPool = bufferPool,
                     currentFrameIndex = currentFrameIndex
                 )
@@ -526,42 +570,63 @@ class ChunkMesh(
         vertexFloatLength: Int,
         indices: ShortArray,
         indexLength: Int,
+        vboTracker: ChunkBufferUploadTracker,
+        eboTracker: ChunkBufferUploadTracker,
         bufferPool: NativeBufferPool? = null,
         currentFrameIndex: Long = 0L
     ) {
         val staging = threadLocalStaging.get()!!
         val vBytes = vertexFloatLength * 4
+        val vDecision = vboTracker.decideUpload(vBytes)
         val pooledV = bufferPool?.borrowAndStageFloats(vertices, vertexFloatLength)
         if (pooledV != null) {
-            graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, vboId)
-            graphicsBackend.uploadBuffer(GlConstants.GL_ARRAY_BUFFER, pooledV, GlConstants.GL_STATIC_DRAW)
+            uploadWithDecision(GlConstants.GL_ARRAY_BUFFER, vboId, pooledV, vDecision.method, vDecision.newCapacityBytes, vBytes)
             bufferPool.markUploaded(pooledV, currentFrameIndex)
         } else {
             val vBuf = staging.ensureVertexBuffer(vBytes)
             vBuf.clear()
             vBuf.put(vertices, 0, vertexFloatLength)
             vBuf.flip()
-            graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, vboId)
-            graphicsBackend.uploadBuffer(GlConstants.GL_ARRAY_BUFFER, vBuf, GlConstants.GL_STATIC_DRAW)
+            uploadWithDecision(GlConstants.GL_ARRAY_BUFFER, vboId, vBuf, vDecision.method, vDecision.newCapacityBytes, vBytes)
         }
 
         val iBytes = indexLength * 2
+        val iDecision = eboTracker.decideUpload(iBytes)
         val pooledI = bufferPool?.borrowAndStageShorts(indices, indexLength)
         if (pooledI != null) {
-            graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId)
-            graphicsBackend.uploadBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, pooledI, GlConstants.GL_STATIC_DRAW)
+            uploadWithDecision(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId, pooledI, iDecision.method, iDecision.newCapacityBytes, iBytes)
             bufferPool.markUploaded(pooledI, currentFrameIndex)
         } else {
             val iBuf = staging.ensureIndexBuffer(iBytes)
             iBuf.clear()
             iBuf.put(indices, 0, indexLength)
             iBuf.flip()
-            graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId)
-            graphicsBackend.uploadBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, iBuf, GlConstants.GL_STATIC_DRAW)
+            uploadWithDecision(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId, iBuf, iDecision.method, iDecision.newCapacityBytes, iBytes)
         }
 
         graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
         graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, 0)
+    }
+
+    private fun uploadWithDecision(
+        target: Int,
+        handle: Int,
+        data: java.nio.Buffer,
+        method: BufferUploadMethod,
+        capacityBytes: Int,
+        uploadBytes: Int
+    ) {
+        graphicsBackend.bindBuffer(target, handle)
+        if (!subDataUploadEnabled) {
+            graphicsBackend.uploadBuffer(target, data, GlConstants.GL_STATIC_DRAW)
+        } else if (method == BufferUploadMethod.BUFFER_SUB_DATA) {
+            graphicsBackend.uploadBufferSubData(target, 0, data)
+        } else if (capacityBytes > uploadBytes) {
+            graphicsBackend.allocateBuffer(target, capacityBytes, GlConstants.GL_STATIC_DRAW)
+            graphicsBackend.uploadBufferSubData(target, 0, data)
+        } else {
+            graphicsBackend.uploadBuffer(target, data, GlConstants.GL_STATIC_DRAW)
+        }
     }
 
     fun renderOpaque() {
@@ -611,6 +676,12 @@ class ChunkMesh(
         translucentVaoId = 0
         translucentVboId = 0
         translucentEboId = 0
+        opaqueVboTracker.reset()
+        opaqueEboTracker.reset()
+        cutoutVboTracker.reset()
+        cutoutEboTracker.reset()
+        translucentVboTracker.reset()
+        translucentEboTracker.reset()
 
         if (hasTrimmedCpuArrays && indexCount > 0) {
             opaqueIndexCount = 0

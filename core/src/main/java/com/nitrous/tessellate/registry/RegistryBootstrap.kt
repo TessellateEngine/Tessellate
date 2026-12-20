@@ -103,6 +103,10 @@ object RegistryBootstrap {
         private set
 
     @Volatile
+    var lastCborCacheOutcome: String = "NONE"
+        private set
+
+    @Volatile
     private var lastActiveSnapshot: RegistryCacheSnapshot? = null
 
     fun setDefaultAssetSource(assetSource: ContentAssetSource?) {
@@ -406,6 +410,7 @@ object RegistryBootstrap {
                     lastJsonFilesParsedCount = 0
                     lastSourceHash = candidateSourceHash
                     cborCacheHits++
+                    lastCborCacheOutcome = "HIT"
                     lastLoadedModSignature = computeModSignature(assetSource)
                     lastActiveSnapshot = cachedSnapshot
                     state = State.INITIALIZED
@@ -579,6 +584,7 @@ object RegistryBootstrap {
             lastJsonFilesParsedCount = parsedCount
             lastSourceHash = effectiveSourceHash
             cborCacheMisses++
+            lastCborCacheOutcome = if (bypassCacheRead) "REBUILD" else "MISS"
             lastLoadedModSignature = computeModSignature(assetSource)
             state = State.INITIALIZED
         } catch (t: Throwable) {

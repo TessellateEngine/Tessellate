@@ -264,10 +264,12 @@ object SystemSettingsActions {
     fun shareLogs(
         context: Context,
         logcatReader: TessellateLogcatReader,
-        customLauncher: ((Intent) -> Boolean)? = null
+        customLauncher: ((Intent) -> Boolean)? = null,
+        extraSectionProvider: (() -> String)? = null
     ): ReferenceActionResult {
         return try {
-            val logFile = logcatReader.exportToFile(context)
+            val extraSection = runCatching { extraSectionProvider?.invoke() }.getOrNull()
+            val logFile = logcatReader.exportToFile(context, extraSection = extraSection)
             val authority = "${context.packageName}.fileprovider"
             val contentUri = FileProvider.getUriForFile(context, authority, logFile)
 

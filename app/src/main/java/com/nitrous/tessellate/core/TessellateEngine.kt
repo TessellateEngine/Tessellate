@@ -42,9 +42,20 @@ import com.nitrous.tessellate.settings.SettingsManager
 import com.nitrous.tessellate.settings.SettingsRegistry
 import com.nitrous.tessellate.settings.SystemSettingsActions
 import com.nitrous.tessellate.settings.VanillaSettingsRegistrar
+import com.nitrous.tessellate.telemetry.AndroidMemorySampler
+import com.nitrous.tessellate.telemetry.BenchmarkTelemetryProvider
+import com.nitrous.tessellate.telemetry.BenchmarkTelemetrySnapshot
+import com.nitrous.tessellate.telemetry.CborCacheOutcome
+import com.nitrous.tessellate.telemetry.RefreshChronos
+import com.nitrous.tessellate.telemetry.StageStatus
+import com.nitrous.tessellate.telemetry.StartupLifecycleStage
+import com.nitrous.tessellate.telemetry.StartupLifecycleTracker
 import com.nitrous.tessellate.texture.TextureConstants
 import com.nitrous.tessellate.texture.TexturePipeline
+import com.nitrous.tessellate.ui.LoadingModEntry
+import com.nitrous.tessellate.ui.LoadingScreenSnapshot
 import com.nitrous.tessellate.ui.MenuButtonId
+import com.nitrous.tessellate.ui.StartupLoadingOverlayController
 import com.nitrous.tessellate.ui.TexturedUiRenderer
 import com.nitrous.tessellate.ui.WorldLoadStage
 import com.nitrous.tessellate.watchdog.SafeModeConfig
@@ -94,7 +105,7 @@ class TessellateEngine(
     override val backend: GlesGraphicsBackend = GlesGraphicsBackend(),
     private val autoInitialize: Boolean = true,
     val audioBackend: AudioBackend = OboeAudioFramework(context)
-) : IGraphicsRuntime, GLSurfaceView.Renderer {
+) : IGraphicsRuntime, GLSurfaceView.Renderer, BenchmarkTelemetryProvider {
 
     val appContext: Context
         get() = context
@@ -241,6 +252,20 @@ class TessellateEngine(
     val logcatReader = TessellateLogcatReader()
     val modAlertManager = com.nitrous.tessellate.modding.ModAlertManager()
     val memoryProfiler = MemoryProfiler()
+    val startupLifecycleTracker = StartupLifecycleTracker()
+    val androidMemorySampler = AndroidMemorySampler(
+        trackedDirectBytesProvider = { worldScene.worldRenderer.nativeBufferPool.trackedDirectBytes }
+    )
+    val refreshChronos = RefreshChronos()
+    // TDD-034b: benchmark-gated optimization controllers (ALL disabled by default)
+    val occlusionCuller = com.nitrous.tessellate.optimization.ConservativeOcclusionCuller(enabled = false)
+    val uiFrequencyController = com.nitrous.tessellate.optimization.UiFrequencyController(enabled = false)
+    val fastBootPrefetcher = com.nitrous.tessellate.optimization.AndroidFastBootAdapter.createPrefetcher(context, enabled = false)
+    val textLayoutCache = com.nitrous.tessellate.optimization.TextLayoutCache(enabled = false)
+
+    fun resetFastBootCatalog(): Boolean {
+        return fastBootPrefetcher.catalogStore.reset()
+    }
     val panoramaCapture = PanoramaCapture(
         context = context,
         backend = backend,
@@ -412,59 +437,136 @@ class TessellateEngine(
             startupFailureStage = null
             startupFailureCategory = null
 
-            // Stage 1: Registry & base world bootstrap
-            var currentStage = StartupStage.REGISTRY_INITIALIZING
-            var currentCategory = StartupFailureCategory.REGISTRY_OR_CONTENT
+            // Stage 0: settings-debug load FIRST (debug/experiment flags can affect loading screen),
+            // followed immediately by settings-normal load (TDD-034a).
+            var currentStage = StartupStage.SETTINGS_LOADING
+            var currentCategory = StartupFailureCategory.SETTINGS_INTEGRITY
+            var activeLifecycleStage = StartupLifecycleStage.SETTINGS_DEBUG_LOAD
             try {
+                // Step 1: settings-debug load (loaded FIRST)
+                activeLifecycleStage = StartupLifecycleStage.SETTINGS_DEBUG_LOAD
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.SETTINGS_DEBUG_LOAD)
+                val initialOutcome = settingsManager.loadSettingsWithOutcomeBlocking()
+                val debugSnapshot = initialOutcome.settings
+                logcatReader.bufferCapacity = debugSnapshot.logcatBufferSize
+                logcatReader.verboseLoggingEnabled = debugSnapshot.enableVerboseLogging
+                worldScene.profiler.enabled =
+                    debugSnapshot.enableNanoTimeProfiler && !(safeModeConfig.enabled && safeModeConfig.disableNanoTimeProfiler)
+                startupLifecycleTracker.endStage(
+                    StartupLifecycleStage.SETTINGS_DEBUG_LOAD,
+                    StageStatus.OK,
+                    detail = "source=${initialOutcome.source.name}"
+                )
+
+                // Step 2: settings-normal load
+                activeLifecycleStage = StartupLifecycleStage.SETTINGS_NORMAL_LOAD
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.SETTINGS_NORMAL_LOAD)
+                updateStartupStage(StartupStage.SETTINGS_LOADING)
+                applySettings(debugSnapshot)
+                for ((modSettingId, rawVal) in debugSnapshot.modValues) {
+                    if (settingsRegistry.getSetting(modSettingId)?.isModSetting == true) {
+                        settingsRegistry.setValue(modSettingId, rawVal, persist = false)
+                    }
+                }
+                startupLifecycleTracker.endStage(
+                    StartupLifecycleStage.SETTINGS_NORMAL_LOAD,
+                    StageStatus.OK,
+                    detail = "source=${initialOutcome.source.name}"
+                )
+                initialSettingsDeferred.complete(Unit)
+
+                // Step 3: Registry bootstrap + CBOR cache outcome
+                currentStage = StartupStage.REGISTRY_INITIALIZING
+                currentCategory = StartupFailureCategory.REGISTRY_OR_CONTENT
                 updateStartupStage(StartupStage.REGISTRY_INITIALIZING)
+                activeLifecycleStage = StartupLifecycleStage.REGISTRY_BOOTSTRAP
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.REGISTRY_BOOTSTRAP)
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.CBOR_CACHE)
                 testRegistryInitHook?.invoke()
                 AndroidRegistryBootstrap.initialize(context)
+                val cacheOutcome = when (com.nitrous.tessellate.registry.RegistryBootstrap.lastCborCacheOutcome) {
+                    "HIT" -> CborCacheOutcome.HIT
+                    "REBUILD" -> CborCacheOutcome.REBUILD
+                    "MISS" -> CborCacheOutcome.MISS
+                    else -> CborCacheOutcome.NONE
+                }
+                startupLifecycleTracker.recordCborCacheOutcome(cacheOutcome, cacheOutcome.label)
+                startupLifecycleTracker.endStage(
+                    StartupLifecycleStage.CBOR_CACHE,
+                    StageStatus.OK,
+                    detail = cacheOutcome.label
+                )
+                startupLifecycleTracker.endStage(
+                    StartupLifecycleStage.REGISTRY_BOOTSTRAP,
+                    StageStatus.OK,
+                    detail = "jsonParsed=${com.nitrous.tessellate.registry.RegistryBootstrap.lastJsonFilesParsedCount}"
+                )
+
+                // Step 4: World code init (hot world code init, not full world scene)
+                activeLifecycleStage = StartupLifecycleStage.WORLD_CODE_INIT
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.WORLD_CODE_INIT)
                 worldScene.ensureInitialWorldInitialized()
                 contentInitialized = true
+                startupLifecycleTracker.endStage(StartupLifecycleStage.WORLD_CODE_INIT, StageStatus.OK)
 
-                // Stage 2: Mod initialization (skipped when Safe Mode omits optional mod loading)
+                // Step 5: Audio framework init (Oboe / fallback)
                 currentStage = StartupStage.MODS_INITIALIZING
                 currentCategory = StartupFailureCategory.REGISTRY_OR_CONTENT
                 updateStartupStage(StartupStage.MODS_INITIALIZING)
                 logcatReader.start()
                 memoryProfiler.sampleNow()
-                runCatching { audioManager.start() }
+                androidMemorySampler.sampleNow()
+                activeLifecycleStage = StartupLifecycleStage.AUDIO_FRAMEWORK_INIT
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.AUDIO_FRAMEWORK_INIT)
+                val audioOk = runCatching { audioManager.start() }
                     .onFailure { Log.w(TAG, "AudioManager start failed; continuing silently", it) }
+                    .isSuccess
+                startupLifecycleTracker.endStage(
+                    StartupLifecycleStage.AUDIO_FRAMEWORK_INIT,
+                    if (audioOk) StageStatus.OK else StageStatus.FAILED,
+                    error = if (audioOk) null else "AudioManager start failed"
+                )
+
+                // Step 6: LuaKT runtime init & mod loader scan + manifest + permission resolution
                 if (!safeModeConfig.enabled || !safeModeConfig.skipModsOnBoot) {
-                    modRegistry.initializeAndLoadAll()
+                    activeLifecycleStage = StartupLifecycleStage.LUAKT_RUNTIME_INIT
+                    startupLifecycleTracker.beginStage(StartupLifecycleStage.LUAKT_RUNTIME_INIT)
+                    val luaReady = (_luaModRuntime != null)
+                    startupLifecycleTracker.endStage(
+                        StartupLifecycleStage.LUAKT_RUNTIME_INIT,
+                        if (luaReady) StageStatus.OK else StageStatus.FAILED
+                    )
+
+                    activeLifecycleStage = StartupLifecycleStage.MOD_LOADER_SCAN
+                    startupLifecycleTracker.beginStage(StartupLifecycleStage.MOD_LOADER_SCAN)
+                    val loadedMods = modRegistry.initializeAndLoadAll()
                     modsInitialized = true
+                    startupLifecycleTracker.updateStageProgress(
+                        StartupLifecycleStage.MOD_LOADER_SCAN,
+                        loadedMods.size,
+                        loadedMods.size
+                    )
+                    startupLifecycleTracker.endStage(
+                        StartupLifecycleStage.MOD_LOADER_SCAN,
+                        StageStatus.OK,
+                        detail = "mods=${loadedMods.size}"
+                    )
+                } else {
+                    startupLifecycleTracker.skipStage(StartupLifecycleStage.LUAKT_RUNTIME_INIT, "safe mode")
+                    startupLifecycleTracker.skipStage(StartupLifecycleStage.MOD_LOADER_SCAN, "safe mode")
                 }
+
                 uiRenderer.worldSelectScreen.refreshWorlds()
                 uiRenderer.reloadUiLayout(
                     bypassUserOverrides = safeModeConfig.enabled && safeModeConfig.bypassUserUiOverrides
                 )
+                uiRenderer.settingsScreen.rebuildLayout()
 
-                // Stage 3: Settings load (Safe Mode applies ephemeral runtime overrides without saving to disk)
-                currentStage = StartupStage.SETTINGS_LOADING
-                currentCategory = StartupFailureCategory.SETTINGS_INTEGRITY
-                updateStartupStage(StartupStage.SETTINGS_LOADING)
-                applySettings(currentSettings)
-
-                val job = settingsManager.loadSettings { loaded ->
-                    applySettings(loaded)
-                    for ((modSettingId, rawVal) in loaded.modValues) {
-                        if (settingsRegistry.getSetting(modSettingId)?.isModSetting == true) {
-                            settingsRegistry.setValue(modSettingId, rawVal, persist = false)
-                        }
-                    }
-                    uiRenderer.settingsScreen.rebuildLayout()
-                }
-                job.invokeOnCompletion { err ->
-                    if (err != null) {
-                        initialSettingsDeferred.completeExceptionally(err)
-                    } else {
-                        initialSettingsDeferred.complete(Unit)
-                    }
-                }
                 isStartupInitialized = true
                 onSafeModeChanged?.invoke(safeModeConfig)
                 return Result.success(Unit)
             } catch (t: Throwable) {
+                startupLifecycleTracker.failStage(activeLifecycleStage, t)
                 cleanupPartialInitialization(currentStage, currentCategory, t)
                 return Result.failure(t)
             }
@@ -582,8 +684,19 @@ class TessellateEngine(
                 sanitized.asyncMeshPrebuild && !(safeMode.enabled && safeMode.disableAsyncMeshPrebuild)
             worldScene.worldRenderer.showHitboxes = sanitized.showHitboxes
             worldScene.worldRenderer.useNativeMemoryPooling = sanitized.useNativeMemoryPooling
+            worldScene.worldRenderer.subDataUploadEnabled = sanitized.enableChunkSubDataUpload
             worldScene.worldRenderer.parallelMeshingEnabled =
                 sanitized.parallelChunkMeshing && !(safeMode.enabled && safeMode.disableParallelMeshing)
+            occlusionCuller.enabled = sanitized.enableOcclusionCulling
+            occlusionCuller.mode = if (sanitized.occlusionDepthPrePass) {
+                com.nitrous.tessellate.optimization.OcclusionMode.DEPTH_PRE_PASS
+            } else {
+                com.nitrous.tessellate.optimization.OcclusionMode.HIERARCHY_FROM_EXISTING_DEPTH
+            }
+            uiFrequencyController.enabled = sanitized.enableUiFrequencyDecoupling
+            uiFrequencyController.hudFrequencyHz = sanitized.hudFrequencyHz
+            fastBootPrefetcher.enabled = sanitized.enableFastBootPrefetch
+            textLayoutCache.enabled = sanitized.enableTextLayoutCache
             worldScene.profiler.enabled =
                 sanitized.enableNanoTimeProfiler && !(safeMode.enabled && safeMode.disableNanoTimeProfiler)
             texturePipeline.mipmappingEnabled =
@@ -647,7 +760,119 @@ class TessellateEngine(
     }
 
     fun shareLogs(): ReferenceActionResult {
-        return SystemSettingsActions.shareLogs(context, logcatReader, shareLogsIntentLauncher)
+        return SystemSettingsActions.shareLogs(
+            context = context,
+            logcatReader = logcatReader,
+            customLauncher = shareLogsIntentLauncher,
+            extraSectionProvider = { buildShareLogsTelemetrySection() }
+        )
+    }
+
+    /**
+     * Formats TDD-034a startup lifecycle timings, 3-way memory snapshot, and Refresh Chronos
+     * state for inclusion in the existing Share Logs output (TDD-028C).
+     */
+    fun buildShareLogsTelemetrySection(): String {
+        val mem = androidMemorySampler.snapshot()
+        return buildString {
+            append(startupLifecycleTracker.formatForLogs())
+            append("=== Memory Telemetry (TDD-034a) ===\n")
+            append("  - ").append(mem.formatSummaryLine()).append('\n')
+            append(refreshChronos.formatForLogs())
+        }
+    }
+
+    /**
+     * Read-only snapshot hook for 034b benchmarks (TDD-034a). Contains no benchmark logic.
+     */
+    override fun captureBenchmarkSnapshot(): BenchmarkTelemetrySnapshot {
+        val mem = androidMemorySampler.snapshot()
+        val ui = refreshChronos.snapshot()
+        val chunkCount = if (contentInitialized && !worldScene.world.isDestroyed) {
+            worldScene.world.getAllChunks().size
+        } else {
+            null
+        }
+        val meshCount = worldScene.worldRenderer.loadedMeshCount
+        val fpsValue = if (hasRenderedFirstFrame) uiRenderer.currentFps else null
+        return BenchmarkTelemetrySnapshot(
+            startupStages = startupLifecycleTracker.snapshotRecords(),
+            cborCacheOutcome = startupLifecycleTracker.cborCacheOutcome,
+            memory = mem,
+            uiPresentation = ui,
+            gameFps = fpsValue,
+            drawCallCount = null,
+            chunkCount = chunkCount,
+            meshCount = meshCount
+        )
+    }
+
+    /**
+     * Builds the read-only snapshot rendered by the renderer-independent loading screen (TDD-034a).
+     */
+    fun buildLoadingScreenSnapshot(): LoadingScreenSnapshot {
+        androidMemorySampler.sampleIfDue()
+        val tracker = startupLifecycleTracker
+        val activeStage = tracker.activeStage ?: tracker.failedStage
+        val stageProgress = if (activeStage != null) {
+            tracker.progressOf(activeStage)
+        } else {
+            tracker.overallProgress()
+        }
+        val overallProgress = tracker.overallProgress()
+        val modEntries = modRegistry.mods.map { loaded ->
+            val label = when (loaded.status) {
+                com.nitrous.tessellate.modding.ModStatus.LOADED -> "Loaded"
+                com.nitrous.tessellate.modding.ModStatus.DISABLED -> "Disabled"
+                else -> "Failed"
+            }
+            LoadingModEntry(
+                id = loaded.manifest.id,
+                name = loaded.manifest.name.ifBlank { loaded.manifest.id },
+                statusLabel = label
+            )
+        }
+        val regStatus = StartupLoadingOverlayController.formatStageStatusLabel(
+            tracker.statusOf(StartupLifecycleStage.REGISTRY_BOOTSTRAP)
+        )
+        val worldGenStatus = StartupLoadingOverlayController.formatStageStatusLabel(
+            tracker.statusOf(StartupLifecycleStage.WORLD_CODE_INIT)
+        )
+        val atlasStatus = StartupLoadingOverlayController.formatStageStatusLabel(
+            tracker.statusOf(StartupLifecycleStage.TEXTURE_ATLAS_BUILD)
+        )
+        val rendererStatus = StartupLoadingOverlayController.formatStageStatusLabel(
+            tracker.statusOf(StartupLifecycleStage.RENDERER_INIT)
+        )
+        val luaKtStatus = StartupLoadingOverlayController.formatStageStatusLabel(
+            tracker.statusOf(StartupLifecycleStage.LUAKT_RUNTIME_INIT)
+        )
+        val audioStatus = StartupLoadingOverlayController.formatStageStatusLabel(
+            tracker.statusOf(StartupLifecycleStage.AUDIO_FRAMEWORK_INIT)
+        )
+        val failStage = tracker.failedStage
+        val failureMsg = startupFailure?.let { it.message ?: it::class.java.simpleName }
+            ?: failStage?.let { tracker.errorOf(it) }
+
+        return LoadingScreenSnapshot(
+            activeStageName = StartupLoadingOverlayController.stageTitle(activeStage),
+            stageProgress = stageProgress,
+            overallProgress = overallProgress,
+            luaKtStatus = luaKtStatus,
+            audioFrameworkStatus = audioStatus,
+            mods = modEntries,
+            blockRegistryStatus = regStatus,
+            itemRegistryStatus = regStatus,
+            entitySystemStatus = worldGenStatus,
+            worldGeneratorStatus = worldGenStatus,
+            textureAtlasStatus = atlasStatus,
+            rendererStatus = rendererStatus,
+            memory = androidMemorySampler.snapshot(),
+            uiPresentation = refreshChronos.snapshot(),
+            // Game FPS is explicitly N/A during loading (separate from Refresh Chronos)
+            gameFps = if (hasRenderedFirstFrame) uiRenderer.currentFps else null,
+            failureMessage = failureMsg
+        )
     }
 
     fun shareMemoryProfile(): ReferenceActionResult {
@@ -1389,8 +1614,10 @@ class TessellateEngine(
                 return
             }
         }
+        var glLifecycleStage = StartupLifecycleStage.RENDERER_INIT
         try {
             updateStartupStage(StartupStage.RENDERER_INITIALIZING)
+            startupLifecycleTracker.beginStage(StartupLifecycleStage.RENDERER_INIT)
             testRendererInitHook?.invoke()
             val isContextRecreation = glSurfaceInitialized
             glSurfaceInitialized = true
@@ -1406,18 +1633,28 @@ class TessellateEngine(
             // Initialize texture pipeline on the active GL thread
             texturePipeline.initGl()
 
-            // Load prototype and controller textures from assets
-            for (id in TextureConstants.ALL_ASSET_IDS) {
+            // Load prototype/controller textures and build static texture atlas (countable!)
+            glLifecycleStage = StartupLifecycleStage.TEXTURE_ATLAS_BUILD
+            val totalTextures = TextureConstants.ALL_ASSET_IDS.size
+            startupLifecycleTracker.beginStage(StartupLifecycleStage.TEXTURE_ATLAS_BUILD, totalWorkUnits = totalTextures)
+            for ((idx, id) in TextureConstants.ALL_ASSET_IDS.withIndex()) {
                 val path = TextureConstants.getAssetPath(id)
                 val success = texturePipeline.loadTexture(id, path)
                 if (!success) {
                     Log.w(TAG, "Failed initial load for asset: $path")
                 }
+                startupLifecycleTracker.updateStageProgress(
+                    StartupLifecycleStage.TEXTURE_ATLAS_BUILD,
+                    idx + 1,
+                    totalTextures
+                )
             }
 
             // Build 64x64 texture atlas for world chunk single-draw-call rendering
             texturePipeline.buildAtlas()
+            startupLifecycleTracker.endStage(StartupLifecycleStage.TEXTURE_ATLAS_BUILD, StageStatus.OK)
 
+            glLifecycleStage = StartupLifecycleStage.RENDERER_INIT
             // Initialize World Scene with Player controller
             worldScene.init(this)
 
@@ -1435,7 +1672,14 @@ class TessellateEngine(
             fpsTimerNs = lastFrameTimeNs
             frameCount = 0
             rendererInitialized = true
+            startupLifecycleTracker.endStage(StartupLifecycleStage.RENDERER_INIT, StageStatus.OK)
         } catch (t: Throwable) {
+            startupLifecycleTracker.failStage(glLifecycleStage, t)
+            if (glLifecycleStage != StartupLifecycleStage.RENDERER_INIT &&
+                startupLifecycleTracker.statusOf(StartupLifecycleStage.RENDERER_INIT) == StageStatus.RUNNING
+            ) {
+                startupLifecycleTracker.failStage(StartupLifecycleStage.RENDERER_INIT, t)
+            }
             cleanupPartialInitialization(
                 failedStage = StartupStage.RENDERER_INITIALIZING,
                 category = StartupFailureCategory.GL_RENDERER_INIT,
@@ -1476,15 +1720,17 @@ class TessellateEngine(
         val deltaSec = ((currentNs - lastFrameTimeNs) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.05f)
         lastFrameTimeNs = currentNs
 
-        // FPS Calculation
+        // FPS Calculation (kept strictly separate from Refresh Chronos presentation intervals)
         frameCount++
         if (currentNs - fpsTimerNs >= 1_000_000_000L) {
             uiRenderer.currentFps = frameCount
             uiRenderer.currentFrameTimeMs = 1000f / frameCount.coerceAtLeast(1)
+            refreshChronos.gameFps = frameCount
             frameCount = 0
             fpsTimerNs = currentNs
         }
         memoryProfiler.sampleIfDue()
+        androidMemorySampler.sampleIfDue()
 
         val hadFirstFrame = hasRenderedFirstFrame
         try {
@@ -1558,6 +1804,10 @@ class TessellateEngine(
             }
             if (!hadFirstFrame) {
                 hasRenderedFirstFrame = true
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.FIRST_FRAME_PRESENTED, detail = "main-menu frame")
+                startupLifecycleTracker.endStage(StartupLifecycleStage.FIRST_FRAME_PRESENTED, StageStatus.OK, detail = "main-menu frame")
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.READY)
+                startupLifecycleTracker.endStage(StartupLifecycleStage.READY, StageStatus.OK)
                 updateStartupStage(StartupStage.FIRST_FRAME_PRODUCED)
                 updateStartupStage(StartupStage.READY)
                 onFirstFrameRendered?.invoke()
@@ -1802,6 +2052,7 @@ class TessellateEngine(
             isEngineDestroyed = true
             isStartupInitialized = false
             rendererInitialized = false
+            fastBootPrefetcher.cancelForShutdown()
             worldScene.worldRenderer.parallelMesher.shutdown()
             worldScene.worldRenderer.nativeBufferPool.release()
             worldScene.release()

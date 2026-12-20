@@ -358,6 +358,36 @@ object VanillaSettingsRegistrar {
             }
         }
 
+        refs.registerProperty(
+            id = "Hud.frequencyHz",
+            valueType = ReferenceValueType.NUMBER,
+            getter = { engine.currentSettings.hudFrequencyHz.toDouble() },
+            setter = { raw ->
+                val v = (raw as Number).toDouble().roundToInt().let { cand ->
+                    if (cand in GameSettings.VALID_HUD_FREQUENCY_HZ) cand else 20
+                }
+                engine.updateAndPersistSettings { it.copy(hudFrequencyHz = v) }
+            }
+        )
+
+        refs.registerProperty(
+            id = "Renderer.occlusionDepthPrePass",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.occlusionDepthPrePass },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(occlusionDepthPrePass = v) }
+            }
+        )
+
+        refs.registerAction(id = "Debug.resetFastBootCatalog") {
+            val ok = engine.resetFastBootCatalog()
+            ReferenceActionResult(
+                ok,
+                if (ok) "FastBoot catalog cleared; will re-benchmark next launch" else "Failed clearing FastBoot catalog"
+            )
+        }
+
         // 3. Register Vanilla Settings Definitions (ONLY existing engine functionality)
         val defaults = GameSettings()
 
@@ -708,6 +738,41 @@ object VanillaSettingsRegistrar {
             )
         )
 
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_occlusion_depth_pre_pass",
+                label = "Occlusion Depth Pre-Pass",
+                description = "Testing toggle: off uses hierarchy-from-existing-depth (default)",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Renderer.occlusionDepthPrePass",
+                defaultValue = defaults.occlusionDepthPrePass,
+                categoryId = CAT_DEBUG_RENDERING,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 47
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:hud_frequency_hz",
+                label = "HUD Update Rate",
+                description = "Decoupled HUD frequency independent of world FPS",
+                controlType = SettingControlType.SELECTOR,
+                referenceId = "Hud.frequencyHz",
+                defaultValue = defaults.hudFrequencyHz.toString(),
+                categoryId = CAT_DEBUG_RENDERING,
+                options = listOf(
+                    SelectorOption("10", "10 Hz"),
+                    SelectorOption("15", "15 Hz"),
+                    SelectorOption("20", "20 Hz"),
+                    SelectorOption("30", "30 Hz"),
+                    SelectorOption("60", "60 Hz")
+                ),
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 48
+            )
+        )
+
         // --- Debug Options: Player Cheats ---
         registry.registerSetting(
             SettingDefinition(
@@ -818,6 +883,20 @@ object VanillaSettingsRegistrar {
                 persist = false,
                 screen = SettingScreenTarget.DEBUG_OPTIONS,
                 order = 50
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_reset_fastboot_catalog",
+                label = "Reset FastBoot Catalog",
+                description = "Clears saved class prefetch catalog; re-benchmarks next launch",
+                controlType = SettingControlType.BUTTON,
+                referenceId = "Debug.resetFastBootCatalog",
+                categoryId = CAT_DEBUG_ACTIONS,
+                persist = false,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 55
             )
         )
 

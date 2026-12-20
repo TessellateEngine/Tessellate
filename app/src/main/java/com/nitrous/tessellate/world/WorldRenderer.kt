@@ -60,6 +60,18 @@ class WorldRenderer(
             nativeBufferPool.setEnabled(value)
         }
 
+    // TDD-034b Section 2.1: gated OFF by default until benchmark confirmation
+    @Volatile
+    var subDataUploadEnabled: Boolean = false
+        set(value) {
+            field = value
+            synchronized(meshSwapLock) {
+                for (i in 0 until chunkMeshes.size) {
+                    chunkMeshes[i].subDataUploadEnabled = value
+                }
+            }
+        }
+
     private val meshSwapLock = Any()
     private val chunkMeshMap = LinkedHashMap<ChunkPos, ChunkMesh>()
     private val chunkMeshes = mutableListOf<ChunkMesh>()
@@ -121,6 +133,9 @@ class WorldRenderer(
         private set
 
     fun getChunkMeshes(): List<ChunkMesh> = synchronized(meshSwapLock) { chunkMeshes.toList() }
+
+    val loadedMeshCount: Int
+        get() = synchronized(meshSwapLock) { chunkMeshes.size }
 
     /**
      * Thread-safe deferred request to flush and rebuild chunk GPU buffers at the next safe

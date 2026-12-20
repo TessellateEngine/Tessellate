@@ -30,4 +30,11 @@
     <string name="safe_mode_banner_title">SAFE MODE</string>
     <string name="safe_mode_restart_normal">Restart Normally</string>
     <string name="safe_mode_diagnostics">Diagnostics</string>
+    <string name="loading_screen_title">TESSELLATE</string>
+    <string name="loading_screen_subtitle">INITIALIZING</string>
+    <string name="loading_section_progress">STARTUP PROGRESS</string>
+    <string name="loading_section_mods">MODS</string>
+    <string name="loading_section_vanilla">VANILLA SYSTEMS</string>
+    <string name="loading_section_memory">MEMORY</string>
+    <string name="loading_section_refresh_chronos">REFRESH CHRONOS</string>
 </resources>

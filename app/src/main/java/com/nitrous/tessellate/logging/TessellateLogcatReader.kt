@@ -170,13 +170,23 @@ class TessellateLogcatReader(
     /**
      * Writes the current ring buffer contents to `files/logs/tessellate_logs.txt` atomically.
      */
-    fun exportToFile(context: Context): File {
+    fun exportToFile(context: Context, extraSection: String? = null): File {
         val logFile = resolveExportLogFile(context)
         val lines = snapshotLines()
-        val content = if (lines.isEmpty()) {
+        val body = if (lines.isEmpty()) {
             "# Tessellate Logs (no matching Tessellate/ModLoader logcat lines captured yet)\n"
         } else {
             lines.joinToString(separator = "\n", postfix = "\n")
+        }
+        val content = if (!extraSection.isNullOrBlank()) {
+            buildString {
+                append(extraSection)
+                if (!extraSection.endsWith('\n')) append('\n')
+                append('\n')
+                append(body)
+            }
+        } else {
+            body
         }
         writeTextAtomically(logFile, content)
         return logFile
