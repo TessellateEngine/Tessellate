@@ -144,7 +144,11 @@ def discover():
     emit("| Name | ID | State | Manual dispatch | File |")
     emit("|---|---:|---|---|---|")
     for item in sorted(items, key=lambda entry: entry["name"].lower()):
-        manual = "Yes" if item.get("path") else "Check YAML"
+        try:
+            definition = workflow_definition(item)
+            manual = "Yes" if "workflow_dispatch" in (definition.get("on") or {}) else "No"
+        except Exception:
+            manual = "Unknown"
         emit(f"| {item['name']} | {item['id']} | {item['state']} | {manual} | `{item['path']}` |")
     emit(f"\n[Open repository Actions](https://github.com/{REPO}/actions)")
 
