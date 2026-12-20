@@ -1,0 +1,77 @@
+name: Tessellate CI Control Center
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Choose what the control center should do"
+        required: true
+        type: choice
+        options:
+          - discover
+          - dispatch
+          - inspect
+          - cancel
+          - rerun
+          - enable
+          - disable
+        default: discover
+      workflow_file:
+        description: "Target workflow filename, full path, or numeric workflow ID"
+        required: false
+        type: string
+        default: ""
+      target_ref:
+        description: "Branch or tag to dispatch the target workflow against"
+        required: false
+        type: string
+        default: main
+      inputs_json:
+        description: "JSON object containing the target workflow's inputs"
+        required: false
+        type: string
+        default: "{}"
+      run_id:
+        description: "Workflow run ID for inspect, cancel, or rerun"
+        required: false
+        type: number
+        default: 0
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ci-control-center-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  control:
+    name: Execute Control Center Operation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install YAML parser
+        run: python -m pip install --disable-pip-version-check "PyYAML==6.0.2"
+
+      - name: Run control center
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          OPERATION: ${{ inputs.operation }}
+          WORKFLOW_FILE: ${{ inputs.workflow_file }}
+          TARGET_REF: ${{ inputs.target_ref }}
+          INPUTS_JSON: ${{ inputs.inputs_json }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: python .github/scripts/ci_control_center.py
