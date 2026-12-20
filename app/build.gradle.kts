@@ -5,6 +5,7 @@ import java.util.zip.ZipInputStream
 
 plugins {
   alias(libs.plugins.android.application)
+  alias(libs.plugins.detekt)
   alias(libs.plugins.google.devtools.ksp)
 }
 
