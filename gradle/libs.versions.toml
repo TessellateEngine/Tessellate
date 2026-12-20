@@ -6,6 +6,7 @@ junitVersion = "1.3.0"
 espressoCore = "3.7.0"
 lifecycleRuntimeKtx = "2.8.7"
 kotlin = "2.2.10"
+detekt = "2.0.0-alpha.0"
 googleDevtoolsKsp = "2.3.5"
 roomRuntime = "2.7.0"
 roomKtx = "2.7.0"
@@ -86,6 +87,7 @@ cbor = { group = "co.nstant.in", name = "cbor", version.ref = "cbor" }
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+detekt = { id = "dev.detekt", version.ref = "detekt" }
 google-devtools-ksp = { id = "com.google.devtools.ksp", version.ref = "googleDevtoolsKsp" }
 secrets = { id = "com.google.android.libraries.mapsplatform.secrets-gradle-plugin", version.ref = "secretsGradlePlugin" }
 google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }
