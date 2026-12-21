@@ -486,10 +486,10 @@ class SettingsManager(
             return null
         }
 
-        checkIntRange("renderDistance", 1..16)?.let { return it }
-        checkFloatRange("sensitivity", 0.05f, 2.0f)?.let { return it }
-        checkFloatRange("fov", 30.0f, 110.0f)?.let { return it }
-        checkFloatRange("soundVolume", 0.0f, 1.0f)?.let { return it }
+        checkIntRange("renderDistance", GameSettings.RENDER_DISTANCE_RANGE)?.let { return it }
+        checkFloatRange("sensitivity", GameSettings.MIN_SENSITIVITY, GameSettings.MAX_SENSITIVITY)?.let { return it }
+        checkFloatRange("fov", GameSettings.MIN_FOV, GameSettings.MAX_FOV)?.let { return it }
+        checkFloatRange("soundVolume", GameSettings.MIN_SOUND_VOLUME, GameSettings.MAX_SOUND_VOLUME)?.let { return it }
         if (obj.has("maxFps")) {
             if (obj.isNull("maxFps")) return "'maxFps' is null"
             val v = obj.opt("maxFps")
@@ -499,7 +499,7 @@ class SettingsManager(
                 return "'maxFps' is not an allowed frame cap"
             }
         }
-        checkFloatRange("uiScale", 0.75f, 1.25f)?.let { return it }
+        checkFloatRange("uiScale", GameSettings.MIN_UI_SCALE, GameSettings.MAX_UI_SCALE)?.let { return it }
         checkIntRange(
             "logcatBufferSize",
             TessellateLogcatReader.MIN_BUFFER_SIZE..TessellateLogcatReader.MAX_BUFFER_SIZE
@@ -526,7 +526,12 @@ class SettingsManager(
             "enableUiFrequencyDecoupling",
             "enableFastBootPrefetch",
             "enableTextLayoutCache",
-            "enableChunkSubDataUpload"
+            "enableChunkSubDataUpload",
+            "showDebugTab",
+            "enableExperiments",
+            "debugForceKeyboardSection",
+            "debugForceMouseSection",
+            "debugForceControllerSection"
         )
         for (k in boolKeys) {
             checkBool(k)?.let { return it }
@@ -539,6 +544,10 @@ class SettingsManager(
             if (!d.isFinite() || d % 1.0 != 0.0 || d.toInt() !in GameSettings.VALID_HUD_FREQUENCY_HZ) {
                 return "'hudFrequencyHz' is not an allowed HUD frequency"
             }
+        }
+
+        if (obj.has("keybinds") && !obj.isNull("keybinds") && obj.opt("keybinds") !is JSONObject) {
+            return "'keybinds' is not a JSON object"
         }
 
         if (obj.has("modValues") && !obj.isNull("modValues") && obj.opt("modValues") !is JSONObject) {
@@ -607,6 +616,24 @@ class SettingsManager(
             }
         }
 
+        val keybindMap = LinkedHashMap<String, String>()
+        val keybindObj = obj.optJSONObject("keybinds")
+        if (keybindObj != null) {
+            val keys = keybindObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (!keybindObj.isNull(key)) {
+                    val rawId = keybindObj.opt(key)?.toString().orEmpty()
+                    val parsed = com.nitrous.tessellate.input.InputBindingParser.fromNormalizedIdentifier(rawId)
+                    if (parsed != null) {
+                        keybindMap[key] = parsed.toStorageString()
+                    } else if (rawId.isNotBlank()) {
+                        Log.w(TAG, "Recovered invalid keybind '$rawId' for '$key' to unbound.")
+                    }
+                }
+            }
+        }
+
         val modMap = LinkedHashMap<String, String>()
         val modObj = obj.optJSONObject("modValues")
         if (modObj != null) {
@@ -650,6 +677,12 @@ class SettingsManager(
                 enableFastBootPrefetch = readBoolean("enableFastBootPrefetch", defaults.enableFastBootPrefetch),
                 enableTextLayoutCache = readBoolean("enableTextLayoutCache", defaults.enableTextLayoutCache),
                 enableChunkSubDataUpload = readBoolean("enableChunkSubDataUpload", defaults.enableChunkSubDataUpload),
+                showDebugTab = readBoolean("showDebugTab", defaults.showDebugTab),
+                enableExperiments = readBoolean("enableExperiments", defaults.enableExperiments),
+                debugForceKeyboardSection = readBoolean("debugForceKeyboardSection", defaults.debugForceKeyboardSection),
+                debugForceMouseSection = readBoolean("debugForceMouseSection", defaults.debugForceMouseSection),
+                debugForceControllerSection = readBoolean("debugForceControllerSection", defaults.debugForceControllerSection),
+                keybinds = keybindMap,
                 modValues = modMap
             )
         )
@@ -680,7 +713,9 @@ class SettingsManager(
                 testWriteBoundaryHook?.invoke(SettingsWriteStage.BEFORE_SYNC, settingsFile, tmpFile)
                 try {
                     fos.fd.sync()
-                } catch (_: java.io.SyncFailedException) {}
+                } catch (_: java.io.SyncFailedException) {
+                    // Best-effort fsync: some virtualized/FUSE filesystems reject fd.sync().
+                }
             }
 
             // Never overwrite a valid primary/backup with an unvalidated temp file
@@ -700,7 +735,9 @@ class SettingsManager(
                     bakFos.flush()
                     try {
                         bakFos.fd.sync()
-                    } catch (_: java.io.SyncFailedException) {}
+                    } catch (_: java.io.SyncFailedException) {
+                        // Best-effort fsync: some virtualized/FUSE filesystems reject fd.sync().
+                    }
                 }
                 if (backupTmpFile.renameTo(backupFile) ||
                     (backupFile.delete() && backupTmpFile.renameTo(backupFile))
@@ -769,23 +806,23 @@ class SettingsManager(
 
     fun sanitize(candidate: GameSettings): GameSettings {
         val defaults = GameSettings()
-        val safeRenderDistance = if (candidate.renderDistance in 1..16) {
+        val safeRenderDistance = if (candidate.renderDistance in GameSettings.RENDER_DISTANCE_RANGE) {
             candidate.renderDistance
         } else {
             defaults.renderDistance
         }
         val safeSensitivity = if (candidate.sensitivity.isFinite()) {
-            candidate.sensitivity.coerceIn(0.05f, 2.0f)
+            candidate.sensitivity.coerceIn(GameSettings.MIN_SENSITIVITY, GameSettings.MAX_SENSITIVITY)
         } else {
             defaults.sensitivity
         }
         val safeFov = if (candidate.fov.isFinite()) {
-            candidate.fov.coerceIn(30.0f, 110.0f)
+            candidate.fov.coerceIn(GameSettings.MIN_FOV, GameSettings.MAX_FOV)
         } else {
             defaults.fov
         }
         val safeVolume = if (candidate.soundVolume.isFinite()) {
-            candidate.soundVolume.coerceIn(0.0f, 1.0f)
+            candidate.soundVolume.coerceIn(GameSettings.MIN_SOUND_VOLUME, GameSettings.MAX_SOUND_VOLUME)
         } else {
             defaults.soundVolume
         }
@@ -795,7 +832,7 @@ class SettingsManager(
             defaults.maxFps
         }
         val safeUiScale = if (candidate.uiScale.isFinite()) {
-            candidate.uiScale.coerceIn(0.75f, 1.25f)
+            candidate.uiScale.coerceIn(GameSettings.MIN_UI_SCALE, GameSettings.MAX_UI_SCALE)
         } else {
             defaults.uiScale
         }
@@ -841,6 +878,15 @@ class SettingsManager(
             enableFastBootPrefetch = candidate.enableFastBootPrefetch,
             enableTextLayoutCache = candidate.enableTextLayoutCache,
             enableChunkSubDataUpload = candidate.enableChunkSubDataUpload,
+            showDebugTab = candidate.showDebugTab,
+            enableExperiments = candidate.enableExperiments,
+            debugForceKeyboardSection = candidate.debugForceKeyboardSection,
+            debugForceMouseSection = candidate.debugForceMouseSection,
+            debugForceControllerSection = candidate.debugForceControllerSection,
+            keybinds = candidate.keybinds.mapNotNull { (k, v) ->
+                com.nitrous.tessellate.input.InputBindingParser.fromNormalizedIdentifier(v)
+                    ?.let { k to it.toStorageString() }
+            }.toMap(),
             modValues = candidate.modValues.toMap()
         )
     }

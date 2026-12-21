@@ -239,7 +239,9 @@ class SettingReferenceRegistry {
                     }
                 }
             }
-            SettingControlType.SELECTOR -> {
+            SettingControlType.SELECTOR,
+            SettingControlType.CYCLING,
+            SettingControlType.DROPDOWN -> {
                 if (ref !is RegisteredReference.PropertyReference ||
                     (ref.valueType != ReferenceValueType.STRING && ref.valueType != ReferenceValueType.NUMBER)
                 ) {
@@ -252,6 +254,48 @@ class SettingReferenceRegistry {
                         false,
                         "Selector setting '${definition.id}' must specify at least one option."
                     )
+                } else {
+                    SettingValidationResult(true)
+                }
+            }
+            SettingControlType.TEXT_FIELD -> {
+                if (!definition.isTextFieldAllowed) {
+                    SettingValidationResult(
+                        false,
+                        "Text field setting '${definition.id}' is mod-only and disallowed for built-in settings."
+                    )
+                } else if (ref !is RegisteredReference.PropertyReference || ref.valueType != ReferenceValueType.STRING) {
+                    SettingValidationResult(
+                        false,
+                        "Text field setting '${definition.id}' requires a STRING property reference."
+                    )
+                } else {
+                    SettingValidationResult(true)
+                }
+            }
+            SettingControlType.VARIANCE -> {
+                if (ref !is RegisteredReference.PropertyReference) {
+                    SettingValidationResult(false, "Variance setting '${definition.id}' requires a property reference.")
+                } else {
+                    val min = definition.min
+                    val max = definition.max
+                    if (min == null || max == null || !min.isFinite() || !max.isFinite() || min >= max) {
+                        SettingValidationResult(false, "Variance setting '${definition.id}' must define valid numeric bounds with min < max.")
+                    } else {
+                        SettingValidationResult(true)
+                    }
+                }
+            }
+            SettingControlType.KEYBIND -> {
+                if (ref !is RegisteredReference.PropertyReference || ref.valueType != ReferenceValueType.STRING) {
+                    SettingValidationResult(false, "Keybind setting '${definition.id}' requires a STRING property reference.")
+                } else {
+                    SettingValidationResult(true)
+                }
+            }
+            SettingControlType.COLOR_PICKER -> {
+                if (ref !is RegisteredReference.PropertyReference || ref.valueType != ReferenceValueType.STRING) {
+                    SettingValidationResult(false, "Color picker setting '${definition.id}' requires a STRING property reference.")
                 } else {
                     SettingValidationResult(true)
                 }

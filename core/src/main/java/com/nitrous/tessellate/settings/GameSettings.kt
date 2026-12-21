@@ -37,9 +37,25 @@ data class GameSettings(
     var enableFastBootPrefetch: Boolean = false,
     var enableTextLayoutCache: Boolean = false,
     var enableChunkSubDataUpload: Boolean = false,
+    // TDD-034.5: tab gating, Controls section debug force-enable, and normalized keybinds
+    var showDebugTab: Boolean = false,
+    var enableExperiments: Boolean = false,
+    var debugForceKeyboardSection: Boolean = false,
+    var debugForceMouseSection: Boolean = false,
+    var debugForceControllerSection: Boolean = false,
+    var keybinds: Map<String, String> = emptyMap(),
     var modValues: Map<String, String> = emptyMap()
 ) {
     companion object {
+        val RENDER_DISTANCE_RANGE = 1..16
+        const val MIN_SENSITIVITY = 0.05f
+        const val MAX_SENSITIVITY = 2.0f
+        const val MIN_FOV = 30.0f
+        const val MAX_FOV = 110.0f
+        const val MIN_SOUND_VOLUME = 0.0f
+        const val MAX_SOUND_VOLUME = 1.0f
+        const val MIN_UI_SCALE = 0.75f
+        const val MAX_UI_SCALE = 1.25f
         val VALID_MAX_FPS = setOf(0, 30, 60, 120)
         val VALID_HUD_FREQUENCY_HZ = setOf(10, 15, 20, 30, 60)
     }

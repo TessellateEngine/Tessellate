@@ -127,9 +127,9 @@ class Tdd016SettingsAndModdingTest {
             assertFalse(engine.currentSettings.showCoordinates)
             assertTrue(engine.currentSettings.enableDebugOptions)
 
-            // Verify NO nonexistent systems (audio / dynamic lighting) are exposed in SettingsRegistry
+            // Verify nonexistent dynamic lighting settings are not exposed in SettingsRegistry (audio shipped in TDD-033.5)
             val allLabelsAndIds = engine.settingsRegistry.getAllSettings().flatMap { listOf(it.id.lowercase(), it.label.lowercase()) }
-            assertFalse(allLabelsAndIds.any { it.contains("audio") || it.contains("volume") || it.contains("sound") || it.contains("lighting") })
+            assertFalse(allLabelsAndIds.any { it.contains("lighting") })
 
             // Modify settings via data-driven UI registry & verify immediate persistence across restart
             assertTrue(engine.settingsRegistry.setValue("tessellate:render_distance", 6).isValid)

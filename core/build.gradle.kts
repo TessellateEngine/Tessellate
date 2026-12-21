@@ -25,3 +25,10 @@ dependencies {
     "ksp"(libs.moshi.kotlin.codegen)
     testImplementation(libs.junit)
 }
+
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(files("$rootDir/config/detekt/detekt.yml"))
+    baseline.set(file("$projectDir/detekt-baseline.xml"))
+}
+

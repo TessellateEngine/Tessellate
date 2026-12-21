@@ -965,6 +965,12 @@ class TexturedUiRenderer(
             },
             drawSliderTrackFn = { rect, fraction ->
                 drawSettingsSliderBar(shader, pipeline, rect, fraction)
+            },
+            drawSolidQuadFn = { x, y, w, h, r, g, b, a ->
+                drawQuad(shader, x, y, w, h, r, g, b, a)
+            },
+            drawRectOutlineFn = { x, y, w, h, thickness, r, g, b, a ->
+                drawOutline(shader, x, y, w, h, thickness, r, g, b, a)
             }
         )
     }

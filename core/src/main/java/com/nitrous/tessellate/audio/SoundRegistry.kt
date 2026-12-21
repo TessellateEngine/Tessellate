@@ -1,8 +1,10 @@
 package com.nitrous.tessellate.audio
 
 import com.squareup.moshi.JsonAdapter
+import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -45,8 +47,10 @@ class SoundRegistry(
         }
         val parsed = try {
             mapAdapter.fromJson(jsonString)
-        } catch (t: Throwable) {
-            throw IllegalArgumentException("Invalid sound registration JSON: ${t.message}", t)
+        } catch (e: JsonDataException) {
+            throw IllegalArgumentException("Invalid sound registration JSON: ${e.message}", e)
+        } catch (e: IOException) {
+            throw IllegalArgumentException("Invalid sound registration JSON: ${e.message}", e)
         } ?: throw IllegalArgumentException("Sound registration JSON parsed to null.")
 
         val rawId = (parsed["id"] as? String)?.trim().orEmpty()

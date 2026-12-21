@@ -1,0 +1,153 @@
+config:
+  validation: true
+  warningsAsErrors: false
+  checkExhaustiveness: false
+
+# ---------------------------------------------------------------------------
+# High-signal checks: correctness, reliability, performance, coroutines
+# ---------------------------------------------------------------------------
+potential-bugs:
+  active: true
+  AvoidReferentialEquality:
+    active: true
+  EqualsWithHashCodeExist:
+    active: true
+  ExplicitGarbageCollectionCall:
+    active: true
+  UnsafeCallOnNullableType:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+  UnsafeCast:
+    active: true
+
+performance:
+  active: true
+  ArrayPrimitive:
+    active: true
+  ForEachOnRange:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+  SpreadOperator:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+  UnnecessaryTemporaryInstantiation:
+    active: true
+
+coroutines:
+  active: true
+  RedundantSuspendModifier:
+    active: true
+  # Engine manages dedicated dispatchers intentionally (audio, meshing, IO).
+  InjectDispatcher:
+    active: false
+
+exceptions:
+  active: true
+  PrintStackTrace:
+    active: true
+  RethrowCaughtException:
+    active: true
+  ReturnFromFinally:
+    active: true
+  SwallowedException:
+    active: true
+    ignoredExceptionTypes:
+      - 'InterruptedException'
+      - 'MalformedURLException'
+      - 'NumberFormatException'
+      - 'ParseException'
+      - 'SyncFailedException'
+  TooGenericExceptionCaught:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+    exceptionNames:
+      - 'Error'
+      - 'Throwable'
+      - 'Exception'
+  TooGenericExceptionThrown:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+
+empty-blocks:
+  active: true
+  EmptyCatchBlock:
+    active: true
+    allowedExceptionNameRegex: '_|(ignore|expected).*'
+  # Default no-op interface hooks (e.g., GraphicsBackend) and default empty lambdas are intentional.
+  EmptyFunctionBlock:
+    active: false
+  EmptyDefaultConstructor:
+    active: false
+
+# ---------------------------------------------------------------------------
+# Complexity: raised to catch true outliers without fighting real algorithms
+# ---------------------------------------------------------------------------
+complexity:
+  active: true
+  CyclomaticComplexMethod:
+    active: true
+    allowedComplexity: 25
+    ignoreSingleWhenExpression: true
+    ignoreSimpleWhenEntries: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+  LongMethod:
+    active: true
+    allowedLines: 120
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+  LargeClass:
+    active: false
+  LongParameterList:
+    active: true
+    allowedFunctionParameters: 8
+    allowedConstructorParameters: 10
+    ignoreDefaultParameters: true
+    ignoreDataClasses: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+  NestedBlockDepth:
+    active: true
+    allowedDepth: 5
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+  TooManyFunctions:
+    active: false
+  ComplexCondition:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+
+# ---------------------------------------------------------------------------
+# Style: disable formatting/metric noise, keep dead-code hygiene
+# ---------------------------------------------------------------------------
+style:
+  active: true
+  MagicNumber:
+    active: false
+  MaxLineLength:
+    active: false
+  ReturnCount:
+    active: false
+  WildcardImport:
+    active: false
+  UnusedParameter:
+    active: true
+    allowedNames: 'ignored|expected|_'
+  UnusedPrivateClass:
+    active: true
+  UnusedPrivateFunction:
+    active: true
+  UnusedPrivateProperty:
+    active: true
+    allowedNames: 'ignored|expected|serialVersionUID|_'
+  UnusedVariable:
+    active: true
+  LoopWithTooManyJumpStatements:
+    active: false
+  ThrowsCount:
+    active: false
+  UtilityClassWithPublicConstructor:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']
+
+naming:
+  active: true
+  ClassNaming:
+    active: true
+    excludes: ['**/test/**', '**/androidTest/**', '**/androidUnitTest/**']

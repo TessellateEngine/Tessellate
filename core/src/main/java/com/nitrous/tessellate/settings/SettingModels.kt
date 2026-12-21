@@ -7,6 +7,12 @@ enum class SettingControlType(val wireName: String) {
     TOGGLE("toggle"),
     SLIDER("slider"),
     SELECTOR("selector"),
+    CYCLING("cycling"),
+    DROPDOWN("dropdown"),
+    TEXT_FIELD("text_field"),
+    VARIANCE("variance"),
+    KEYBIND("keybind"),
+    COLOR_PICKER("color_picker"),
     BUTTON("button");
 
     companion object {
@@ -16,6 +22,69 @@ enum class SettingControlType(val wireName: String) {
             return entries.firstOrNull { it.wireName == normalized }
         }
     }
+}
+
+/**
+ * Locked top-level Settings tab order (TDD-034.5 §1.1).
+ * Uses full word "Miscellaneous" in the UI.
+ */
+enum class SettingsTabId(val wireId: String, val displayName: String, val order: Int) {
+    GENERAL("general", "General", 1),
+    GRAPHICS("graphics", "Graphics", 2),
+    ACCESSIBILITY("accessibility", "Accessibility", 3),
+    CONTROLS("controls", "Controls", 4),
+    CULLING("culling", "Culling", 5),
+    MISCELLANEOUS("miscellaneous", "Miscellaneous", 6),
+    EXPERIMENTS("experiments", "Experiments", 7),
+    DEBUG("debug", "Debug", 8);
+
+    companion object {
+        fun fromWireId(raw: String?): SettingsTabId? {
+            if (raw.isNullOrBlank()) return null
+            val norm = raw.trim().lowercase()
+            return entries.firstOrNull { it.wireId == norm }
+        }
+    }
+}
+
+/**
+ * Color picker presentation subtype per setting (TDD-034.5 §2.8 & §8).
+ * Invalid subtypes recover to [HEX].
+ */
+enum class ColorPickerSubtype(val wireName: String) {
+    HSV_TRIANGLE("hsv_triangle"),
+    HSV_SQUARE("hsv_square"),
+    HSV_CIRCLE("hsv_circle"),
+    HEX("hex"),
+    SWATCHES("swatches"),
+    GRADIENT_VARIANCE("gradient_variance");
+
+    companion object {
+        fun fromWireNameOrFallback(raw: String?): Pair<ColorPickerSubtype, Boolean> {
+            if (raw.isNullOrBlank()) return HEX to false
+            val norm = raw.trim().lowercase()
+            val match = entries.firstOrNull { it.wireName == norm }
+            return if (match != null) match to false else HEX to true
+        }
+    }
+}
+
+/**
+ * Policy for duplicate keybind detection (TDD-034.5.1 §6.3).
+ */
+enum class DuplicateBindingPolicy {
+    ALLOW_WITH_WARNING,
+    UNIQUE
+}
+
+/**
+ * Input device category for Controls tab sections and keybinds.
+ */
+enum class InputDeviceKind(val wireName: String, val displayName: String) {
+    TOUCH("touch", "Touch"),
+    KEYBOARD("keyboard", "Keyboard"),
+    MOUSE("mouse", "Mouse"),
+    CONTROLLER("controller", "Controller")
 }
 
 /**
@@ -34,16 +103,35 @@ data class SettingCategory(
     val label: String,
     val ownerModId: String? = null,
     val screen: SettingScreenTarget = SettingScreenTarget.SETTINGS,
-    val order: Int = 100
+    val order: Int = 100,
+    val tabId: SettingsTabId? = null,
+    val collapsible: Boolean = true
 )
 
 /**
- * Choice item for [SettingControlType.SELECTOR] settings.
+ * Choice item for [SettingControlType.SELECTOR], [SettingControlType.CYCLING], and [SettingControlType.DROPDOWN] settings.
  */
 data class SelectorOption(
     val value: String,
     val label: String
 )
+
+/**
+ * Optional configuration for [SettingControlType.COLOR_PICKER] settings.
+ */
+data class ColorPickerConfig(
+    val subtype: ColorPickerSubtype = ColorPickerSubtype.HEX,
+    val hasAlpha: Boolean = false,
+    val swatches: List<Int> = DEFAULT_SWATCHES,
+    val showSecondarySlider: Boolean = false
+) {
+    companion object {
+        val DEFAULT_SWATCHES = listOf(
+            0xFFFFFFFF.toInt(), 0xFFD9D9D9.toInt(), 0xFF8C8C8C.toInt(), 0xFF262626.toInt(),
+            0xFFE05252.toInt(), 0xFFE09F3E.toInt(), 0xFF66B266.toInt(), 0xFF4F8CC9.toInt()
+        )
+    }
+}
 
 /**
  * Structured definition of a single data-driven setting control.
@@ -67,10 +155,20 @@ data class SettingDefinition(
     val screen: SettingScreenTarget = SettingScreenTarget.SETTINGS,
     val order: Int = 100,
     val visibleWhen: (() -> Boolean)? = null,
-    val valueFormatter: ((Any?) -> String)? = null
+    val valueFormatter: ((Any?) -> String)? = null,
+    // TDD-034.5 / 034.5.1 optional metadata
+    val precision: Int = 1,
+    val continuousChange: Boolean = false,
+    val colorPickerConfig: ColorPickerConfig? = null,
+    val duplicateBindingPolicy: DuplicateBindingPolicy = DuplicateBindingPolicy.ALLOW_WITH_WARNING,
+    val keybindDevice: InputDeviceKind? = null,
+    val modInputNotice: String? = null
 ) {
     val isModSetting: Boolean
         get() = ownerModId != null
+
+    val isTextFieldAllowed: Boolean
+        get() = controlType != SettingControlType.TEXT_FIELD || isModSetting
 }
 
 /**

@@ -24,3 +24,9 @@ application {
 dependencies {
     implementation(project(":core"))
 }
+
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(files("$rootDir/config/detekt/detekt.yml"))
+}
+

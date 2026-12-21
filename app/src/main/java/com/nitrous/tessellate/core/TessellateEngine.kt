@@ -677,6 +677,17 @@ class TessellateEngine(
         touchController.uiScale = sanitized.uiScale
         touchController.recomputeControlBounds()
 
+        uiRenderer.settingsScreen.settingsUiController.apply {
+            setShowDebugTab(sanitized.showDebugTab, emitToastNotification = false)
+            setEnableExperiments(sanitized.enableExperiments, emitToastNotification = false)
+            setDebugForceSections(
+                keyboard = sanitized.debugForceKeyboardSection,
+                mouse = sanitized.debugForceMouseSection,
+                controller = sanitized.debugForceControllerSection
+            )
+            getKeybindManager().loadPersisted(sanitized.keybinds)
+        }
+
         synchronized(modeLock) {
             worldScene.player.autoJump = sanitized.autoJump
             worldScene.configuredRenderDistance = sanitized.renderDistance
@@ -2053,6 +2064,7 @@ class TessellateEngine(
             isStartupInitialized = false
             rendererInitialized = false
             fastBootPrefetcher.cancelForShutdown()
+            uiRenderer.settingsScreen.release()
             worldScene.worldRenderer.parallelMesher.shutdown()
             worldScene.worldRenderer.nativeBufferPool.release()
             worldScene.release()

@@ -1,0 +1,28 @@
+{
+  "name": "charcoal",
+  "titleFontScale": 3,
+  "bodyFontScale": 2,
+  "borderThicknessPx": 2,
+  "focusRingThicknessPx": 3,
+  "colors": {
+    "frameBackground": "#E6181A1D",
+    "railBackground": "#F01E2024",
+    "pageBackground": "#E822252A",
+    "rowBackground": "#FF2B2F36",
+    "rowHoverBackground": "#FF353A42",
+    "tabSelectedBackground": "#FF3A404A",
+    "border": "#FF434954",
+    "textPrimary": "#FFECEEF2",
+    "textSecondary": "#FFA8B0BC",
+    "textDisabled": "#FF6E7580",
+    "accent": "#FF7BA8E0",
+    "focusRing": "#FF9AC2F2",
+    "warning": "#FFE5A94C",
+    "toastBackground": "#F51F2329",
+    "scrollbarTrack": "#9914161A",
+    "scrollbarThumb": "#FF5D6573",
+    "popoverBackground": "#FA1C1F24",
+    "sliderTrack": "#FF16181C",
+    "sliderFill": "#FF6E9ED9"
+  }
+}

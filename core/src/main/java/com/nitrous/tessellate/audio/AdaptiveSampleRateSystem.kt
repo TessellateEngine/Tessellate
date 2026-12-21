@@ -188,24 +188,14 @@ class AdaptiveSampleRateSystem(
             }
         }
 
-        // In performance mode, strictly hold previous tier unless crossing completely into a known tier band.
-        val afterMode = if (performanceMode && rawNext != currentTier) {
-            when (rawNext) {
-                SampleRateTier.TIER_48K -> if (v >= t.up36To48) rawNext else currentTier
-                SampleRateTier.TIER_36K -> if (v <= t.down48To36 || v >= t.up24To36) rawNext else currentTier
-                SampleRateTier.TIER_24K -> if (v <= t.down36To24 || v >= t.up12To24) rawNext else currentTier
-                SampleRateTier.TIER_12K -> if (v <= t.down24To12 || v >= t.upCullTo12) rawNext else currentTier
-                SampleRateTier.CULLED -> if (v <= t.down12ToCull) rawNext else currentTier
-            }
-        } else {
-            rawNext
-        }
-
-        // Honor perceptual lowest-tier exclusion hook for categories that lose unacceptable detail at 12 kHz
-        return if (afterMode == SampleRateTier.TIER_12K && excludedFromLowestTier.contains(genre)) {
+        // Note: `rawNext` already enforces strict hysteresis band crossings (`<` / `>`) against
+        // every threshold in `thresholds`, so re-checking those same bounds when `performanceMode`
+        // is enabled would be a no-op. Keep `performanceMode` exposed for future distinct policies.
+        // Honor perceptual lowest-tier exclusion hook for categories that lose unacceptable detail at 12 kHz.
+        return if (rawNext == SampleRateTier.TIER_12K && excludedFromLowestTier.contains(genre)) {
             SampleRateTier.TIER_24K
         } else {
-            afterMode
+            rawNext
         }
     }
 

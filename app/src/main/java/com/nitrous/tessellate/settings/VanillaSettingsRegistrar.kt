@@ -946,5 +946,142 @@ object VanillaSettingsRegistrar {
                 order = 30
             )
         )
+
+        // --- TDD-034.5: Miscellaneous tab gating & Debug Controls force-enable ---
+        val catMisc = "miscellaneous"
+        registry.registerCategory(
+            SettingCategory(
+                id = catMisc,
+                label = "Miscellaneous",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 60,
+                tabId = SettingsTabId.MISCELLANEOUS
+            )
+        )
+
+        refs.registerProperty(
+            id = "Settings.showDebugTab",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.showDebugTab },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(showDebugTab = v) }
+                engine.uiRenderer.settingsScreen.settingsUiController.setShowDebugTab(v, emitToastNotification = true)
+            }
+        )
+
+        refs.registerProperty(
+            id = "Settings.enableExperiments",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.enableExperiments },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(enableExperiments = v) }
+                engine.uiRenderer.settingsScreen.settingsUiController.setEnableExperiments(v, emitToastNotification = true)
+            }
+        )
+
+        refs.registerProperty(
+            id = "Debug.forceKeyboardSection",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.debugForceKeyboardSection },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(debugForceKeyboardSection = v) }
+                engine.uiRenderer.settingsScreen.settingsUiController.setDebugForceSections(keyboard = v)
+            }
+        )
+
+        refs.registerProperty(
+            id = "Debug.forceMouseSection",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.debugForceMouseSection },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(debugForceMouseSection = v) }
+                engine.uiRenderer.settingsScreen.settingsUiController.setDebugForceSections(mouse = v)
+            }
+        )
+
+        refs.registerProperty(
+            id = "Debug.forceControllerSection",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.debugForceControllerSection },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(debugForceControllerSection = v) }
+                engine.uiRenderer.settingsScreen.settingsUiController.setDebugForceSections(controller = v)
+            }
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:misc_show_debug_tab",
+                label = "Show Debug tab",
+                description = "Shows the Debug tab at the end of the settings rail",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Settings.showDebugTab",
+                defaultValue = defaults.showDebugTab,
+                categoryId = catMisc,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 10
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:misc_enable_experiments",
+                label = "Enable Experiments",
+                description = "Unlocks the Experiments tab (unstable features)",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Settings.enableExperiments",
+                defaultValue = defaults.enableExperiments,
+                categoryId = catMisc,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 20
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_force_keyboard_section",
+                label = "Force Keyboard Section",
+                description = "Shows Keyboard Controls section even when no keyboard is detected",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Debug.forceKeyboardSection",
+                defaultValue = defaults.debugForceKeyboardSection,
+                categoryId = CAT_DEBUG_ACTIONS,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 60
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_force_mouse_section",
+                label = "Force Mouse Section",
+                description = "Shows Mouse Controls section even when no mouse is detected",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Debug.forceMouseSection",
+                defaultValue = defaults.debugForceMouseSection,
+                categoryId = CAT_DEBUG_ACTIONS,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 61
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:debug_force_controller_section",
+                label = "Force Controller Section",
+                description = "Shows Controller Controls section even when no controller is detected",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Debug.forceControllerSection",
+                defaultValue = defaults.debugForceControllerSection,
+                categoryId = CAT_DEBUG_ACTIONS,
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 62
+            )
+        )
     }
 }

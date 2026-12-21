@@ -1,0 +1,127 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:AstcAssetParser.kt:AstcAssetParser$rawBytes[0] != ASTC_MAGIC_0 || rawBytes[1] != ASTC_MAGIC_1 || rawBytes[2] != ASTC_MAGIC_2 || rawBytes[3] != ASTC_MAGIC_3</ID>
+    <ID>ComplexCondition:LuaModRuntime.kt:LuaModRuntime.&lt;no name provided&gt;$!cx.isFinite() || !cy.isFinite() || !cz.isFinite() || !radius.isFinite() || radius &lt; 0.0</ID>
+    <ID>ComplexCondition:LuaModRuntime.kt:LuaModRuntime.&lt;no name provided&gt;$(isDebug &amp;&amp; wantDebug) || (!isDebug &amp;&amp; wantOrdinary)</ID>
+    <ID>ComplexCondition:LuaModRuntime.kt:LuaModRuntime.&lt;no name provided&gt;$(min != null &amp;&amp; num &lt; min) || (max != null &amp;&amp; num &gt; max)</ID>
+    <ID>ComplexCondition:MainActivity.kt:MainActivity$w &gt; 0 &amp;&amp; h &gt; 0 &amp;&amp; (w != oldW || h != oldH)</ID>
+    <ID>ComplexCondition:ModConfigScreen.kt:ModConfigScreen$!e.hasRange &amp;&amp; (e.type == ModConfigValueType.INT || e.type == ModConfigValueType.FLOAT || e.type == ModConfigValueType.STRING)</ID>
+    <ID>ComplexCondition:ModFilesystemAuthorizer.kt:ModFilesystemAuthorizer$!hasFilesIo &amp;&amp; !hasOtherMods &amp;&amp; !hasExtra &amp;&amp; !hasSymlinks</ID>
+    <ID>ComplexCondition:ModManifestParser.kt:ModManifestParser$length &gt;= 2 &amp;&amp; ((first() == '"' &amp;&amp; last() == '"') || (first() == '\'' &amp;&amp; last() == '\''))</ID>
+    <ID>ComplexCondition:ModManifestParser.kt:ModManifestParser$rawVal == "&gt;" || rawVal == "&gt;-" || rawVal == "|" || rawVal == "|-"</ID>
+    <ID>ComplexCondition:ModRegistry.kt:ModRegistry$!needsConsent &amp;&amp; enabled &amp;&amp; (pkg.luaSource.isNotBlank() || pkg.discoveredScripts.isNotEmpty())</ID>
+    <ID>ComplexCondition:ModsScreen.kt:ModsScreen$!item.warningText.isNullOrBlank() &amp;&amp; (item.isUpperHumiliation || item.tier == ConsentTier.ULTRA || item.isExpanded)</ID>
+    <ID>ComplexCondition:PanoramaCapture.kt:PanoramaCapture$session.glResourcesInitialized || session.fboId != 0 || session.colorTexId != 0 || session.depthRboId != 0</ID>
+    <ID>ComplexCondition:SettingReferenceRegistry.kt:SettingReferenceRegistry$min == null || max == null || !min.isFinite() || !max.isFinite() || min &gt;= max</ID>
+    <ID>ComplexCondition:StartupWatchdog.kt:StartupWatchdog$!engine.hasRenderedFirstFrame &amp;&amp; isResumed &amp;&amp; !isDisposed &amp;&amp; !hasReportedCurrentIssue</ID>
+    <ID>ComplexCondition:StartupWatchdog.kt:StartupWatchdog$!isDisposed &amp;&amp; isResumed &amp;&amp; !engine.hasRenderedFirstFrame &amp;&amp; !hasReportedCurrentIssue</ID>
+    <ID>ComplexCondition:TessellateEngine.kt:TessellateEngine$isStartupInitialized &amp;&amp; !rendererInitialized &amp;&amp; startupFailure == null &amp;&amp; hasGlSurfaceCreationBeenAttempted</ID>
+    <ID>ComplexCondition:TessellateEngine.kt:TessellateEngine$newState != AppState.PLAYING &amp;&amp; newState != AppState.INVENTORY &amp;&amp; newState != AppState.SETTINGS &amp;&amp; newState != AppState.DEBUG_OPTIONS &amp;&amp; isPaused</ID>
+    <ID>ComplexCondition:TexturePipeline.kt:TexturePipeline$previousHandle != null &amp;&amp; previousHandle != 0 &amp;&amp; previousHandle != proceduralDebugHandle &amp;&amp; previousHandle != handle</ID>
+    <ID>ComplexCondition:TouchInputController.kt:TouchInputController$( clickedButton.id == MenuButtonId.SETTINGS_DYNAMIC || clickedButton.id == MenuButtonId.MODS_DYNAMIC || clickedButton.id == MenuButtonId.MOD_CONFIG_DYNAMIC ) &amp;&amp; onUiButtonClick != null</ID>
+    <ID>ComplexCondition:TouchInputController.kt:TouchInputController$pressed != null &amp;&amp; downState == appState &amp;&amp; pressed.enabled &amp;&amp; pressed.rect.contains(x, y)</ID>
+    <ID>ComplexCondition:UiBatchRenderer.kt:UiBatchRenderer$shader != null &amp;&amp; shader.programId != 0 &amp;&amp; vaoId != 0 &amp;&amp; vboId != 0 &amp;&amp; buf != null</ID>
+    <ID>ComplexCondition:VoxelMesh.kt:VoxelMesh$!isInstancedReady || instanceCount &lt;= 0 || instancedVaoId == 0 || instanceVboId == 0</ID>
+    <ID>ComplexCondition:VoxelMesh.kt:VoxelMesh$vao == 0 || vbo == 0 || vboId == 0 || eboId == 0</ID>
+    <ID>ComplexCondition:WorldRenderer.kt:WorldRenderer$!currentWorld.isDestroyed &amp;&amp; activeMesh != null &amp;&amp; activeMesh.chunk === finishedChunk &amp;&amp; !finishedChunk.needsMeshRebuild &amp;&amp; finishedChunk.meshDirtyEpoch == finishedOutput.dirtyEpoch</ID>
+    <ID>ComplexCondition:WorldRenderer.kt:WorldRenderer$mesh.chunk.needsMeshRebuild || (uploadToGpu &amp;&amp; mesh.hasPendingGpuUpload) || prebuiltAvailable</ID>
+    <ID>ComplexCondition:WorldRenderer.kt:WorldRenderer$prebuilt != null &amp;&amp; prebuilt.chunk === c &amp;&amp; prebuilt.rebuildCount &gt; 0 &amp;&amp; !c.needsMeshRebuild</ID>
+    <ID>ComplexCondition:WorldRenderer.kt:WorldRenderer$uploadToGpu &amp;&amp; (processed &gt; 0 || submittedThisFrame &gt;= MAX_SUBMISSIONS_PER_FRAME) &amp;&amp; elapsed &gt;= MAX_MESH_BUDGET_NS</ID>
+    <ID>ComplexCondition:WorldSaveManager.kt:WorldSaveManager$!chunksDir.exists() || !chunksDir.isDirectory || !mastersDir.exists() || !mastersDir.isDirectory</ID>
+    <ID>ComplexCondition:WorldSaveManager.kt:WorldSaveManager$totalRead == OsmiumCodec.POINTER_FILE_SIZE &amp;&amp; headerBuf[0] == OsmiumCodec.MAGIC_BYTE_0 &amp;&amp; headerBuf[1] == OsmiumCodec.VERSION_V4 &amp;&amp; entry.length() == OsmiumCodec.POINTER_FILE_SIZE.toLong()</ID>
+    <ID>CyclomaticComplexMethod:InventoryScreen.kt:InventoryScreen$fun onTouchEvent(event: MotionEvent): Boolean</ID>
+    <ID>CyclomaticComplexMethod:InventoryScreen.kt:InventoryScreen$fun render( shader: Shader, orthoMatrix: FloatArray, quadVaoId: Int, fontRenderer: BitmapFontRenderer, invTexHandle: Int, invLayout: InventoryUiLayout, resolveItemTexHandleFn: (String) -&gt; Int, drawQuadFn: (Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawOutlineFn: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawTexturedSubQuadFn: (Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawItemIconFn: ((String, Float, Float, Float, Float) -&gt; Unit)? = null )</ID>
+    <ID>CyclomaticComplexMethod:LuaModRuntime.kt:LuaModRuntime$fun loadMod( modId: String, luaSource: String, permissionsYml: String? = null, displayName: String = modId, autoApproveDeclared: Boolean = true, manifestPermissions: ModManifestPermissions? = null, scripts: List&lt;ModScriptSource&gt;? = null, modType: ModType = ModType.CONTENT, manifestTypeLocked: Boolean = false ): ModLoadResult</ID>
+    <ID>CyclomaticComplexMethod:ModConfig.kt:ModConfigStore$private fun parseStructuredEntry(key: String, obj: JSONObject): ModConfigEntry?</ID>
+    <ID>CyclomaticComplexMethod:ModManifestParser.kt:ModManifestParser$fun parse( yamlText: String, permissions: ModManifestPermissions = ModManifestPermissions() ): ModManifest</ID>
+    <ID>CyclomaticComplexMethod:ModManifestParser.kt:PermissionsJsonParser$fun parse(jsonText: String?): ModManifestPermissions</ID>
+    <ID>CyclomaticComplexMethod:ModRegistry.kt:ModRegistry$fun initializeAndLoadAll(): List&lt;LoadedMod&gt;</ID>
+    <ID>CyclomaticComplexMethod:ModScanner.kt:ModDependencyResolver$fun resolve( packages: List&lt;DiscoveredModPackage&gt;, enabledStates: Map&lt;String, Boolean&gt; ): DependencyResolutionResult</ID>
+    <ID>CyclomaticComplexMethod:ModScanner.kt:ModScanner$fun scanArchiveMod(archiveFile: File, format: ModPackageFormat): DiscoveredModPackage</ID>
+    <ID>CyclomaticComplexMethod:ModsScreen.kt:ModsScreen$fun render( shader: Shader, orthoMatrix: FloatArray, quadVaoId: Int, fontRenderer: BitmapFontRenderer, drawButtonFn: (UiButton, Int) -&gt; Unit, drawPanelFn: (RectF) -&gt; Unit, drawQuadFn: (Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawOutlineFn: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawInputBoxFn: (RectF, String, String, Boolean, Int) -&gt; Unit, drawModIconFn: (String, ByteArray?, RectF, Boolean, Float) -&gt; Unit )</ID>
+    <ID>CyclomaticComplexMethod:ModsScreen.kt:ModsScreen$private fun rebuildLayoutLocked()</ID>
+    <ID>CyclomaticComplexMethod:OboeAudioFramework.kt:AndroidOboeStreamDriver$override fun openStream( callback: OboeCallback, onDisconnected: (String) -&gt; Unit ): OboeStreamSession</ID>
+    <ID>CyclomaticComplexMethod:SettingsManager.kt:SettingsManager$private fun validateSchema(obj: JSONObject): String?</ID>
+    <ID>CyclomaticComplexMethod:SettingsManager.kt:SettingsManager$private fun writeSettingsToDisk( sanitized: GameSettings, preserveExistingAsBackup: Boolean = true ): Boolean</ID>
+    <ID>CyclomaticComplexMethod:SettingsRegistry.kt:SettingsRegistry$fun setValue(settingId: String, rawValue: Any?, persist: Boolean = true): SettingValidationResult</ID>
+    <ID>CyclomaticComplexMethod:SettingsScreen.kt:SettingsScreen$private fun rebuildLayoutLocked()</ID>
+    <ID>CyclomaticComplexMethod:TessellateIoLib.kt:TessellateIoLib$override fun openFile( filename: String, readMode: Boolean, appendMode: Boolean, updateMode: Boolean, binaryMode: Boolean ): File</ID>
+    <ID>CyclomaticComplexMethod:TexturedUiRenderer.kt:TexturedUiRenderer$fun onTouchEvent(event: MotionEvent, runtime: IGraphicsRuntime): Boolean</ID>
+    <ID>CyclomaticComplexMethod:TouchInputController.kt:TouchInputController$fun handleTouchEvent( event: MotionEvent, player: Player, isWorldMode: Boolean, worldScene: WorldScene? = null, appState: AppState = AppState.PLAYING, menuButtons: List&lt;UiButton&gt; = emptyList(), onButtonClick: ((MenuButtonId) -&gt; Unit)? = null, onMenuSliderTouch: ((Float, Float, Int) -&gt; Boolean)? = null, isPausedOverlay: Boolean = false, onUiButtonClick: ((UiButton) -&gt; Unit)? = null ): Boolean</ID>
+    <ID>CyclomaticComplexMethod:TouchInputController.kt:TouchInputController$private fun handleMenuTouchEvent( event: MotionEvent, appState: AppState, buttons: List&lt;UiButton&gt;, onButtonClick: ((MenuButtonId) -&gt; Unit)?, onSliderTouch: ((Float, Float, Int) -&gt; Boolean)?, onUiButtonClick: ((UiButton) -&gt; Unit)? ): Boolean</ID>
+    <ID>CyclomaticComplexMethod:WorldRenderer.kt:WorldRenderer$fun updateMeshes( texturePipeline: TexturePipeline, uploadToGpu: Boolean = true, focusX: Double = 0.0, focusZ: Double = 0.0, currentFrameIndex: Long = 0L )</ID>
+    <ID>CyclomaticComplexMethod:WorldSaveManager.kt:WorldSaveManager$fun migrateLegacyChunkFilenames(): MigrationReport</ID>
+    <ID>CyclomaticComplexMethod:WorldSaveManager.kt:WorldSaveManager$private fun processQueue()</ID>
+    <ID>CyclomaticComplexMethod:WorldSaveManager.kt:WorldSaveManager$private fun runSafeMasterCleanup(task: QueuedCleanupTask): Boolean</ID>
+    <ID>LongMethod:AsyncWorldLoader.kt:AsyncWorldLoader$private suspend fun prepareExistingWorld( generationId: Long, requestedSaveData: WorldSaveData, renderDistance: Int, onStageProgress: (WorldLoadStage, Int, Int) -&gt; Unit, onWorldAllocated: (World) -&gt; Unit ): PreparedWorldLoadResult</ID>
+    <ID>LongMethod:InventoryScreen.kt:InventoryScreen$fun render( shader: Shader, orthoMatrix: FloatArray, quadVaoId: Int, fontRenderer: BitmapFontRenderer, invTexHandle: Int, invLayout: InventoryUiLayout, resolveItemTexHandleFn: (String) -&gt; Int, drawQuadFn: (Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawOutlineFn: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawTexturedSubQuadFn: (Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawItemIconFn: ((String, Float, Float, Float, Float) -&gt; Unit)? = null )</ID>
+    <ID>LongMethod:LuaModRuntime.kt:LuaModRuntime.&lt;no name provided&gt;$override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue</ID>
+    <ID>LongMethod:MainActivity.kt:MainActivity$override fun onCreate(savedInstanceState: Bundle?)</ID>
+    <ID>LongMethod:MainActivity.kt:MainActivity$private fun buildCommandConsoleOverlay(rootContainer: FrameLayout)</ID>
+    <ID>LongMethod:ModConfigScreen.kt:ModConfigScreen$private fun rebuildLayoutLocked()</ID>
+    <ID>LongMethod:ModManifestParser.kt:ModManifestParser$fun parse( yamlText: String, permissions: ModManifestPermissions = ModManifestPermissions() ): ModManifest</ID>
+    <ID>LongMethod:ModRegistry.kt:ModRegistry$fun initializeAndLoadAll(): List&lt;LoadedMod&gt;</ID>
+    <ID>LongMethod:ModScanner.kt:ModScanner$fun scanArchiveMod(archiveFile: File, format: ModPackageFormat): DiscoveredModPackage</ID>
+    <ID>LongMethod:ModsScreen.kt:ModsScreen$fun render( shader: Shader, orthoMatrix: FloatArray, quadVaoId: Int, fontRenderer: BitmapFontRenderer, drawButtonFn: (UiButton, Int) -&gt; Unit, drawPanelFn: (RectF) -&gt; Unit, drawQuadFn: (Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawOutlineFn: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawInputBoxFn: (RectF, String, String, Boolean, Int) -&gt; Unit, drawModIconFn: (String, ByteArray?, RectF, Boolean, Float) -&gt; Unit )</ID>
+    <ID>LongMethod:ModsScreen.kt:ModsScreen$private fun rebuildLayoutLocked()</ID>
+    <ID>LongMethod:OboeAudioFramework.kt:AndroidOboeStreamDriver$override fun openStream( callback: OboeCallback, onDisconnected: (String) -&gt; Unit ): OboeStreamSession</ID>
+    <ID>LongMethod:SettingsScreen.kt:SettingsScreen$fun render( shader: Shader, orthoMatrix: FloatArray, quadVaoId: Int, fontRenderer: BitmapFontRenderer, drawButtonFn: (UiButton, Int) -&gt; Unit, drawSliderTrackFn: (RectF, Float) -&gt; Unit )</ID>
+    <ID>LongMethod:SettingsScreen.kt:SettingsScreen$private fun rebuildLayoutLocked()</ID>
+    <ID>LongMethod:StartupWatchdog.kt:StartupWatchdog.Companion$fun inspectStartupFiles(context: Context, settingsManager: SettingsManager): WatchdogIssue?</ID>
+    <ID>LongMethod:TessellateEngine.kt:TessellateEngine$fun initializeStartup(safeModeConfig: SafeModeConfig = activeSafeModeConfig): Result&lt;Unit&gt;</ID>
+    <ID>LongMethod:TexturedUiRenderer.kt:TexturedUiRenderer$fun onTouchEvent(event: MotionEvent, runtime: IGraphicsRuntime): Boolean</ID>
+    <ID>LongMethod:TouchInputController.kt:TouchInputController$fun handleTouchEvent( event: MotionEvent, player: Player, isWorldMode: Boolean, worldScene: WorldScene? = null, appState: AppState = AppState.PLAYING, menuButtons: List&lt;UiButton&gt; = emptyList(), onButtonClick: ((MenuButtonId) -&gt; Unit)? = null, onMenuSliderTouch: ((Float, Float, Int) -&gt; Boolean)? = null, isPausedOverlay: Boolean = false, onUiButtonClick: ((UiButton) -&gt; Unit)? = null ): Boolean</ID>
+    <ID>LongMethod:TouchInputController.kt:TouchInputController$private fun handleMenuTouchEvent( event: MotionEvent, appState: AppState, buttons: List&lt;UiButton&gt;, onButtonClick: ((MenuButtonId) -&gt; Unit)?, onSliderTouch: ((Float, Float, Int) -&gt; Boolean)?, onUiButtonClick: ((UiButton) -&gt; Unit)? ): Boolean</ID>
+    <ID>LongMethod:VanillaSettingsRegistrar.kt:VanillaSettingsRegistrar$fun registerAll(engine: TessellateEngine, registry: SettingsRegistry)</ID>
+    <ID>LongMethod:WorldRenderer.kt:WorldRenderer$fun updateMeshes( texturePipeline: TexturePipeline, uploadToGpu: Boolean = true, focusX: Double = 0.0, focusZ: Double = 0.0, currentFrameIndex: Long = 0L )</ID>
+    <ID>LongMethod:WorldSaveManager.kt:WorldSaveManager$private fun processQueue()</ID>
+    <ID>NestedBlockDepth:ModConfig.kt:ModConfigStore$fun saveConfig(context: Context, mod: LoadedMod, entries: List&lt;ModConfigEntry&gt;): Boolean</ID>
+    <ID>NestedBlockDepth:ModManifestParser.kt:ModManifestParser$fun parse( yamlText: String, permissions: ModManifestPermissions = ModManifestPermissions() ): ModManifest</ID>
+    <ID>NestedBlockDepth:ModsScreen.kt:ModsScreen$fun render( shader: Shader, orthoMatrix: FloatArray, quadVaoId: Int, fontRenderer: BitmapFontRenderer, drawButtonFn: (UiButton, Int) -&gt; Unit, drawPanelFn: (RectF) -&gt; Unit, drawQuadFn: (Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawOutlineFn: (Float, Float, Float, Float, Float, Float, Float, Float, Float) -&gt; Unit, drawInputBoxFn: (RectF, String, String, Boolean, Int) -&gt; Unit, drawModIconFn: (String, ByteArray?, RectF, Boolean, Float) -&gt; Unit )</ID>
+    <ID>NestedBlockDepth:PanoramaCapture.kt:PanoramaCapture.Companion$private fun packageFilesToZip(files: List&lt;File&gt;, zipOutFile: File)</ID>
+    <ID>NestedBlockDepth:WorldRenderer.kt:WorldRenderer$fun updateMeshes( texturePipeline: TexturePipeline, uploadToGpu: Boolean = true, focusX: Double = 0.0, focusZ: Double = 0.0, currentFrameIndex: Long = 0L )</ID>
+    <ID>RethrowCaughtException:TessellateIoLib.kt:TessellateIoLib$throw ioe</ID>
+    <ID>SwallowedException:LuaAudioApi.kt:LuaAudioApi$e: HandleOwnershipDeniedException</ID>
+    <ID>SwallowedException:LuaAudioApi.kt:LuaAudioApi$e: SecurityException</ID>
+    <ID>SwallowedException:LuaAudioApi.kt:LuaAudioApi.&lt;no name provided&gt;$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:LuaAudioApi.kt:LuaAudioApi.&lt;no name provided&gt;$se: SecurityException</ID>
+    <ID>SwallowedException:LuaAudioApi.kt:LuaAudioApi.&lt;no name provided&gt;.&lt;no name provided&gt;$e: BudgetExceededLuaError</ID>
+    <ID>SwallowedException:LuaModRuntime.kt:LuaModRuntime$t: Throwable</ID>
+    <ID>SwallowedException:LuaModRuntime.kt:LuaModRuntime.&lt;no name provided&gt;$t: IllegalArgumentException</ID>
+    <ID>SwallowedException:LuaModRuntime.kt:LuaModRuntime.&lt;no name provided&gt;$t: IllegalStateException</ID>
+    <ID>SwallowedException:LuaModRuntime.kt:LuaModRuntime.&lt;no name provided&gt;$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:AsyncWorldLoader.kt:AsyncWorldLoader$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:BitmapFontRenderer.kt:BitmapFontRenderer.Companion$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:CborRegistryCache.kt:CborRegistryCache$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:LuaModRuntime.kt:LuaModRuntime$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:LuaModRuntime.kt:LuaModRuntime.&lt;no name provided&gt;$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ModConfig.kt:ModConfigStore$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ModConsentStore.kt:ModConsentStore$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ModLoggingManager.kt:ModLoggingManager$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ModManifestParser.kt:PermissionsJsonParser$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ModRegistry.kt:ModRegistry$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ModScanner.kt:ModScanner$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:OsmiumProtocol.kt:OsmiumProtocol$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:PanoramaCapture.kt:PanoramaCapture$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:SettingsManager.kt:SettingsManager$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:SettingsRegistry.kt:SettingsRegistry$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:StartupWatchdog.kt:StartupWatchdog$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:StartupWatchdog.kt:StartupWatchdog.Companion$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:SystemSettingsActions.kt:SystemSettingsActions$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:TessellateEngine.kt:TessellateEngine$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:TessellateIoLib.kt:TessellateIoLib$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:TessellateLogcatReader.kt:TessellateLogcatReader$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:TessellateSurfaceView.kt:TessellateSurfaceView.&lt;no name provided&gt;$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:TexturePipeline.kt:TexturePipeline$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TexturePipeline.kt:TexturePipeline$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:UiLayoutLoader.kt:UiLayoutLoader$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WorldSaveManager.kt:WorldSaveManager$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WorldSaveManager.kt:WorldSaveManager$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:WorldSaveManager.kt:WorldSaveManager.Companion$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WorldSaveManager.kt:WorldSaveManager.Companion$t: Throwable</ID>
+    <ID>UnusedParameter:TexturedUiRenderer.kt:TexturedUiRenderer$runtime: IGraphicsRuntime</ID>
+    <ID>UnusedParameter:WorldScene.kt:WorldScene$runtime: IGraphicsRuntime</ID>
+  </CurrentIssues>
+</SmellBaseline>

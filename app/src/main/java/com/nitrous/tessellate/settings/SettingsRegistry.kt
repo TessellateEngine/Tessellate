@@ -186,7 +186,9 @@ class SettingsRegistry(
                     clamped
                 }
             }
-            SettingControlType.SELECTOR -> {
+            SettingControlType.SELECTOR,
+            SettingControlType.CYCLING,
+            SettingControlType.DROPDOWN -> {
                 val str = rawValue?.toString()
                     ?: return SettingValidationResult(false, "Selector setting '$settingId' requires a non-null option.")
                 val matched = def.options.firstOrNull { it.value == str }
@@ -200,6 +202,10 @@ class SettingsRegistry(
                     matched.value
                 }
             }
+            SettingControlType.TEXT_FIELD,
+            SettingControlType.VARIANCE,
+            SettingControlType.KEYBIND,
+            SettingControlType.COLOR_PICKER -> rawValue?.toString().orEmpty()
             SettingControlType.BUTTON -> {
                 return SettingValidationResult(false, "Button setting '$settingId' does not store a value; invoke it instead.")
             }
@@ -315,10 +321,16 @@ class SettingsRegistry(
                 val step = def.step ?: 1.0
                 if (step >= 1.0) num.roundToInt().toString() else "%.2f".format(num)
             }
-            SettingControlType.SELECTOR -> {
+            SettingControlType.SELECTOR,
+            SettingControlType.CYCLING,
+            SettingControlType.DROPDOWN -> {
                 val raw = formatSelectorCompareValue(value)
                 def.options.firstOrNull { it.value == raw }?.label ?: raw
             }
+            SettingControlType.TEXT_FIELD,
+            SettingControlType.VARIANCE,
+            SettingControlType.KEYBIND,
+            SettingControlType.COLOR_PICKER -> value?.toString().orEmpty()
             SettingControlType.BUTTON -> def.label
         }
     }

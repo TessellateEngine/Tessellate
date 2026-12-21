@@ -1,0 +1,60 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:AudioMixer.kt:AudioMixer$atcGloballyEnabled &amp;&amp; !protectedOverride &amp;&amp; !voice.isMusic &amp;&amp; tier == SampleRateTier.CULLED</ID>
+    <ID>ComplexCondition:Block.kt:BlockType.Companion$normalized == "tessellate:stone" || normalized == "tesselate:stone" || normalized == "stone" || normalized == "prototesselate:stone" || normalized == "prototessellate:stone"</ID>
+    <ID>ComplexCondition:DynamicContentLoader.kt:DynamicContentLoader$!def.miningPower.isFinite() || def.miningPower &lt; 0f || !def.miningSpeed.isFinite() || def.miningSpeed &lt;= 0f || def.durability &lt;= 0</ID>
+    <ID>ComplexCondition:LightEngine.kt:LightEngine$c != null &amp;&amp; cacheCx[i] == cx &amp;&amp; cacheCy[i] == cy &amp;&amp; cacheCz[i] == cz</ID>
+    <ID>ComplexCondition:ModPermissions.kt:PermissionsYmlParser$key.isNotEmpty() &amp;&amp; (value == "true" || value == "required" || value == "1")</ID>
+    <ID>ComplexCondition:ModPermissions.kt:PermissionsYmlParser$length &gt;= 2 &amp;&amp; ((first() == '"' &amp;&amp; last() == '"') || (first() == '\'' &amp;&amp; last() == '\''))</ID>
+    <ID>ComplexCondition:OcclusionCuller.kt:HiZDepthPyramid$bounds.maxX &lt; 0 || bounds.maxY &lt; 0 || bounds.minX &gt;= baseWidth || bounds.minY &gt;= baseHeight</ID>
+    <ID>ComplexCondition:ParallelChunkMesher.kt:ParallelChunkMesher$!isShutdown &amp;&amp; !world.isDestroyed &amp;&amp; clearEpoch.get() == submitEpoch &amp;&amp; (forceRebuild || chunk.needsMeshRebuild)</ID>
+    <ID>ComplexCondition:RegistryBootstrap.kt:RegistryBootstrap$!bypassCacheRead &amp;&amp; cacheFile != null &amp;&amp; cacheDelegate != null &amp;&amp; cacheFile.isFile</ID>
+    <ID>ComplexCondition:RegistryBootstrap.kt:RegistryBootstrap$cachedSnapshot != null &amp;&amp; cachedSnapshot.version == RegistryCacheSnapshot.CURRENT_VERSION &amp;&amp; cachedSnapshot.sourceHash == candidateSourceHash &amp;&amp; tryRestoreFromCborSnapshot(cachedSnapshot)</ID>
+    <ID>ComplexCondition:RegistryBootstrap.kt:RegistryBootstrap$state == State.INITIALIZED &amp;&amp; !forceReinitialize &amp;&amp; !modsChanged &amp;&amp; !cacheMissing &amp;&amp; modContentDirs.isEmpty() &amp;&amp; extraAttributeJsons.isEmpty() &amp;&amp; extraMaterialJsons.isEmpty() &amp;&amp; extraBlockJsons.isEmpty() &amp;&amp; extraItemJsons.isEmpty() &amp;&amp; extraRecipeJsons.isEmpty() &amp;&amp; extraCommandJsons.isEmpty() &amp;&amp; extraWorldGenPassJsons.isEmpty() &amp;&amp; extraStructoidJsons.isEmpty() &amp;&amp; preFreezeHook == null</ID>
+    <ID>ComplexCondition:UiLayoutParser.kt:UiLayoutParser$!rect.u1.isFinite() || !rect.v1.isFinite() || !rect.u2.isFinite() || !rect.v2.isFinite()</ID>
+    <ID>ComplexCondition:World.kt:World$!isActive || isDestroyed || streamEpoch.get() != currentEpoch || builtColumn.isEmpty()</ID>
+    <ID>ComplexCondition:World.kt:World$!isDestroyed &amp;&amp; streamEpoch.get() == currentEpoch &amp;&amp; abs(cx - curCx) &lt;= renderDistance &amp;&amp; abs(cz - curCz) &lt;= renderDistance</ID>
+    <ID>ComplexCondition:World.kt:World$meshPrebuilder != null &amp;&amp; isActive &amp;&amp; !isDestroyed &amp;&amp; prebuiltMeshes.size &lt; MAX_PREBUILT_MESHES</ID>
+    <ID>ComplexCondition:World.kt:World$previousHit != null &amp;&amp; previousHit.blockPos.x == x &amp;&amp; previousHit.blockPos.y == y &amp;&amp; previousHit.blockPos.z == z &amp;&amp; previousHit.blockType == block &amp;&amp; previousHit.face == hitFace</ID>
+    <ID>ComplexCondition:World.kt:World$y !in 0L until sizeY.toLong() || (!isInfinite &amp;&amp; (x !in 0L until sizeX.toLong() || z !in 0L until sizeZ.toLong()))</ID>
+    <ID>CyclomaticComplexMethod:AudioEventPipeline.kt:AudioEventPipeline$private fun applyBatch(batch: List&lt;AudioStateEvent&gt;)</ID>
+    <ID>CyclomaticComplexMethod:AudioMixer.kt:AudioMixer$fun mixNextBlock( streamSampleRate: Int = mixerConfig.sampleRate, framesPerBuffer: Int = mixerConfig.framesPerBuffer ): Int</ID>
+    <ID>CyclomaticComplexMethod:ChunkGeometryBuilder.kt:ChunkGeometryBuilder$fun buildChunkGeometry( world: World, chunk: Chunk, tileResolver: AtlasTileResolver ): ChunkMeshOutput</ID>
+    <ID>CyclomaticComplexMethod:DynamicContentLoader.kt:DynamicContentLoader$fun loadAndValidate( assetSource: ContentAssetSource?, existingAttributeIds: Set&lt;String&gt;, existingMaterialIds: Set&lt;String&gt;, existingBlockIds: Set&lt;String&gt;, existingItemIds: Set&lt;String&gt;, existingRecipeIds: Set&lt;String&gt;, existingCommandNames: Set&lt;String&gt;, existingPassIds: Set&lt;String&gt;, existingStructoidIds: Set&lt;String&gt; ): DynamicContentLoadResult</ID>
+    <ID>CyclomaticComplexMethod:DynamicContentLoader.kt:DynamicContentLoader$fun validateSingleJsonObject( rawJson: String, expectedNamespace: String? = null ): Pair&lt;ContentKind, Identifier?&gt;</ID>
+    <ID>CyclomaticComplexMethod:LightEngine.kt:LightEngine$fun initializeChunkLighting( chunk: Chunk, world: World, chunkLookup: (Long, Long, Long) -&gt; Chunk? = { cx, cy, cz -&gt; world.getChunk(cx, cy, cz) } )</ID>
+    <ID>CyclomaticComplexMethod:LightEngine.kt:LightEngine$fun onBlockChanged(world: World, wx: Long, wy: Long, wz: Long, oldBlock: BlockType, newBlock: BlockType)</ID>
+    <ID>CyclomaticComplexMethod:LightEngine.kt:LightEngine$private fun propagateIntendedRemovalLocked( world: World, startX: Long, startY: Long, startZ: Long, startOldLevel: Int, checkSkyColumnBelow: Boolean )</ID>
+    <ID>CyclomaticComplexMethod:ModPermissions.kt:PermissionsYmlParser$fun parse(yamlText: String?): ParsedPermissionsYml</ID>
+    <ID>CyclomaticComplexMethod:Player.kt:Player$private fun moveWithCollision(dx: Double, dy: Double, dz: Double, world: World)</ID>
+    <ID>CyclomaticComplexMethod:RegistryBootstrap.kt:RegistryBootstrap$private fun initializeInternal( assetSource: ContentAssetSource?, modContentDirs: List&lt;File&gt;, extraAttributeJsons: List&lt;String&gt;, extraMaterialJsons: List&lt;String&gt;, extraBlockJsons: List&lt;String&gt;, extraItemJsons: List&lt;String&gt;, extraRecipeJsons: List&lt;String&gt;, extraCommandJsons: List&lt;String&gt;, extraWorldGenPassJsons: List&lt;String&gt;, extraStructoidJsons: List&lt;String&gt;, preFreezeHook: (() -&gt; Unit)?, bypassCacheRead: Boolean, preserveExistingOnFailure: Boolean = false )</ID>
+    <ID>CyclomaticComplexMethod:SoundRegistry.kt:SoundRegistry$fun registerSoundJson(jsonString: String, callingModId: String): SoundDefinition</ID>
+    <ID>CyclomaticComplexMethod:VanillaPasses.kt:TreeFeaturePass$override fun generate(chunk: Chunk, world: World, columnContext: WorldGenColumnContext?)</ID>
+    <ID>CyclomaticComplexMethod:World.kt:World$fun raycast( originX: Double, originY: Double, originZ: Double, dirX: Double, dirY: Double, dirZ: Double, maxDistance: Double = 25.0, previousHit: RaycastHit? = null ): RaycastHit?</ID>
+    <ID>CyclomaticComplexMethod:World.kt:World$fun streamChunksAround( playerX: Double, playerZ: Double, meshPrebuilder: ChunkMeshPrebuilder? = null, ioDispatcher: CoroutineDispatcher = Dispatchers.Default, forceCheck: Boolean = false ): Job?</ID>
+    <ID>LongMethod:AudioMixer.kt:AudioMixer$fun mixNextBlock( streamSampleRate: Int = mixerConfig.sampleRate, framesPerBuffer: Int = mixerConfig.framesPerBuffer ): Int</ID>
+    <ID>LongMethod:ChunkGeometryBuilder.kt:ChunkGeometryBuilder$fun buildChunkGeometry( world: World, chunk: Chunk, tileResolver: AtlasTileResolver ): ChunkMeshOutput</ID>
+    <ID>LongMethod:LightEngine.kt:LightEngine$fun initializeChunkLighting( chunk: Chunk, world: World, chunkLookup: (Long, Long, Long) -&gt; Chunk? = { cx, cy, cz -&gt; world.getChunk(cx, cy, cz) } )</ID>
+    <ID>LongMethod:ModCapabilities.kt:ModCapabilities$fun describe(capability: String): CapabilityDescriptor</ID>
+    <ID>LongMethod:Player.kt:Player$private fun moveWithCollision(dx: Double, dy: Double, dz: Double, world: World)</ID>
+    <ID>LongMethod:RegistryBootstrap.kt:RegistryBootstrap$private fun initializeInternal( assetSource: ContentAssetSource?, modContentDirs: List&lt;File&gt;, extraAttributeJsons: List&lt;String&gt;, extraMaterialJsons: List&lt;String&gt;, extraBlockJsons: List&lt;String&gt;, extraItemJsons: List&lt;String&gt;, extraRecipeJsons: List&lt;String&gt;, extraCommandJsons: List&lt;String&gt;, extraWorldGenPassJsons: List&lt;String&gt;, extraStructoidJsons: List&lt;String&gt;, preFreezeHook: (() -&gt; Unit)?, bypassCacheRead: Boolean, preserveExistingOnFailure: Boolean = false )</ID>
+    <ID>LongMethod:RegistryBootstrap.kt:RegistryBootstrap$private fun tryRestoreFromCborSnapshot(snapshot: RegistryCacheSnapshot): Boolean</ID>
+    <ID>LongMethod:World.kt:World$fun streamChunksAround( playerX: Double, playerZ: Double, meshPrebuilder: ChunkMeshPrebuilder? = null, ioDispatcher: CoroutineDispatcher = Dispatchers.Default, forceCheck: Boolean = false ): Job?</ID>
+    <ID>NestedBlockDepth:ChunkGeometryBuilder.kt:ChunkGeometryBuilder$fun buildChunkGeometry( world: World, chunk: Chunk, tileResolver: AtlasTileResolver ): ChunkMeshOutput</ID>
+    <ID>NestedBlockDepth:ItemDropEntity.kt:ItemDropEntity$private fun resolveVerticalCollisions( world: World, prevMinY: Double, prevMaxY: Double, minBx: Long, maxBx: Long, minBz: Long, maxBz: Long )</ID>
+    <ID>NestedBlockDepth:LightEngine.kt:LightEngine$fun initializeChunkLighting( chunk: Chunk, world: World, chunkLookup: (Long, Long, Long) -&gt; Chunk? = { cx, cy, cz -&gt; world.getChunk(cx, cy, cz) } )</ID>
+    <ID>NestedBlockDepth:Player.kt:Player$private fun moveWithCollision(dx: Double, dy: Double, dz: Double, world: World)</ID>
+    <ID>NestedBlockDepth:VanillaPasses.kt:TreeFeaturePass$override fun generate(chunk: Chunk, world: World, columnContext: WorldGenColumnContext?)</ID>
+    <ID>SwallowedException:MixerExtensionSystem.kt:MixerExtensionRegistry$budgetErr: MixerExtensionBudgetExceededException</ID>
+    <ID>TooGenericExceptionCaught:DynamicContentLoader.kt:DynamicContentLoader$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:MixerExtensionSystem.kt:MixerExtensionRegistry$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ParallelChunkMesher.kt:ParallelChunkMesher$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:RegistryBootstrap.kt:RegistryBootstrap$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:RegistryBootstrap.kt:RegistryBootstrap$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:StartupLifecycleTracker.kt:StartupLifecycleTracker$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:World.kt:World$t: Throwable</ID>
+    <ID>UnusedParameter:OcclusionSystem.kt:OcclusionSystem$wy: Int</ID>
+  </CurrentIssues>
+</SmellBaseline>

@@ -1740,9 +1740,15 @@ class LuaModRuntime(
                         }
                         num
                     }
-                    SettingControlType.SELECTOR -> {
+                    SettingControlType.SELECTOR,
+                    SettingControlType.CYCLING,
+                    SettingControlType.DROPDOWN,
+                    SettingControlType.TEXT_FIELD,
+                    SettingControlType.VARIANCE,
+                    SettingControlType.KEYBIND,
+                    SettingControlType.COLOR_PICKER -> {
                         if (arg2.isnil() || arg2.istable() || arg2.isfunction()) {
-                            throw LuaError("Invalid value for selector setting '$settingId'.")
+                            throw LuaError("Invalid value for ${def.controlType.name.lowercase()} setting '$settingId'.")
                         }
                         if (arg2.isint()) arg2.toint().toString()
                         else if (arg2.isnumber()) {
@@ -2176,7 +2182,13 @@ class LuaModRuntime(
                         val propType = when (controlType) {
                             SettingControlType.TOGGLE -> ReferenceValueType.BOOLEAN
                             SettingControlType.SLIDER -> ReferenceValueType.NUMBER
-                            SettingControlType.SELECTOR -> ReferenceValueType.STRING
+                            SettingControlType.SELECTOR,
+                            SettingControlType.CYCLING,
+                            SettingControlType.DROPDOWN,
+                            SettingControlType.TEXT_FIELD,
+                            SettingControlType.VARIANCE,
+                            SettingControlType.KEYBIND,
+                            SettingControlType.COLOR_PICKER -> ReferenceValueType.STRING
                             SettingControlType.BUTTON -> {
                                 val err = "Button setting '$settingId' cannot use property getter/setter; provide 'action' or action 'reference'."
                                 errors.add(err)
@@ -2200,7 +2212,13 @@ class LuaModRuntime(
                 val defaultVal: Any? = when (controlType) {
                     SettingControlType.TOGGLE -> cfg.get("default").let { if (it.isnil()) false else it.toboolean() }
                     SettingControlType.SLIDER -> cfg.get("default").let { if (it.isnil()) cfg.get("min").optdouble(0.0) else it.todouble() }
-                    SettingControlType.SELECTOR -> cfg.get("default").let { if (it.isnil()) null else it.tojstring() }
+                    SettingControlType.SELECTOR,
+                    SettingControlType.CYCLING,
+                    SettingControlType.DROPDOWN,
+                    SettingControlType.TEXT_FIELD,
+                    SettingControlType.VARIANCE,
+                    SettingControlType.KEYBIND,
+                    SettingControlType.COLOR_PICKER -> cfg.get("default").let { if (it.isnil()) null else it.tojstring() }
                     SettingControlType.BUTTON -> null
                 }
 

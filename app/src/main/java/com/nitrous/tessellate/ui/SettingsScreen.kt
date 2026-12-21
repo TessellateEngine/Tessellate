@@ -4,12 +4,17 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import com.nitrous.tessellate.core.TessellateEngine
 import com.nitrous.tessellate.graphics.Shader
+import com.nitrous.tessellate.input.AndroidInputCapabilities
 import com.nitrous.tessellate.modding.ModRegistry
 import com.nitrous.tessellate.settings.ReferenceActionResult
 import com.nitrous.tessellate.settings.SettingCategory
 import com.nitrous.tessellate.settings.SettingControlType
 import com.nitrous.tessellate.settings.SettingDefinition
 import com.nitrous.tessellate.settings.SettingScreenTarget
+import com.nitrous.tessellate.settings.SettingsTabId
+import com.nitrous.tessellate.settings.ui.Dim2i
+import com.nitrous.tessellate.settings.ui.SettingsTheme
+import com.nitrous.tessellate.settings.ui.SettingsUiController
 import kotlin.math.roundToInt
 
 private data class SettingRowSnapshot(
@@ -102,6 +107,17 @@ class SettingsScreen(
     @Volatile
     var statusBannerText: String? = null
         private set
+
+    val settingsTheme: SettingsTheme = SettingsThemeLoader.load(engine.appContext)
+
+    val settingsUiController = SettingsUiController(
+        inputCapabilities = AndroidInputCapabilities(engine.appContext),
+        theme = settingsTheme
+    )
+
+    fun release() {
+        settingsUiController.release()
+    }
 
     private val layoutLock = Any()
 
@@ -440,6 +456,31 @@ class SettingsScreen(
                         )
                     )
                 }
+
+                SettingControlType.CYCLING,
+                SettingControlType.DROPDOWN,
+                SettingControlType.TEXT_FIELD,
+                SettingControlType.VARIANCE,
+                SettingControlType.KEYBIND,
+                SettingControlType.COLOR_PICKER -> {
+                    val valueText = registry.formatValueDisplay(def.id).ifBlank { def.controlType.wireName }
+                    val btn = UiButton(
+                        id = MenuButtonId.SETTINGS_DYNAMIC,
+                        label = valueText,
+                        actionKey = "control:${def.id}"
+                    ).apply {
+                        rect.set(controlLeft, rTop, rowRect.right, rBottom)
+                    }
+                    newInteractive.add(btn)
+                    newRows.add(SettingRowUi(definition = def, actionButton = btn, rowRect = RectF(rowRect)))
+                    newRowSnapshots.add(
+                        SettingRowSnapshot(
+                            definition = def,
+                            rowRect = RectF(rowRect),
+                            actionButton = btn
+                        )
+                    )
+                }
             }
         }
 
@@ -664,7 +705,8 @@ class SettingsScreen(
                             rebuildLayoutLocked()
                         }
                     }
-                    SettingControlType.SELECTOR -> {
+                    SettingControlType.SELECTOR,
+                    SettingControlType.CYCLING -> {
                         registry.cycleSelector(settingId, 1)
                         synchronized(layoutLock) {
                             statusBannerText = null
@@ -674,7 +716,12 @@ class SettingsScreen(
                     SettingControlType.BUTTON -> {
                         triggerButtonSetting(def)
                     }
-                    SettingControlType.SLIDER -> Unit
+                    SettingControlType.SLIDER,
+                    SettingControlType.DROPDOWN,
+                    SettingControlType.TEXT_FIELD,
+                    SettingControlType.VARIANCE,
+                    SettingControlType.KEYBIND,
+                    SettingControlType.COLOR_PICKER -> Unit
                 }
                 true
             }
@@ -794,12 +841,36 @@ class SettingsScreen(
         quadVaoId: Int,
         fontRenderer: BitmapFontRenderer,
         drawButtonFn: (UiButton, Int) -> Unit,
-        drawSliderTrackFn: (RectF, Float) -> Unit
+        drawSliderTrackFn: (RectF, Float) -> Unit,
+        drawSolidQuadFn: ((Float, Float, Float, Float, Float, Float, Float, Float) -> Unit)? = null,
+        drawRectOutlineFn: ((Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit)? = null
     ) {
         val snap = renderSnapshot
         val tCenterX = snap.titleCenterX
         val tCenterY = snap.titleCenterY
         val bFontScale = snap.buttonFontScale
+
+        val frameBounds = Dim2i(0, 0, surfaceWidth.coerceAtLeast(1), surfaceHeight.coerceAtLeast(1))
+        val charcoalRenderer = if (drawSolidQuadFn != null && drawRectOutlineFn != null) {
+            CharcoalSettingsRenderer(drawSolidQuadFn, drawRectOutlineFn)
+        } else {
+            null
+        }
+        val uiSnap = if (charcoalRenderer != null) {
+            settingsUiController.computeSnapshot(frameBounds)
+        } else {
+            null
+        }
+        if (charcoalRenderer != null && uiSnap != null) {
+            charcoalRenderer.renderBackdrop(
+                snapshot = uiSnap,
+                theme = settingsTheme,
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                fontRenderer = fontRenderer
+            )
+        }
 
         fontRenderer.drawTextCentered(
             shader = shader,
@@ -809,10 +880,10 @@ class SettingsScreen(
             centerX = tCenterX,
             centerY = tCenterY,
             scale = snap.titleScale,
-            r = 0.95f,
-            g = 0.96f,
-            b = 0.98f,
-            a = 1f
+            r = settingsTheme.textPrimary.r,
+            g = settingsTheme.textPrimary.g,
+            b = settingsTheme.textPrimary.b,
+            a = settingsTheme.textPrimary.a
         )
 
         // Category tabs
@@ -873,6 +944,31 @@ class SettingsScreen(
                 }
 
                 SettingControlType.BUTTON -> {
+                    row.actionButton?.let { drawButtonFn(it, bFontScale) }
+                }
+
+                SettingControlType.CYCLING,
+                SettingControlType.DROPDOWN,
+                SettingControlType.TEXT_FIELD,
+                SettingControlType.VARIANCE,
+                SettingControlType.KEYBIND,
+                SettingControlType.COLOR_PICKER -> {
+                    val labelX = row.rowRect.left + 8f
+                    val labelY = row.rowRect.centerY() - fontRenderer.measureHeight(bFontScale) * 0.5f
+                    fontRenderer.drawText(
+                        shader = shader,
+                        orthoMatrix = orthoMatrix,
+                        quadVaoId = quadVaoId,
+                        text = def.label,
+                        x = labelX,
+                        y = labelY,
+                        scale = bFontScale,
+                        r = settingsTheme.textPrimary.r,
+                        g = settingsTheme.textPrimary.g,
+                        b = settingsTheme.textPrimary.b,
+                        a = settingsTheme.textPrimary.a,
+                        shadow = true
+                    )
                     row.actionButton?.let { drawButtonFn(it, bFontScale) }
                 }
             }
@@ -943,6 +1039,19 @@ class SettingsScreen(
         }
 
         drawButtonFn(snap.backButton, bFontScale)
+
+        val toast = settingsUiController.activeToast
+        if (charcoalRenderer != null && toast != null) {
+            charcoalRenderer.renderToast(
+                toast = toast,
+                frame = frameBounds,
+                theme = settingsTheme,
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                fontRenderer = fontRenderer
+            )
+        }
     }
 
     companion object {
