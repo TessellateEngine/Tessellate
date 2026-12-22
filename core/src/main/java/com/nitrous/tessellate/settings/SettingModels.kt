@@ -105,7 +105,8 @@ data class SettingCategory(
     val screen: SettingScreenTarget = SettingScreenTarget.SETTINGS,
     val order: Int = 100,
     val tabId: SettingsTabId? = null,
-    val collapsible: Boolean = true
+    val collapsible: Boolean = true,
+    val deviceKind: InputDeviceKind? = null
 )
 
 /**

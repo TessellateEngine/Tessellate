@@ -208,7 +208,9 @@ class Tdd012MainMenuAndUiTest {
         tapButton(engine, settingsBtn.rect.centerX(), settingsBtn.rect.centerY(), t0)
         assertEquals(AppState.SETTINGS, engine.currentAppState)
 
-        // 2. Tap "+" button twice to increase FOV (+10 degrees)
+        // 2. Open Graphics tab and tap "+" twice to increase FOV (+10 degrees)
+        val graphicsTab = engine.uiRenderer.settingsScreen.getInteractiveButtons().first { it.actionKey == "tab:graphics" }
+        tapButton(engine, graphicsTab.rect.centerX(), graphicsTab.rect.centerY(), t0 + 50)
         val plusBtn = engine.uiRenderer.settingsScreen.fovPlusButton
         tapButton(engine, plusBtn.rect.centerX(), plusBtn.rect.centerY(), t0 + 100)
         tapButton(engine, plusBtn.rect.centerX(), plusBtn.rect.centerY(), t0 + 200)

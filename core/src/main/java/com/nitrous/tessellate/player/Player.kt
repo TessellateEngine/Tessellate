@@ -15,13 +15,14 @@ import kotlin.math.sqrt
 class Player(
     var posX: Double = 24.5,
     var posY: Double = 20.0,
-    var posZ: Double = 24.5
+    var posZ: Double = 24.5,
+    deferAttributeLoad: Boolean = false
 ) {
     /** 36-slot player inventory (0..8 hotbar, 9..35 main inventory). */
     val inventory = Inventory(size = Inventory.TOTAL_SIZE)
 
     /** Data-driven numeric attributes and temporary/permanent modifiers for this player. */
-    val attributes = com.nitrous.tessellate.player.attribute.AttributeManager()
+    val attributes = com.nitrous.tessellate.player.attribute.AttributeManager(deferRegistryLoad = deferAttributeLoad)
 
     // Camera Look Orientation
     @Volatile

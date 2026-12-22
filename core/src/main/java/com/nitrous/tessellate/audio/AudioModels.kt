@@ -47,7 +47,7 @@ data class SoundHandle(val id: Long, val ownerModId: String) {
 }
 
 data class AudioCapabilities(
-    val backendName: String,        // "AAudio" or "OpenSL ES"
+    val backendName: String,        // e.g. "AudioTrack", "AudioTrack (Low Latency)", "AAudio", "OpenSL ES", or "Unspecified"
     val apiLevel: Int,              // Runtime-detected backend API
     val sampleRate: Int,            // Negotiated stream sample rate
     val framesPerBuffer: Int,       // Actual buffer size

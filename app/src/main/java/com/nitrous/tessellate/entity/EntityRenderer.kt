@@ -578,8 +578,9 @@ class EntityRenderer(
         lastHandLightLevel = lightMul
 
         camera.copyProjectionMatrix(projScratch)
-        val spec = if (hasCachedHandSpec && cachedHandItem === selectedItem && cachedHandSpec != null) {
-            cachedHandSpec!!
+        val cachedSpec = cachedHandSpec
+        val spec = if (hasCachedHandSpec && cachedHandItem === selectedItem && cachedSpec != null) {
+            cachedSpec
         } else {
             val resolved = resolveFirstPersonHandSpec(selectedItem)
             cachedHandItem = selectedItem

@@ -13,8 +13,14 @@ import kotlin.math.roundToInt
 object VanillaSettingsRegistrar {
 
     const val CAT_VIDEO = "video"
+    const val CAT_ACCESSIBILITY = "accessibility"
     const val CAT_CONTROLS = "controls"
+    const val CAT_CONTROLS_KEYBOARD = "controls_keyboard"
+    const val CAT_CONTROLS_MOUSE = "controls_mouse"
+    const val CAT_CONTROLS_CONTROLLER = "controls_controller"
+    const val CAT_CULLING = "culling"
     const val CAT_GENERAL = "general"
+    const val CAT_EXPERIMENTS = "experiments"
     const val CAT_DEBUG_RENDERING = "debug_rendering"
     const val CAT_PLAYER_CHEATS = "player_cheats"
     const val CAT_DEBUG_ACTIONS = "debug_actions"
@@ -23,15 +29,129 @@ object VanillaSettingsRegistrar {
     fun registerAll(engine: TessellateEngine, registry: SettingsRegistry) {
         val refs = registry.references
 
-        // 1. Register Categories
-        registry.registerCategory(SettingCategory(CAT_VIDEO, "Video", screen = SettingScreenTarget.SETTINGS, order = 10))
-        registry.registerCategory(SettingCategory(CAT_CONTROLS, "Controls", screen = SettingScreenTarget.SETTINGS, order = 20))
-        registry.registerCategory(SettingCategory(CAT_GENERAL, "General", screen = SettingScreenTarget.SETTINGS, order = 30))
+        // 1. Register Categories mapped cleanly to the locked 8 SettingsTabId tabs (TDD-034.5 §1.1)
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_GENERAL,
+                label = "General",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 10,
+                tabId = SettingsTabId.GENERAL
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_VIDEO,
+                label = "Graphics",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 20,
+                tabId = SettingsTabId.GRAPHICS
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_ACCESSIBILITY,
+                label = "Accessibility",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 30,
+                tabId = SettingsTabId.ACCESSIBILITY
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_CONTROLS,
+                label = "Touch Controls",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 40,
+                tabId = SettingsTabId.CONTROLS,
+                deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.TOUCH
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_CONTROLS_KEYBOARD,
+                label = "Keyboard Controls",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 41,
+                tabId = SettingsTabId.CONTROLS,
+                deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.KEYBOARD
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_CONTROLS_MOUSE,
+                label = "Mouse Controls",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 42,
+                tabId = SettingsTabId.CONTROLS,
+                deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.MOUSE
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_CONTROLS_CONTROLLER,
+                label = "Controller Controls",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 43,
+                tabId = SettingsTabId.CONTROLS,
+                deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.CONTROLLER
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_CULLING,
+                label = "Culling",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 50,
+                tabId = SettingsTabId.CULLING
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_EXPERIMENTS,
+                label = "Experiments",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 70,
+                tabId = SettingsTabId.EXPERIMENTS
+            )
+        )
 
-        registry.registerCategory(SettingCategory(CAT_DEBUG_RENDERING, "Debug Rendering", screen = SettingScreenTarget.DEBUG_OPTIONS, order = 10))
-        registry.registerCategory(SettingCategory(CAT_PLAYER_CHEATS, "Player Cheats", screen = SettingScreenTarget.DEBUG_OPTIONS, order = 20))
-        registry.registerCategory(SettingCategory(CAT_DEBUG_ACTIONS, "Debug Actions", screen = SettingScreenTarget.DEBUG_OPTIONS, order = 30))
-        registry.registerCategory(SettingCategory(CAT_DEBUG_LOGGING, "Logging", screen = SettingScreenTarget.DEBUG_OPTIONS, order = 40))
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_DEBUG_RENDERING,
+                label = "Debug Rendering",
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 10,
+                tabId = SettingsTabId.DEBUG
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_PLAYER_CHEATS,
+                label = "Player Cheats",
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 20,
+                tabId = SettingsTabId.DEBUG
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_DEBUG_ACTIONS,
+                label = "Debug Actions",
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 30,
+                tabId = SettingsTabId.DEBUG
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_DEBUG_LOGGING,
+                label = "Logging",
+                screen = SettingScreenTarget.DEBUG_OPTIONS,
+                order = 40,
+                tabId = SettingsTabId.DEBUG
+            )
+        )
 
         // 2. Register Explicit Non-Reflection References
         refs.registerProperty(
@@ -380,6 +500,56 @@ object VanillaSettingsRegistrar {
             }
         )
 
+        refs.registerProperty(
+            id = "Renderer.enableOcclusionCulling",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.enableOcclusionCulling },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(enableOcclusionCulling = v) }
+            }
+        )
+
+        refs.registerProperty(
+            id = "Renderer.enableChunkSubDataUpload",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.enableChunkSubDataUpload },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(enableChunkSubDataUpload = v) }
+            }
+        )
+
+        refs.registerProperty(
+            id = "Hud.enableUiFrequencyDecoupling",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.enableUiFrequencyDecoupling },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(enableUiFrequencyDecoupling = v) }
+            }
+        )
+
+        refs.registerProperty(
+            id = "Boot.enableFastBootPrefetch",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.enableFastBootPrefetch },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(enableFastBootPrefetch = v) }
+            }
+        )
+
+        refs.registerProperty(
+            id = "Ui.enableTextLayoutCache",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.enableTextLayoutCache },
+            setter = { raw ->
+                val v = raw as Boolean
+                engine.updateAndPersistSettings { it.copy(enableTextLayoutCache = v) }
+            }
+        )
+
         refs.registerAction(id = "Debug.resetFastBootCatalog") {
             val ok = engine.resetFastBootCatalog()
             ReferenceActionResult(
@@ -462,6 +632,7 @@ object VanillaSettingsRegistrar {
             )
         )
 
+        // --- Accessibility ---
         registry.registerSetting(
             SettingDefinition(
                 id = "tessellate:ui_scale",
@@ -470,13 +641,35 @@ object VanillaSettingsRegistrar {
                 controlType = SettingControlType.SLIDER,
                 referenceId = "Ui.scale",
                 defaultValue = defaults.uiScale.toDouble(),
-                categoryId = CAT_VIDEO,
+                categoryId = CAT_ACCESSIBILITY,
                 min = 0.75,
                 max = 1.25,
                 step = 0.05,
                 screen = SettingScreenTarget.SETTINGS,
-                order = 50,
+                order = 10,
+                precision = 2,
                 valueFormatter = { v -> "${(((v as? Number)?.toDouble() ?: 1.0) * 100.0).roundToInt()}%" }
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:acc_hud_frequency_hz",
+                label = "HUD Update Rate",
+                description = "Limits HUD telemetry redraw rate for visual comfort",
+                controlType = SettingControlType.DROPDOWN,
+                referenceId = "Hud.frequencyHz",
+                defaultValue = defaults.hudFrequencyHz.toString(),
+                categoryId = CAT_ACCESSIBILITY,
+                options = listOf(
+                    SelectorOption("10", "10 Hz"),
+                    SelectorOption("15", "15 Hz"),
+                    SelectorOption("20", "20 Hz"),
+                    SelectorOption("30", "30 Hz"),
+                    SelectorOption("60", "60 Hz")
+                ),
+                screen = SettingScreenTarget.SETTINGS,
+                order = 20
             )
         )
 
@@ -505,6 +698,35 @@ object VanillaSettingsRegistrar {
                 categoryId = CAT_VIDEO,
                 screen = SettingScreenTarget.SETTINGS,
                 order = 70
+            )
+        )
+
+        // --- Culling ---
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:culling_occlusion",
+                label = "Occlusion Culling",
+                description = "Conservative Hi-Z chunk occlusion culling (low-res depth pyramid)",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Renderer.enableOcclusionCulling",
+                defaultValue = defaults.enableOcclusionCulling,
+                categoryId = CAT_CULLING,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 10
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:culling_depth_pre_pass",
+                label = "Occlusion Depth Pre-Pass",
+                description = "Use dedicated depth pre-pass for occlusion pyramid (off uses existing depth)",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Renderer.occlusionDepthPrePass",
+                defaultValue = defaults.occlusionDepthPrePass,
+                categoryId = CAT_CULLING,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 20
             )
         )
 
@@ -693,83 +915,6 @@ object VanillaSettingsRegistrar {
                 categoryId = CAT_DEBUG_RENDERING,
                 screen = SettingScreenTarget.DEBUG_OPTIONS,
                 order = 30
-            )
-        )
-
-        registry.registerSetting(
-            SettingDefinition(
-                id = "tessellate:debug_native_memory_pooling",
-                label = "Use Native Memory Pooling",
-                description = "50 DirectByteBuffers with continuous 1/tick Flood GC",
-                controlType = SettingControlType.TOGGLE,
-                referenceId = "Renderer.useNativeMemoryPooling",
-                defaultValue = defaults.useNativeMemoryPooling,
-                categoryId = CAT_DEBUG_RENDERING,
-                screen = SettingScreenTarget.DEBUG_OPTIONS,
-                order = 40
-            )
-        )
-
-        registry.registerSetting(
-            SettingDefinition(
-                id = "tessellate:debug_parallel_meshing",
-                label = "Parallel Chunk Meshing",
-                description = "Experimental worker-thread chunk meshing",
-                controlType = SettingControlType.TOGGLE,
-                referenceId = "Renderer.parallelChunkMeshing",
-                defaultValue = defaults.parallelChunkMeshing,
-                categoryId = CAT_DEBUG_RENDERING,
-                screen = SettingScreenTarget.DEBUG_OPTIONS,
-                order = 45
-            )
-        )
-
-        registry.registerSetting(
-            SettingDefinition(
-                id = "tessellate:debug_async_mesh_prebuild",
-                label = "Async Mesh Prebuilding",
-                description = "Experimental off-thread chunk mesh prebuild",
-                controlType = SettingControlType.TOGGLE,
-                referenceId = "World.asyncMeshPrebuild",
-                defaultValue = defaults.asyncMeshPrebuild,
-                categoryId = CAT_DEBUG_RENDERING,
-                screen = SettingScreenTarget.DEBUG_OPTIONS,
-                order = 46
-            )
-        )
-
-        registry.registerSetting(
-            SettingDefinition(
-                id = "tessellate:debug_occlusion_depth_pre_pass",
-                label = "Occlusion Depth Pre-Pass",
-                description = "Testing toggle: off uses hierarchy-from-existing-depth (default)",
-                controlType = SettingControlType.TOGGLE,
-                referenceId = "Renderer.occlusionDepthPrePass",
-                defaultValue = defaults.occlusionDepthPrePass,
-                categoryId = CAT_DEBUG_RENDERING,
-                screen = SettingScreenTarget.DEBUG_OPTIONS,
-                order = 47
-            )
-        )
-
-        registry.registerSetting(
-            SettingDefinition(
-                id = "tessellate:hud_frequency_hz",
-                label = "HUD Update Rate",
-                description = "Decoupled HUD frequency independent of world FPS",
-                controlType = SettingControlType.SELECTOR,
-                referenceId = "Hud.frequencyHz",
-                defaultValue = defaults.hudFrequencyHz.toString(),
-                categoryId = CAT_DEBUG_RENDERING,
-                options = listOf(
-                    SelectorOption("10", "10 Hz"),
-                    SelectorOption("15", "15 Hz"),
-                    SelectorOption("20", "20 Hz"),
-                    SelectorOption("30", "30 Hz"),
-                    SelectorOption("60", "60 Hz")
-                ),
-                screen = SettingScreenTarget.DEBUG_OPTIONS,
-                order = 48
             )
         )
 
@@ -1081,6 +1226,267 @@ object VanillaSettingsRegistrar {
                 categoryId = CAT_DEBUG_ACTIONS,
                 screen = SettingScreenTarget.DEBUG_OPTIONS,
                 order = 62
+            )
+        )
+
+        // --- TDD-034.5: Experiments tab settings (unlocked by Miscellaneous -> Enable Experiments) ---
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:exp_parallel_meshing",
+                label = "Parallel Chunk Meshing",
+                description = "Experimental worker-thread chunk meshing",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Renderer.parallelChunkMeshing",
+                defaultValue = defaults.parallelChunkMeshing,
+                categoryId = CAT_EXPERIMENTS,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 10
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:exp_async_mesh_prebuild",
+                label = "Async Mesh Prebuilding",
+                description = "Experimental off-thread chunk mesh prebuild",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "World.asyncMeshPrebuild",
+                defaultValue = defaults.asyncMeshPrebuild,
+                categoryId = CAT_EXPERIMENTS,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 20
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:exp_chunk_subdata_upload",
+                label = "Chunk Sub-Data Upload",
+                description = "Uses partial glBufferSubData updates when chunk buffers fit",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Renderer.enableChunkSubDataUpload",
+                defaultValue = defaults.enableChunkSubDataUpload,
+                categoryId = CAT_EXPERIMENTS,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 30
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:exp_ui_frequency_decoupling",
+                label = "UI Frequency Decoupling",
+                description = "Drives HUD telemetry refreshes via the decoupled UI clock",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Hud.enableUiFrequencyDecoupling",
+                defaultValue = defaults.enableUiFrequencyDecoupling,
+                categoryId = CAT_EXPERIMENTS,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 40
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:exp_fastboot_prefetch",
+                label = "FastBoot Class Prefetch",
+                description = "Prefetches safe hot engine classes on a background thread at launch",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Boot.enableFastBootPrefetch",
+                defaultValue = defaults.enableFastBootPrefetch,
+                categoryId = CAT_EXPERIMENTS,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 50
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:exp_text_layout_cache",
+                label = "Text Layout Cache",
+                description = "512-entry LRU cache for bitmap font glyph layout and measurement",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Ui.enableTextLayoutCache",
+                defaultValue = defaults.enableTextLayoutCache,
+                categoryId = CAT_EXPERIMENTS,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 60
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:exp_native_memory_pooling",
+                label = "Native Memory Pooling",
+                description = "50 DirectByteBuffers with continuous 1/tick Flood GC",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Renderer.useNativeMemoryPooling",
+                defaultValue = defaults.useNativeMemoryPooling,
+                categoryId = CAT_EXPERIMENTS,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 70
+            )
+        )
+
+        // --- TDD-034.5: Hardware-gated Keybinds for Keyboard, Mouse, and Controller ---
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "forward",
+            settingId = "tessellate:keybind_forward",
+            label = "Move Forward",
+            defaultBind = "KEY_W",
+            categoryId = CAT_CONTROLS_KEYBOARD,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.KEYBOARD,
+            order = 10
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "backward",
+            settingId = "tessellate:keybind_backward",
+            label = "Move Backward",
+            defaultBind = "KEY_S",
+            categoryId = CAT_CONTROLS_KEYBOARD,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.KEYBOARD,
+            order = 20
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "left",
+            settingId = "tessellate:keybind_left",
+            label = "Strafe Left",
+            defaultBind = "KEY_A",
+            categoryId = CAT_CONTROLS_KEYBOARD,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.KEYBOARD,
+            order = 30
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "right",
+            settingId = "tessellate:keybind_right",
+            label = "Strafe Right",
+            defaultBind = "KEY_D",
+            categoryId = CAT_CONTROLS_KEYBOARD,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.KEYBOARD,
+            order = 40
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "jump",
+            settingId = "tessellate:keybind_jump",
+            label = "Jump",
+            defaultBind = "KEY_SPACE",
+            categoryId = CAT_CONTROLS_KEYBOARD,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.KEYBOARD,
+            order = 50
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "attack",
+            settingId = "tessellate:mousebind_attack",
+            label = "Attack / Break",
+            defaultBind = "MOUSE_LEFT",
+            categoryId = CAT_CONTROLS_MOUSE,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.MOUSE,
+            order = 10
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "use",
+            settingId = "tessellate:mousebind_use",
+            label = "Use / Place",
+            defaultBind = "MOUSE_RIGHT",
+            categoryId = CAT_CONTROLS_MOUSE,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.MOUSE,
+            order = 20
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "pad_jump",
+            settingId = "tessellate:padbind_jump",
+            label = "Controller Jump",
+            defaultBind = "PAD_A",
+            categoryId = CAT_CONTROLS_CONTROLLER,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.CONTROLLER,
+            order = 10
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "pad_attack",
+            settingId = "tessellate:padbind_attack",
+            label = "Controller Break",
+            defaultBind = "PAD_R2",
+            categoryId = CAT_CONTROLS_CONTROLLER,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.CONTROLLER,
+            order = 20
+        )
+        registerKeybindSetting(
+            engine = engine,
+            registry = registry,
+            bindKey = "pad_use",
+            settingId = "tessellate:padbind_use",
+            label = "Controller Place",
+            defaultBind = "PAD_L2",
+            categoryId = CAT_CONTROLS_CONTROLLER,
+            deviceKind = com.nitrous.tessellate.settings.InputDeviceKind.CONTROLLER,
+            order = 30
+        )
+    }
+
+    private fun registerKeybindSetting(
+        engine: TessellateEngine,
+        registry: SettingsRegistry,
+        bindKey: String,
+        settingId: String,
+        label: String,
+        defaultBind: String,
+        categoryId: String,
+        deviceKind: com.nitrous.tessellate.settings.InputDeviceKind,
+        order: Int
+    ) {
+        val refId = "Keybind.$bindKey"
+        registry.references.registerProperty(
+            id = refId,
+            valueType = ReferenceValueType.STRING,
+            getter = { engine.currentSettings.keybinds[bindKey] ?: defaultBind },
+            setter = { raw ->
+                val rawStr = raw?.toString()?.trim().orEmpty()
+                val updatedMap = engine.currentSettings.keybinds.toMutableMap()
+                if (rawStr.isBlank() || rawStr.equals("NONE", ignoreCase = true) || rawStr.equals("UNBOUND", ignoreCase = true)) {
+                    updatedMap[bindKey] = ""
+                } else {
+                    val parsed = com.nitrous.tessellate.input.InputBindingParser.fromNormalizedIdentifier(rawStr)
+                        ?: com.nitrous.tessellate.input.InputBindingParser.parseTextEntry(rawStr, deviceKind)
+                    if (parsed != null) {
+                        updatedMap[bindKey] = parsed.toStorageString()
+                    }
+                }
+                engine.updateAndPersistSettings { it.copy(keybinds = updatedMap) }
+            }
+        )
+        registry.registerSetting(
+            SettingDefinition(
+                id = settingId,
+                label = label,
+                controlType = SettingControlType.KEYBIND,
+                referenceId = refId,
+                defaultValue = defaultBind,
+                categoryId = categoryId,
+                screen = SettingScreenTarget.SETTINGS,
+                order = order,
+                keybindDevice = deviceKind,
+                valueFormatter = { v ->
+                    val raw = v?.toString()?.trim().orEmpty()
+                    if (raw.isBlank()) "Unbound" else raw
+                }
             )
         )
     }

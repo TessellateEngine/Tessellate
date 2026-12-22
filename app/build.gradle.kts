@@ -9,9 +9,59 @@ plugins {
   alias(libs.plugins.google.devtools.ksp)
 }
 
+val sdkRootDir = sequenceOf(
+  System.getenv("ANDROID_SDK_ROOT"),
+  System.getenv("ANDROID_HOME")
+).filterNotNull().firstOrNull { it.isNotBlank() }?.let(::File)
+
+val detectedNdkVersion: String? = sdkRootDir
+  ?.resolve("ndk")
+  ?.takeIf { it.isDirectory }
+  ?.listFiles()
+  ?.filter { it.isDirectory && File(it, "source.properties").isFile }
+  ?.map { it.name }
+  ?.sortedWith { a, b ->
+    val pa = a.split('.').map { it.toIntOrNull() ?: 0 }
+    val pb = b.split('.').map { it.toIntOrNull() ?: 0 }
+    var cmp = 0
+    for (i in 0 until maxOf(pa.size, pb.size)) {
+      cmp = (pa.getOrElse(i) { 0 }).compareTo(pb.getOrElse(i) { 0 })
+      if (cmp != 0) break
+    }
+    cmp
+  }
+  ?.lastOrNull()
+
+val detectedCmakeVersion: String? = sdkRootDir
+  ?.resolve("cmake")
+  ?.takeIf { it.isDirectory }
+  ?.listFiles()
+  ?.filter { it.isDirectory && File(it, "bin/cmake").isFile }
+  ?.map { it.name }
+  ?.firstOrNull { it == "3.22.1" }
+  ?: sdkRootDir
+    ?.resolve("cmake")
+    ?.takeIf { it.isDirectory }
+    ?.listFiles()
+    ?.filter { it.isDirectory && File(it, "bin/cmake").isFile }
+    ?.map { it.name }
+    ?.sorted()
+    ?.lastOrNull()
+
+val hasNativeOboeToolchain = detectedNdkVersion != null && detectedCmakeVersion != null
+if (!hasNativeOboeToolchain) {
+  logger.warn(
+    "NDK/CMake not found under ANDROID_SDK_ROOT; skipping native Oboe C++ build " +
+      "(runtime will honestly fall back to Kotlin AudioTrack)."
+  )
+}
+
 android {
   namespace = "com.nitrous.tessellate"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
+  if (detectedNdkVersion != null) {
+    ndkVersion = detectedNdkVersion
+  }
 
   defaultConfig {
     applicationId = "com.nitrous.tessellate"
@@ -19,6 +69,14 @@ android {
     targetSdk = 36
     versionCode = 1
     versionName = "1.0"
+    buildConfigField("boolean", "HAS_NATIVE_OBOE", hasNativeOboeToolchain.toString())
+    if (hasNativeOboeToolchain) {
+      externalNativeBuild {
+        cmake {
+          arguments("-DANDROID_STL=c++_shared")
+        }
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building,
@@ -70,6 +128,15 @@ android {
   }
   buildFeatures {
     buildConfig = true
+    prefab = true
+  }
+  if (hasNativeOboeToolchain) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = detectedCmakeVersion
+      }
+    }
   }
   testOptions {
     unitTests {
@@ -106,6 +173,7 @@ dependencies {
   implementation(libs.lz4.java)
   implementation(libs.cbor)
   implementation(libs.moshi.kotlin)
+  implementation(libs.oboe)
 
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

@@ -20,13 +20,16 @@ import java.util.concurrent.atomic.AtomicReference
 enum class OboeAudioApi(val displayName: String, val apiCode: Int) {
     UNSPECIFIED("Unspecified", 0),
     OPENSL_ES("OpenSL ES", 2),
-    AAUDIO("AAudio", 1)
+    AAUDIO("AAudio", 1),
+    AUDIO_TRACK("AudioTrack", 3),
+    AUDIO_TRACK_LOW_LATENCY("AudioTrack (Low Latency)", 4)
 }
 
 enum class LatencyTunerStatus {
     OK,
     ERROR_UNIMPLEMENTED,
-    SKIPPED_OPENSL_ES
+    SKIPPED_OPENSL_ES,
+    SKIPPED_NON_AAUDIO
 }
 
 /**
@@ -121,9 +124,13 @@ interface OboeStreamDriver {
 }
 
 /**
- * Default Android stream driver using runtime hardware property queries, `AudioTrack` low-latency
- * output (`PERFORMANCE_MODE_LOW_LATENCY`), `AudioDeviceCallback` disconnection detection, and a
- * dedicated `Tessellate-OboeCallback` real-time pump thread.
+ * Fallback Android stream driver backed by Kotlin `AudioTrack` (`MODE_STREAM`, requesting
+ * `PERFORMANCE_MODE_LOW_LATENCY` when supported) with `AudioDeviceCallback` disconnection
+ * detection and a dedicated `Tessellate-OboeCallback` consumer thread.
+ *
+ * Used automatically when native C++ Oboe (`libtessellate_oboe.so`) is not built (no NDK/CMake),
+ * under Robolectric, or if opening a native Oboe stream fails. Truthfully reports `AudioTrack`,
+ * `AudioTrack (Low Latency)`, or `Unspecified` rather than claiming `AAudio` or `OpenSL ES`.
  */
 class AndroidOboeStreamDriver(
     private val context: Context
@@ -199,7 +206,11 @@ class AndroidOboeStreamDriver(
 
         val api = detectRuntimeAudioApi(track)
         detectedApi = api
-        val latencyMode = if (api == OboeAudioApi.AAUDIO) LatencyMode.LOW_LATENCY else LatencyMode.HIGH_LATENCY
+        val latencyMode = if (api == OboeAudioApi.AAUDIO || api == OboeAudioApi.AUDIO_TRACK_LOW_LATENCY) {
+            LatencyMode.LOW_LATENCY
+        } else {
+            LatencyMode.HIGH_LATENCY
+        }
 
         val session = OboeStreamSession(
             audioApi = api,
@@ -210,7 +221,7 @@ class AndroidOboeStreamDriver(
             isOpen = true
         )
 
-        if (androidAudio != null && api == OboeAudioApi.AAUDIO) {
+        if (androidAudio != null && track != null) {
             registerDisconnectListener(androidAudio, onDisconnected)
         }
 
@@ -293,16 +304,22 @@ class AndroidOboeStreamDriver(
     override fun getAudioApi(): OboeAudioApi = detectedApi
 
     override fun tuneLatency(session: OboeStreamSession): LatencyTunerStatus {
-        if (session.audioApi != OboeAudioApi.AAUDIO) {
-            return LatencyTunerStatus.SKIPPED_OPENSL_ES
-        }
-        val track = audioTrack ?: return LatencyTunerStatus.ERROR_UNIMPLEMENTED
-        return try {
-            val method = track.javaClass.getMethod("setBufferSizeInFrames", Int::class.javaPrimitiveType)
-            val result = method.invoke(track, session.framesPerBuffer * 2) as? Int ?: -1
-            if (result >= 0) LatencyTunerStatus.OK else LatencyTunerStatus.ERROR_UNIMPLEMENTED
-        } catch (_: Throwable) {
-            LatencyTunerStatus.ERROR_UNIMPLEMENTED
+        return when (session.audioApi) {
+            OboeAudioApi.OPENSL_ES -> LatencyTunerStatus.SKIPPED_OPENSL_ES
+            // Native Oboe LatencyTuner is not linked; AudioTrack streams do not run it.
+            OboeAudioApi.AAUDIO -> {
+                val track = audioTrack ?: return LatencyTunerStatus.ERROR_UNIMPLEMENTED
+                try {
+                    val method = track.javaClass.getMethod("setBufferSizeInFrames", Int::class.javaPrimitiveType)
+                    val result = method.invoke(track, session.framesPerBuffer * 2) as? Int ?: -1
+                    if (result >= 0) LatencyTunerStatus.OK else LatencyTunerStatus.ERROR_UNIMPLEMENTED
+                } catch (_: Throwable) {
+                    LatencyTunerStatus.ERROR_UNIMPLEMENTED
+                }
+            }
+            OboeAudioApi.AUDIO_TRACK,
+            OboeAudioApi.AUDIO_TRACK_LOW_LATENCY,
+            OboeAudioApi.UNSPECIFIED -> LatencyTunerStatus.SKIPPED_NON_AAUDIO
         }
     }
 
@@ -383,30 +400,25 @@ class AndroidOboeStreamDriver(
             val setPerf = builder.javaClass.getMethod("setPerformanceMode", Int::class.javaPrimitiveType)
             setPerf.invoke(builder, AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         } catch (_: Throwable) {
-            // Unavailable on older runtime implementations; falls back to OpenSL ES / default mode
+            // Unavailable on older runtime implementations; falls back to standard AudioTrack mode
         }
         return builder.build()
     }
 
     private fun detectRuntimeAudioApi(track: AudioTrack?): OboeAudioApi {
-        if (track != null) {
-            try {
-                val getPerf = track.javaClass.getMethod("getPerformanceMode")
-                val perfMode = getPerf.invoke(track) as? Int
-                if (perfMode == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) {
-                    return OboeAudioApi.AAUDIO
-                }
-            } catch (_: Throwable) {
-                // Method unavailable on runtime stream implementation
+        if (track == null) {
+            return OboeAudioApi.UNSPECIFIED
+        }
+        try {
+            val getPerf = track.javaClass.getMethod("getPerformanceMode")
+            val perfMode = getPerf.invoke(track) as? Int
+            if (perfMode == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) {
+                return OboeAudioApi.AUDIO_TRACK_LOW_LATENCY
             }
+        } catch (_: Throwable) {
+            // Method unavailable on runtime AudioTrack implementation
         }
-        val hasLowLatencyFeature = context.packageManager
-            ?.hasSystemFeature("android.hardware.audio.low_latency") == true
-        return if (hasLowLatencyFeature && track != null) {
-            OboeAudioApi.AAUDIO
-        } else {
-            OboeAudioApi.OPENSL_ES
-        }
+        return OboeAudioApi.AUDIO_TRACK
     }
 
     companion object {
@@ -415,15 +427,20 @@ class AndroidOboeStreamDriver(
 }
 
 /**
- * Android Oboe [AudioBackend] implementation (`:app`).
+ * Android real-time mixed [AudioBackend] implementation (`:app`).
  *
- * Owns the output stream lifecycle, stream recreation on disconnection/route change, runtime API
- * detection via [getAudioApi], AAudio-only `LatencyTuner` handling, negotiated sample-rate reporting
- * (no 48kHz assumption), and the separate real-time [OboeCallback] consumer loop.
+ * Owns the output stream lifecycle, stream recreation on disconnection/route change, truthful
+ * runtime API reporting via [getAudioApi], AAudio-only `LatencyTuner` gating, negotiated
+ * sample-rate reporting (no 48kHz assumption), and the separate [OboeCallback] consumer loop.
+ *
+ * By default this uses [NativeOboeStreamDriver] (real native C++ Google Oboe linked via Prefab
+ * when `BuildConfig.HAS_NATIVE_OBOE` is true), falling back cleanly to [AndroidOboeStreamDriver]
+ * (`AudioTrack`) when NDK/CMake was unavailable at build time or if opening the native stream fails.
+ * Every backend truthfully reports its real runtime API via [getAudioApi].
  */
 class OboeAudioFramework(
     private val context: Context,
-    private val streamDriver: OboeStreamDriver = AndroidOboeStreamDriver(context),
+    private val streamDriver: OboeStreamDriver = createDefaultStreamDriver(context),
     private val maxHardwareVoices: Int = VoiceBudgetConfig.DEFAULT_MAX_VOICES
 ) : MixableAudioBackend {
 
@@ -449,7 +466,7 @@ class OboeAudioFramework(
     private var activeCallback: OboeCallback? = null
 
     @Volatile
-    var latencyTunerStatus: LatencyTunerStatus = LatencyTunerStatus.SKIPPED_OPENSL_ES
+    var latencyTunerStatus: LatencyTunerStatus = LatencyTunerStatus.SKIPPED_NON_AAUDIO
         private set
 
     val streamRecreationCount = AtomicInteger(0)
@@ -502,13 +519,13 @@ class OboeAudioFramework(
                 1
             }
             if (consecutiveRapidDisconnects > MAX_CONSECUTIVE_RAPID_DISCONNECTS) {
-                Log.w(TAG, "Oboe stream disconnected $consecutiveRapidDisconnects times rapidly ($reason); disabling stream recreation")
+                Log.w(TAG, "Audio stream (${getAudioApi().displayName}) disconnected $consecutiveRapidDisconnects times rapidly ($reason); disabling stream recreation")
                 disconnectRecoveryDisabled.set(true)
                 currentSession?.let { old -> streamDriver.closeStream(old) }
                 currentSession = null
                 return
             }
-            Log.w(TAG, "Oboe stream disconnected ($reason); recreating stream...")
+            Log.w(TAG, "Audio stream (${getAudioApi().displayName}) disconnected ($reason); recreating stream...")
             currentSession?.let { old ->
                 streamDriver.closeStream(old)
             }
@@ -622,11 +639,13 @@ class OboeAudioFramework(
             channels = session.channels
         )
 
-        // LatencyTuner runs ONLY on AAudio; skipped on OpenSL ES. ErrorUnimplemented is non-fatal.
-        latencyTunerStatus = if (session.audioApi == OboeAudioApi.AAUDIO) {
-            streamDriver.tuneLatency(session)
-        } else {
-            LatencyTunerStatus.SKIPPED_OPENSL_ES
+        // LatencyTuner runs ONLY on real AAudio streams; report truthful skipped status otherwise.
+        latencyTunerStatus = when (session.audioApi) {
+            OboeAudioApi.AAUDIO -> streamDriver.tuneLatency(session)
+            OboeAudioApi.OPENSL_ES -> LatencyTunerStatus.SKIPPED_OPENSL_ES
+            OboeAudioApi.AUDIO_TRACK,
+            OboeAudioApi.AUDIO_TRACK_LOW_LATENCY,
+            OboeAudioApi.UNSPECIFIED -> LatencyTunerStatus.SKIPPED_NON_AAUDIO
         }
 
         // Pre-fill half the pool so the callback starts cleanly without initial underruns
@@ -664,5 +683,13 @@ class OboeAudioFramework(
         private const val TAG = "Tessellate.Oboe"
         private const val RAPID_DISCONNECT_WINDOW_MS = 1000L
         const val MAX_CONSECUTIVE_RAPID_DISCONNECTS = 3
+
+        fun createDefaultStreamDriver(context: Context): OboeStreamDriver {
+            return if (NativeOboeBridge.isAvailable()) {
+                NativeOboeStreamDriver(context)
+            } else {
+                AndroidOboeStreamDriver(context)
+            }
+        }
     }
 }

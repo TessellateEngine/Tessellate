@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -434,7 +435,11 @@ class StartupLoadingOverlayController(
     }
 
     fun refreshNow() {
-        renderSnapshot(snapshotProvider())
+        try {
+            renderSnapshot(snapshotProvider())
+        } catch (t: Throwable) {
+            Log.w(TAG, "Skipping loading overlay refresh after snapshot error", t)
+        }
     }
 
     fun renderSnapshot(snap: LoadingScreenSnapshot) {
@@ -518,6 +523,7 @@ class StartupLoadingOverlayController(
     }
 
     companion object {
+        private const val TAG = "Tessellate.LoadingUI"
         const val DEFAULT_REFRESH_INTERVAL_MS = 500L
 
         fun formatStageStatusLabel(status: StageStatus): String = when (status) {

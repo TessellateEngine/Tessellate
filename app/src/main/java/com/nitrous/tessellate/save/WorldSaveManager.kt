@@ -679,8 +679,11 @@ class WorldSaveManager(
                 }
             }
 
-            if (levelTask != null) {
-                val task = levelTask!!
+            val activeLevelTask = levelTask
+            val activeChunkTask = chunkTask
+            val activeCleanupTask = cleanupTask
+            if (activeLevelTask != null) {
+                val task = activeLevelTask
                 updateSaveOperationStatus(
                     SaveOperationStatus(
                         state = SaveOperationState.IN_PROGRESS,
@@ -718,8 +721,8 @@ class WorldSaveManager(
                         )
                     }
                 }
-            } else if (chunkTask != null) {
-                val task = chunkTask!!
+            } else if (activeChunkTask != null) {
+                val task = activeChunkTask
                 if (saveOperationStatus.state == SaveOperationState.QUEUED) {
                     updateSaveOperationStatus(
                         SaveOperationStatus(
@@ -763,8 +766,8 @@ class WorldSaveManager(
                         )
                     }
                 }
-            } else if (cleanupTask != null) {
-                val task = cleanupTask!!
+            } else if (activeCleanupTask != null) {
+                val task = activeCleanupTask
                 var completedCleanly = false
                 try {
                     ensureBase36Migrated()

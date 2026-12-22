@@ -443,8 +443,17 @@ class TexturedUiRenderer(
         )
 
         if (hudBitmap == null || hudBitmap?.isRecycled == true) {
-            hudBitmap = Bitmap.createBitmap(hudWidth, hudHeight, Bitmap.Config.ARGB_8888)
-            hudCanvas = Canvas(hudBitmap!!)
+            if (hudWidth > 0 && hudHeight > 0) {
+                try {
+                    val created = Bitmap.createBitmap(hudWidth, hudHeight, Bitmap.Config.ARGB_8888)
+                    hudBitmap = created
+                    hudCanvas = Canvas(created)
+                } catch (oom: OutOfMemoryError) {
+                    android.util.Log.e("Tessellate.TexturedUi", "OOM allocating HUD bitmap (${hudWidth}x$hudHeight)", oom)
+                    hudBitmap = null
+                    hudCanvas = null
+                }
+            }
         }
         hudTextureAllocated = false
         refreshThrottledHudTelemetry(force = true, sceneMode = engine.currentSceneMode)
@@ -468,13 +477,25 @@ class TexturedUiRenderer(
         nowMs: Long = System.currentTimeMillis(),
         sceneMode: SceneMode = engine.currentSceneMode
     ): Boolean {
-        hudTickCounter++
-        val elapsedMs = nowMs - lastTelemetryUpdateMs
-        val shouldUpdate = force ||
-            telemetryDirty ||
-            hudTelemetryUpdateCount == 0 ||
-            hudTickCounter >= HUD_REFRESH_TICKS ||
-            elapsedMs >= hudUpdateIntervalMs
+        val uiCtrl = engine.uiFrequencyController
+        val shouldUpdate = if (uiCtrl.enabled) {
+            val stateToken = if (telemetryDirty || force) hudTelemetryUpdateCount + 1 else 0
+            val scheduled = uiCtrl.shouldRebuild(
+                slotKey = "hud_telemetry",
+                elementClass = com.nitrous.tessellate.optimization.UiElementClass.SLOW_CHANGING,
+                stateToken = stateToken,
+                nowMs = nowMs
+            )
+            scheduled || force || hudTelemetryUpdateCount == 0
+        } else {
+            hudTickCounter++
+            val elapsedMs = nowMs - lastTelemetryUpdateMs
+            force ||
+                telemetryDirty ||
+                hudTelemetryUpdateCount == 0 ||
+                hudTickCounter >= HUD_REFRESH_TICKS ||
+                elapsedMs >= hudUpdateIntervalMs
+        }
 
         if (!shouldUpdate) {
             return false

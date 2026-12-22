@@ -7,15 +7,26 @@ import java.util.concurrent.ConcurrentHashMap
  * Owns all [AttributeInstance] entries for a [com.nitrous.tessellate.player.Player].
  */
 class AttributeManager(
-    initialAttributes: List<Attribute>? = null
+    initialAttributes: List<Attribute>? = null,
+    deferRegistryLoad: Boolean = false
 ) {
     private val instances = ConcurrentHashMap<String, AttributeInstance>()
     private val explicitSetMode: Boolean = initialAttributes != null
 
     init {
-        val defs = initialAttributes ?: AttributeRegistry.getAllAttributes()
-        for (def in defs) {
-            instances[def.normalizedKey] = AttributeInstance(def)
+        if (initialAttributes != null) {
+            for (def in initialAttributes) {
+                instances[def.normalizedKey] = AttributeInstance(def)
+            }
+        } else if (!deferRegistryLoad) {
+            syncFromRegistry()
+        }
+    }
+
+    fun syncFromRegistry() {
+        if (explicitSetMode) return
+        for (def in AttributeRegistry.getAllAttributes()) {
+            instances.putIfAbsent(def.normalizedKey, AttributeInstance(def))
         }
     }
 
@@ -69,6 +80,9 @@ class AttributeManager(
     }
 
     fun resetToDefaults() {
+        if (!explicitSetMode && instances.isEmpty()) {
+            syncFromRegistry()
+        }
         for (instance in instances.values) {
             instance.resetToDefault()
         }

@@ -150,6 +150,7 @@ class AdaptiveSampleRateSystem(
 
         val v = vEffective.coerceIn(0.0f, 1.0f)
         val t = thresholds
+        val upMargin = if (performanceMode) PERFORMANCE_UPSHIFT_HOLD_MARGIN else 0.0f
         val rawNext = when (currentTier) {
             SampleRateTier.TIER_48K -> when {
                 v < t.down12ToCull -> SampleRateTier.CULLED
@@ -159,43 +160,48 @@ class AdaptiveSampleRateSystem(
                 else -> SampleRateTier.TIER_48K
             }
             SampleRateTier.TIER_36K -> when {
-                v > t.up36To48 -> SampleRateTier.TIER_48K
+                v > (t.up36To48 + upMargin) -> SampleRateTier.TIER_48K
                 v < t.down12ToCull -> SampleRateTier.CULLED
                 v < t.down24To12 -> SampleRateTier.TIER_12K
                 v < t.down36To24 -> SampleRateTier.TIER_24K
                 else -> SampleRateTier.TIER_36K
             }
             SampleRateTier.TIER_24K -> when {
-                v > t.up36To48 -> SampleRateTier.TIER_48K
-                v > t.up24To36 -> SampleRateTier.TIER_36K
+                v > (t.up36To48 + upMargin) -> SampleRateTier.TIER_48K
+                v > (t.up24To36 + upMargin) -> SampleRateTier.TIER_36K
                 v < t.down12ToCull -> SampleRateTier.CULLED
                 v < t.down24To12 -> SampleRateTier.TIER_12K
                 else -> SampleRateTier.TIER_24K
             }
             SampleRateTier.TIER_12K -> when {
-                v > t.up36To48 -> SampleRateTier.TIER_48K
-                v > t.up24To36 -> SampleRateTier.TIER_36K
-                v > t.up12To24 -> SampleRateTier.TIER_24K
+                v > (t.up36To48 + upMargin) -> SampleRateTier.TIER_48K
+                v > (t.up24To36 + upMargin) -> SampleRateTier.TIER_36K
+                v > (t.up12To24 + upMargin) -> SampleRateTier.TIER_24K
                 v < t.down12ToCull -> SampleRateTier.CULLED
                 else -> SampleRateTier.TIER_12K
             }
             SampleRateTier.CULLED -> when {
-                v > t.up36To48 -> SampleRateTier.TIER_48K
-                v > t.up24To36 -> SampleRateTier.TIER_36K
-                v > t.up12To24 -> SampleRateTier.TIER_24K
-                v > t.upCullTo12 -> SampleRateTier.TIER_12K
+                v > (t.up36To48 + upMargin) -> SampleRateTier.TIER_48K
+                v > (t.up24To36 + upMargin) -> SampleRateTier.TIER_36K
+                v > (t.up12To24 + upMargin) -> SampleRateTier.TIER_24K
+                v > (t.upCullTo12 + upMargin) -> SampleRateTier.TIER_12K
                 else -> SampleRateTier.CULLED
             }
         }
 
-        // Note: `rawNext` already enforces strict hysteresis band crossings (`<` / `>`) against
-        // every threshold in `thresholds`, so re-checking those same bounds when `performanceMode`
-        // is enabled would be a no-op. Keep `performanceMode` exposed for future distinct policies.
-        // Honor perceptual lowest-tier exclusion hook for categories that lose unacceptable detail at 12 kHz.
-        return if (rawNext == SampleRateTier.TIER_12K && excludedFromLowestTier.contains(genre)) {
-            SampleRateTier.TIER_24K
+        // In performance mode, ramp upward at most one quality tier per safe mixer boundary so brief
+        // loudness spikes don't jump straight from culled/12 kHz back to 48 kHz and burn CPU.
+        val policyNext = if (performanceMode && rawNext.tierIndex < currentTier.tierIndex - 1) {
+            SampleRateTier.fromIndex(currentTier.tierIndex - 1)
         } else {
             rawNext
+        }
+
+        // Honor perceptual lowest-tier exclusion hook for categories that lose unacceptable detail at 12 kHz.
+        return if (policyNext == SampleRateTier.TIER_12K && excludedFromLowestTier.contains(genre)) {
+            SampleRateTier.TIER_24K
+        } else {
+            policyNext
         }
     }
 
@@ -259,5 +265,9 @@ class AdaptiveSampleRateSystem(
         // Always ensure sampleRateTier mirrors activeSampleRateTier
         voice.sampleRateTier = voice.activeSampleRateTier.tierIndex
         return voice.activeSampleRateTier
+    }
+
+    companion object {
+        const val PERFORMANCE_UPSHIFT_HOLD_MARGIN = 0.004f
     }
 }

@@ -51,6 +51,14 @@ data class LaidOutOptionRow(
     val isFocused: Boolean
 )
 
+data class LaidOutGroupHeader(
+    val group: SettingsOptionGroup,
+    val bounds: Dim2i,
+    val touchBounds: Dim2i,
+    val isCollapsed: Boolean,
+    val isInViewport: Boolean
+)
+
 /**
  * Complete layout snapshot produced by [SettingsUiController] for any renderer (GLES 3.2, desktop, tests).
  */
@@ -74,7 +82,8 @@ data class SettingsUiSnapshot(
     val pageThumbTop: Int,
     val hardwarePresence: InputDevicePresence,
     val activeToast: SettingsToast?,
-    val accessibilityNodes: List<AccessibilityControlNode>
+    val accessibilityNodes: List<AccessibilityControlNode>,
+    val groupHeaders: List<LaidOutGroupHeader> = emptyList()
 )
 
 /**
@@ -133,6 +142,10 @@ class SettingsUiController(
 
     fun release() {
         inputCapabilities.release()
+    }
+
+    fun clearGroups() {
+        groupsByTab.clear()
     }
 
     fun registerGroup(group: SettingsOptionGroup) {
@@ -412,14 +425,33 @@ class SettingsUiController(
         val pageInnerW = (partition.pageRect.width - metrics.scrollbarWidth).coerceAtLeast(0)
         var pageCursorY = 0
         val laidOutRows = mutableListOf<LaidOutOptionRow>()
+        val laidOutHeaders = mutableListOf<LaidOutGroupHeader>()
         val stride = metrics.effectiveRowStride
         val overlayTouch = metrics.enforcedOverlayTouchTarget
 
         for (group in activeGroups) {
-            if (!isSearchMode) {
-                // Group header label at y + 4 (18px height)
-                pageCursorY += metrics.optionGroupLabelTopOffset + metrics.optionGroupLabelHeight
-            } else if (group.label.isNotBlank()) {
+            val hasHeader = !isSearchMode || group.label.isNotBlank()
+            if (hasHeader) {
+                val headerVisualTop = partition.pageRect.y + pageCursorY + metrics.optionGroupLabelTopOffset - pageScroll.offset
+                val headerH = metrics.optionGroupLabelHeight
+                val touchH = maxOf(headerH, metrics.enforcedMinTouchTarget)
+                val headerBounds = Dim2i(partition.pageRect.x, headerVisualTop, pageInnerW, headerH)
+                val headerTouch = Dim2i(
+                    x = partition.pageRect.x,
+                    y = headerVisualTop - (touchH - headerH) / 2,
+                    width = pageInnerW,
+                    height = touchH
+                )
+                val headerInView = headerBounds.bottom > partition.pageRect.y && headerBounds.y < partition.pageRect.bottom
+                laidOutHeaders.add(
+                    LaidOutGroupHeader(
+                        group = group,
+                        bounds = headerBounds,
+                        touchBounds = headerTouch,
+                        isCollapsed = !isSearchMode && group.id in collapsedGroups,
+                        isInViewport = headerInView
+                    )
+                )
                 pageCursorY += metrics.optionGroupLabelTopOffset + metrics.optionGroupLabelHeight
             }
 
@@ -526,7 +558,8 @@ class SettingsUiController(
             pageThumbTop = pageScroll.thumbPosition(partition.pageRect.height, metrics.minScrollbarThumbHeight),
             hardwarePresence = hardwarePresence,
             activeToast = activeToast,
-            accessibilityNodes = a11yNodes
+            accessibilityNodes = a11yNodes,
+            groupHeaders = laidOutHeaders
         )
     }
 

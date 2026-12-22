@@ -11,6 +11,9 @@ import com.nitrous.tessellate.graphics.GlesGraphicsBackend
 import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
+import com.nitrous.tessellate.optimization.CachedTextLayout
+import com.nitrous.tessellate.optimization.PositionedGlyph
+import com.nitrous.tessellate.optimization.TextLayoutCache
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import java.io.File
@@ -77,6 +80,10 @@ class BitmapFontRenderer(
     @Volatile
     var activeBatcher: UiBatchRenderer? = null
 
+    /** Optional LRU layout cache wired from `TessellateEngine.textLayoutCache`. */
+    @Volatile
+    var textLayoutCache: TextLayoutCache? = null
+
     private val modelMatrix = Matrix4.create()
     private val mvpMatrix = Matrix4.create()
 
@@ -125,6 +132,7 @@ class BitmapFontRenderer(
         graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
         loadedPageBitmaps.clear()
         fontTextureHandle = pageTextureHandles.firstOrNull() ?: 0
+        textLayoutCache?.invalidateOnAtlasChange()
     }
 
     fun reloadFont() {
@@ -144,6 +152,7 @@ class BitmapFontRenderer(
     private fun loadFontMetadataAndBitmaps(keepBitmaps: Boolean) {
         recyclePendingBitmaps()
         glyphMap.clear()
+        textLayoutCache?.invalidateOnFontChange()
 
         val skipOverrides = bypassUserOverrides
         val config = loadFontConfig(context, bypassUserOverrides = skipOverrides)
@@ -297,7 +306,7 @@ class BitmapFontRenderer(
             val row = index / ATLAS_COLS
             val cellX = col * CELL_SIZE
             val cellY = row * CELL_SIZE
-            val glyph = GLYPHS[code.toChar()] ?: GLYPHS['?']!!
+            val glyph = GLYPHS[code.toChar()] ?: GLYPHS['?'] ?: continue
 
             for (gy in 0 until GLYPH_HEIGHT) {
                 val bits = glyph[gy]
@@ -311,6 +320,39 @@ class BitmapFontRenderer(
         return bmp
     }
 
+    private fun layoutText(text: String, safeScale: Int): CachedTextLayout {
+        val builder: (String) -> CachedTextLayout = { value ->
+            val gapPx = (activeConfig.charGap.coerceAtLeast(0) * safeScale).toFloat()
+            val fallbackGlyph = glyphMap['?'.code]
+            val defaultSpacePx = (glyphMap[' '.code]?.widthUnits ?: activeConfig.spaceWidth) * safeScale
+            val glyphs = ArrayList<PositionedGlyph>(value.length)
+            var cursorX = 0f
+            var idx = 0
+            var count = 0
+            while (idx < value.length) {
+                val cp = value.codePointAt(idx)
+                idx += Character.charCount(cp)
+                if (count > 0) cursorX += gapPx
+                val advance = if (cp == ' '.code) {
+                    defaultSpacePx.toFloat()
+                } else {
+                    val g = glyphMap[cp] ?: fallbackGlyph
+                    ((g?.widthUnits ?: activeConfig.spaceWidth) * safeScale).toFloat()
+                }
+                glyphs.add(PositionedGlyph(codePoint = cp, x = cursorX, y = 0f, advance = advance))
+                cursorX += advance
+                count++
+            }
+            CachedTextLayout(text = value, totalWidth = cursorX, glyphs = glyphs)
+        }
+        val cache = textLayoutCache
+        return if (cache != null) {
+            cache.getOrLayout(text = text, isDynamic = false, scaleKey = safeScale, layoutBuilder = builder)
+        } else {
+            builder(text)
+        }
+    }
+
     /**
      * Measures text width in pixels using strictly integer scaling.
      */
@@ -319,26 +361,7 @@ class BitmapFontRenderer(
         if (!isFontDataLoaded) loadFontMetadataAndBitmaps(keepBitmaps = false)
 
         val safeScale = scale.coerceAtLeast(1)
-        val gap = activeConfig.charGap.coerceAtLeast(0)
-        val fallbackMetric = glyphMap['?'.code]
-        val defaultW = fallbackMetric?.widthUnits ?: GLYPH_WIDTH
-
-        var totalUnits = 0
-        var idx = 0
-        var count = 0
-        while (idx < text.length) {
-            val cp = text.codePointAt(idx)
-            idx += Character.charCount(cp)
-            val widthUnits = if (cp == ' '.code) {
-                glyphMap[cp]?.widthUnits ?: activeConfig.spaceWidth
-            } else {
-                glyphMap[cp]?.widthUnits ?: defaultW
-            }
-            if (count > 0) totalUnits += gap
-            totalUnits += widthUnits
-            count++
-        }
-        return (totalUnits * safeScale).toFloat()
+        return layoutText(text, safeScale).totalWidth
     }
 
     /**
@@ -389,10 +412,10 @@ class BitmapFontRenderer(
         if (pageTextureHandles.isEmpty() || quadVaoId == 0) return
 
         val safeScale = scale.coerceAtLeast(1)
-        val gapPx = (activeConfig.charGap.coerceAtLeast(0) * safeScale).toFloat()
         val startX = round(x)
         val startY = round(y)
         val fallbackGlyph = glyphMap['?'.code]
+        val layout = layoutText(text, safeScale)
 
         graphicsBackend.activeTexture(GlConstants.GL_TEXTURE0)
         shader.setUniform1i("uTexture", 0)
@@ -413,29 +436,16 @@ class BitmapFontRenderer(
 
             shader.setUniform4f("uColor", cr, cg, cb, ca)
 
-            var cursorX = startX
-            var i = 0
-            while (i < text.length) {
-                val cp = text.codePointAt(i)
-                i += Character.charCount(cp)
+            val glyphs = layout.glyphs
+            for (gi in 0 until glyphs.size) {
+                val entry = glyphs[gi]
+                val cp = entry.codePoint
+                if (cp == ' '.code) continue
 
-                if (cp == ' '.code) {
-                    val spaceUnits = glyphMap[cp]?.widthUnits ?: activeConfig.spaceWidth
-                    cursorX += spaceUnits * safeScale + gapPx
-                    continue
-                }
-
-                val glyph = glyphMap[cp] ?: fallbackGlyph
-                if (glyph == null) {
-                    cursorX += activeConfig.spaceWidth * safeScale + gapPx
-                    continue
-                }
-
+                val glyph = glyphMap[cp] ?: fallbackGlyph ?: continue
                 val handle = pageTextureHandles.getOrNull(glyph.pageIndex) ?: fontTextureHandle
-                if (handle == 0) {
-                    cursorX += glyph.widthUnits * safeScale + gapPx
-                    continue
-                }
+                if (handle == 0) continue
+
                 if (glyph.pageIndex != boundPage) {
                     graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
                     graphicsBackend.setTextureParameteri(
@@ -453,8 +463,8 @@ class BitmapFontRenderer(
 
                 val glyphW = (glyph.widthUnits * safeScale).toFloat()
                 val glyphH = (glyph.heightUnits * safeScale).toFloat()
-                val drawX = cursorX + ox
-                val drawY = startY + oy
+                val drawX = startX + entry.x + ox
+                val drawY = startY + entry.y + oy
 
                 Matrix4.setIdentity(modelMatrix)
                 Matrix4.translate(modelMatrix, drawX, drawY, 0f)
@@ -464,8 +474,6 @@ class BitmapFontRenderer(
                 shader.setUniformMatrix4fv("uMVPMatrix", mvpMatrix)
                 shader.setUniform4f("uUvRect", glyph.u1, glyph.v1, glyph.u2, glyph.v2)
                 graphicsBackend.drawArrays(GlConstants.GL_TRIANGLES, 0, 6)
-
-                cursorX += glyphW + gapPx
             }
         }
     }
@@ -493,10 +501,10 @@ class BitmapFontRenderer(
         if (!isFontDataLoaded) loadFontMetadataAndBitmaps(keepBitmaps = false)
 
         val safeScale = scale.coerceAtLeast(1)
-        val gapPx = (activeConfig.charGap.coerceAtLeast(0) * safeScale).toFloat()
         val startX = round(x)
         val startY = round(y)
         val fallbackGlyph = glyphMap['?'.code]
+        val layout = layoutText(text, safeScale)
         var pushed = 0
 
         val startPass = if (shadow) 0 else 1
@@ -509,32 +517,21 @@ class BitmapFontRenderer(
             val cb = if (isShadow) b * 0.18f else b
             val ca = if (isShadow) a * 0.9f else a
 
-            var cursorX = startX
-            var i = 0
-            while (i < text.length) {
-                val cp = text.codePointAt(i)
-                i += Character.charCount(cp)
+            val glyphs = layout.glyphs
+            for (gi in 0 until glyphs.size) {
+                val entry = glyphs[gi]
+                val cp = entry.codePoint
+                if (cp == ' '.code) continue
 
-                if (cp == ' '.code) {
-                    val spaceUnits = glyphMap[cp]?.widthUnits ?: activeConfig.spaceWidth
-                    cursorX += spaceUnits * safeScale + gapPx
-                    continue
-                }
-
-                val glyph = glyphMap[cp] ?: fallbackGlyph
-                if (glyph == null) {
-                    cursorX += activeConfig.spaceWidth * safeScale + gapPx
-                    continue
-                }
-
+                val glyph = glyphMap[cp] ?: fallbackGlyph ?: continue
                 val handle = pageHandleResolver(glyph.pageIndex)
-                val glyphW = (glyph.widthUnits * safeScale).toFloat()
-                val glyphH = (glyph.heightUnits * safeScale).toFloat()
                 if (handle != 0) {
+                    val glyphW = (glyph.widthUnits * safeScale).toFloat()
+                    val glyphH = (glyph.heightUnits * safeScale).toFloat()
                     batcher.pushTexturedQuad(
                         textureHandle = handle,
-                        x = cursorX + ox,
-                        y = startY + oy,
+                        x = startX + entry.x + ox,
+                        y = startY + entry.y + oy,
                         width = glyphW,
                         height = glyphH,
                         u1 = glyph.u1,
@@ -550,7 +547,6 @@ class BitmapFontRenderer(
                     )
                     pushed++
                 }
-                cursorX += glyphW + gapPx
             }
         }
         return pushed

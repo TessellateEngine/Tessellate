@@ -235,17 +235,17 @@ class ReleaseCrashRegressionTest {
             assertFalse(engine.worldScene.worldRenderer.parallelMeshingEnabled)
             assertFalse(engine.worldScene.asyncMeshPrebuildEnabled)
 
-            assertTrue(engine.settingsRegistry.setValue("tessellate:enable_debug_options", true).isValid)
-            engine.setAppState(AppState.DEBUG_OPTIONS)
+            assertTrue(engine.settingsRegistry.setValue("tessellate:misc_enable_experiments", true).isValid)
+            engine.setAppState(AppState.SETTINGS)
             val screen = engine.uiRenderer.settingsScreen
-            screen.selectCategory(VanillaSettingsRegistrar.CAT_DEBUG_RENDERING)
+            screen.selectCategory(VanillaSettingsRegistrar.CAT_EXPERIMENTS)
 
             val visibleIds = screen.getVisibleRows().map { it.definition.id }
-            assertTrue(visibleIds.contains("tessellate:debug_parallel_meshing"))
-            assertTrue(visibleIds.contains("tessellate:debug_async_mesh_prebuild"))
+            assertTrue(visibleIds.contains("tessellate:exp_parallel_meshing"))
+            assertTrue(visibleIds.contains("tessellate:exp_async_mesh_prebuild"))
 
-            assertTrue(engine.settingsRegistry.setValue("tessellate:debug_parallel_meshing", true).isValid)
-            assertTrue(engine.settingsRegistry.setValue("tessellate:debug_async_mesh_prebuild", true).isValid)
+            assertTrue(engine.settingsRegistry.setValue("tessellate:exp_parallel_meshing", true).isValid)
+            assertTrue(engine.settingsRegistry.setValue("tessellate:exp_async_mesh_prebuild", true).isValid)
             assertTrue(engine.worldScene.worldRenderer.parallelMeshingEnabled)
             assertTrue(engine.worldScene.asyncMeshPrebuildEnabled)
 
@@ -373,7 +373,7 @@ class ReleaseCrashRegressionTest {
                 assertEquals(AppState.SETTINGS, engine.currentAppState)
 
                 val screen = engine.uiRenderer.settingsScreen
-                val generalTab = screen.getInteractiveButtons().first { it.actionKey == "cat:general" }
+                val generalTab = screen.getInteractiveButtons().first { it.actionKey == "tab:general" }
                 tapScreenAt(engine, generalTab.rect.centerX(), generalTab.rect.centerY(), now + 60)
 
                 if (!engine.currentSettings.enableDebugOptions) {
@@ -424,7 +424,7 @@ class ReleaseCrashRegressionTest {
                 tapScreenAt(engine, backToSettingsBtn.rect.centerX(), backToSettingsBtn.rect.centerY(), now + 230)
                 assertEquals(AppState.SETTINGS, engine.currentAppState)
 
-                val videoTab = screen.getInteractiveButtons().first { it.actionKey == "cat:video" }
+                val videoTab = screen.getInteractiveButtons().first { it.actionKey == "tab:graphics" }
                 tapScreenAt(engine, videoTab.rect.centerX(), videoTab.rect.centerY(), now + 245)
 
                 val fovRect = screen.fovSliderRect

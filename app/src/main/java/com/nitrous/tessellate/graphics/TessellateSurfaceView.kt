@@ -66,6 +66,10 @@ class TessellateSurfaceView @JvmOverloads constructor(
                     context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, fallbackAttrib)
                 }
 
+                if (context == null || context == EGL10.EGL_NO_CONTEXT) {
+                    engine.notifyUnsupportedGles("Detected: Failed to create any OpenGL ES context (EGL_NO_CONTEXT)")
+                }
+
                 return context ?: EGL10.EGL_NO_CONTEXT
             }
 
@@ -90,14 +94,17 @@ class TessellateSurfaceView @JvmOverloads constructor(
                     }
                 }
 
-                val chosenSpec = matchedSpec
-                    ?: throw IllegalStateException("No compatible EGL configs found on device")
+                val chosenSpec = matchedSpec ?: run {
+                    engine.notifyUnsupportedGles("Detected: No compatible EGL configs found on device")
+                    throw IllegalStateException("No compatible EGL configs found on device")
+                }
 
                 val configs = arrayOfNulls<EGLConfig>(numConfigs[0])
                 egl.eglChooseConfig(display, chosenSpec, configs, numConfigs[0], numConfigs)
 
                 val validConfigs = configs.filterNotNull()
                 if (validConfigs.isEmpty()) {
+                    engine.notifyUnsupportedGles("Detected: Failed to pick valid EGL config")
                     throw IllegalStateException("Failed to pick valid EGL config")
                 }
 

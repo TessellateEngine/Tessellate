@@ -39,6 +39,7 @@ luajJse = "3.0.1"
 activity = "1.10.1"
 lz4Java = "1.8.1"
 cbor = "0.9"
+oboe = "1.11.2"
 
 
 [libraries]
@@ -82,6 +83,7 @@ googleid = { group = "com.google.android.libraries.identity.googleid", name = "g
 luaj-jse = { group = "org.luaj", name = "luaj-jse", version.ref = "luajJse" }
 lz4-java = { group = "at.yawk.lz4", name = "lz4-java", version.ref = "lz4Java" }
 cbor = { group = "co.nstant.in", name = "cbor", version.ref = "cbor" }
+oboe = { group = "com.google.oboe", name = "oboe", version.ref = "oboe" }
 
 
 [plugins]

@@ -34,6 +34,12 @@ class AndroidContentAssetSource(context: Context) : ContentAssetSource {
  */
 object AndroidRegistryBootstrap {
 
+    fun registerDefaultAssetSource(context: Context) {
+        CommandRegistry.ensureBootstrapHook()
+        RegistryBootstrap.setCborCacheDelegate(CborRegistryCache)
+        RegistryBootstrap.setDefaultAssetSource(AndroidContentAssetSource(context))
+    }
+
     fun ensureInitialized(context: Context? = null) {
         CommandRegistry.ensureBootstrapHook()
         RegistryBootstrap.setCborCacheDelegate(CborRegistryCache)

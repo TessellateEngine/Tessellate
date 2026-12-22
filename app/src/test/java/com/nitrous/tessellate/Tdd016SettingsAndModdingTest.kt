@@ -160,6 +160,8 @@ class Tdd016SettingsAndModdingTest {
         try {
             // Acceptance 2: Changing FOV immediately updates camera.fovDegrees & projectionMatrix
             engine.openSettingsFrom(AppState.MENU)
+            val graphicsTab = engine.uiRenderer.settingsScreen.getInteractiveButtons().first { it.actionKey == "tab:graphics" }
+            tapButton(engine, graphicsTab.rect.centerX(), graphicsTab.rect.centerY(), SystemClock.uptimeMillis())
             val beforeProj = engine.camera.projectionMatrix.copyOf()
             val plusBtn = engine.uiRenderer.settingsScreen.fovPlusButton
             tapButton(engine, plusBtn.rect.centerX(), plusBtn.rect.centerY(), SystemClock.uptimeMillis())

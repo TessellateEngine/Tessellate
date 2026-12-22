@@ -146,6 +146,17 @@ class TessellateEngine(
         private set
 
     @Volatile
+    var unsupportedGlesDetected: Boolean = false
+        private set
+
+    fun notifyUnsupportedGles(details: String) {
+        if (!unsupportedGlesDetected) {
+            unsupportedGlesDetected = true
+            onUnsupportedGlesVersion?.invoke(details)
+        }
+    }
+
+    @Volatile
     var startupStage: StartupStage = StartupStage.ENGINE_CONSTRUCTED
         private set
 
@@ -239,7 +250,8 @@ class TessellateEngine(
     var onStartupFailure: ((Throwable) -> Unit)? = null
     var onStartupStageChanged: ((StartupStage, Throwable?) -> Unit)? = null
     var onSafeModeChanged: ((SafeModeConfig) -> Unit)? = null
-    var quitHandler: () -> Unit = { System.exit(0) }
+    var onUnsupportedGlesVersion: ((String) -> Unit)? = null
+    var quitHandler: () -> Unit = { Log.w(TAG, "quitHandler invoked before Activity attached") }
     var appFolderIntentLauncher: ((Intent) -> Boolean)? = null
     var modsFolderIntentLauncher: ((Intent) -> Boolean)? = null
     var shareLogsIntentLauncher: ((Intent) -> Boolean)? = null
@@ -265,6 +277,23 @@ class TessellateEngine(
 
     fun resetFastBootCatalog(): Boolean {
         return fastBootPrefetcher.catalogStore.reset()
+    }
+
+    private fun startFastBootPrefetchIfEnabled() {
+        if (!fastBootPrefetcher.enabled || fastBootPrefetcher.isRunning || fastBootPrefetcher.isCancelled) return
+        val existing = fastBootPrefetcher.catalogStore.loadCatalog()
+        val catalog = if (existing.isNotEmpty()) {
+            existing
+        } else {
+            val defaultCatalog = DEFAULT_FASTBOOT_CLASSES.filter {
+                com.nitrous.tessellate.optimization.FastBootPrefetcher.isSafeToPrefetch(it)
+            }
+            fastBootPrefetcher.catalogStore.saveCatalog(defaultCatalog)
+            defaultCatalog
+        }
+        if (catalog.isNotEmpty()) {
+            fastBootPrefetcher.startPrefetchAsync(catalog, javaClass.classLoader ?: ClassLoader.getSystemClassLoader())
+        }
     }
     val panoramaCapture = PanoramaCapture(
         context = context,
@@ -345,6 +374,7 @@ class TessellateEngine(
         get() = initialSettingsDeferred
 
     init {
+        AndroidRegistryBootstrap.registerDefaultAssetSource(context)
         worldScene.worldRenderer.shaderSourceLoader = { assetPath ->
             try {
                 context.assets.open(assetPath).bufferedReader().use { it.readText() }
@@ -354,8 +384,10 @@ class TessellateEngine(
         }
         VanillaSettingsRegistrar.registerAll(this, settingsRegistry)
         _luaModRuntime = LuaModRuntime(this, settingsRegistry)
+        worldScene.worldRenderer.occlusionCuller = occlusionCuller
         worldScene.onTickListener = { dt ->
             checkpointSavedSinceLastActivity = false
+            uiFrequencyController.recordWorldTick()
             audioManager.onGameTick()
             luaModRuntimeOrNull()?.dispatchTick(dt)
         }
@@ -383,6 +415,7 @@ class TessellateEngine(
         attachSpatialAudioWorldBindings()
         modRegistry = ModRegistry(context, _luaModRuntime)
         uiRenderer = TexturedUiRenderer(context, this, backend, autoLoadDiskResources = autoInitialize)
+        uiRenderer.bitmapFontRenderer.textLayoutCache = textLayoutCache
         modRegistry.onRestartStateChanged = {
             uiRenderer.settingsScreen.refreshDynamicState()
             uiRenderer.modsScreen.refreshMods()
@@ -407,6 +440,9 @@ class TessellateEngine(
                 applySettings(defaults)
                 settingsManager.saveSettings(defaults)
             }
+        }
+        settingsRegistry.addChangeListener {
+            uiRenderer.settingsScreen.refreshDynamicState()
         }
 
         if (autoInitialize) {
@@ -509,7 +545,7 @@ class TessellateEngine(
                 contentInitialized = true
                 startupLifecycleTracker.endStage(StartupLifecycleStage.WORLD_CODE_INIT, StageStatus.OK)
 
-                // Step 5: Audio framework init (Oboe / fallback)
+                // Step 5: Audio framework init (native Oboe with AudioTrack fallback)
                 currentStage = StartupStage.MODS_INITIALIZING
                 currentCategory = StartupFailureCategory.REGISTRY_OR_CONTENT
                 updateStartupStage(StartupStage.MODS_INITIALIZING)
@@ -561,6 +597,9 @@ class TessellateEngine(
                     bypassUserOverrides = safeModeConfig.enabled && safeModeConfig.bypassUserUiOverrides
                 )
                 uiRenderer.settingsScreen.rebuildLayout()
+
+                // Launch FastBoot background class prefetch ONLY when explicitly enabled
+                startFastBootPrefetchIfEnabled()
 
                 isStartupInitialized = true
                 onSafeModeChanged?.invoke(safeModeConfig)
@@ -685,6 +724,7 @@ class TessellateEngine(
                 mouse = sanitized.debugForceMouseSection,
                 controller = sanitized.debugForceControllerSection
             )
+            getKeybindManager().clearBindings()
             getKeybindManager().loadPersisted(sanitized.keybinds)
         }
 
@@ -707,6 +747,9 @@ class TessellateEngine(
             uiFrequencyController.enabled = sanitized.enableUiFrequencyDecoupling
             uiFrequencyController.hudFrequencyHz = sanitized.hudFrequencyHz
             fastBootPrefetcher.enabled = sanitized.enableFastBootPrefetch
+            if (sanitized.enableFastBootPrefetch && isStartupInitialized) {
+                startFastBootPrefetchIfEnabled()
+            }
             textLayoutCache.enabled = sanitized.enableTextLayoutCache
             worldScene.profiler.enabled =
                 sanitized.enableNanoTimeProfiler && !(safeMode.enabled && safeMode.disableNanoTimeProfiler)
@@ -740,11 +783,10 @@ class TessellateEngine(
 
             val prevScale = uiRenderer.uiScale
             uiRenderer.uiScale = sanitized.uiScale
-            if (prevScale == uiRenderer.uiScale) {
-                uiRenderer.settingsScreen.refreshDynamicState()
-            } else {
+            if (prevScale != uiRenderer.uiScale) {
                 uiRenderer.invalidateHud()
             }
+            uiRenderer.settingsScreen.refreshDynamicState()
             audioManager.setMasterVolume(sanitized.soundVolume)
         }
     }
@@ -1640,6 +1682,13 @@ class TessellateEngine(
                 uiRenderer.invalidateGlResources()
             }
             backend.initialize()
+            val isRobolectric = android.os.Build.FINGERPRINT?.equals("robolectric", ignoreCase = true) == true
+            if (gl != null && !isRobolectric && !backend.isGles31OrHigher) {
+                val detected = "Detected: ${backend.apiVersion} (${backend.rendererInfo})"
+                Log.e(TAG, "Unsupported OpenGL ES version (< 3.1): $detected")
+                notifyUnsupportedGles(detected)
+                return
+            }
 
             // Initialize texture pipeline on the active GL thread
             texturePipeline.initGl()
@@ -1701,7 +1750,7 @@ class TessellateEngine(
             if (failureListener != null) {
                 failureListener.invoke(t)
             } else {
-                throw t
+                Log.e(TAG, "No onStartupFailure listener attached; suppressing GL-thread crash", t)
             }
         }
     }
@@ -1722,7 +1771,7 @@ class TessellateEngine(
         if (isStartupInitialized && !rendererInitialized && startupFailure == null && hasGlSurfaceCreationBeenAttempted) {
             onSurfaceCreated(gl, null)
         }
-        if (!isStartupInitialized || !rendererInitialized || startupFailure != null) {
+        if (unsupportedGlesDetected || !isStartupInitialized || !rendererInitialized || startupFailure != null) {
             return
         }
         val frameStartNs = SystemClock.elapsedRealtimeNanos()
@@ -1730,6 +1779,9 @@ class TessellateEngine(
         if (lastFrameTimeNs == 0L) lastFrameTimeNs = currentNs
         val deltaSec = ((currentNs - lastFrameTimeNs) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.05f)
         lastFrameTimeNs = currentNs
+        if (uiFrequencyController.enabled) {
+            uiFrequencyController.advanceUiClock(deltaSec * 1000.0)
+        }
 
         // FPS Calculation (kept strictly separate from Refresh Chronos presentation intervals)
         frameCount++
@@ -1837,8 +1889,9 @@ class TessellateEngine(
                     failureListener.invoke(t)
                     return
                 }
+            } else {
+                Log.e(TAG, "Post-first-frame GL error caught; skipping frame to avoid crash", t)
             }
-            throw t
         }
     }
 
@@ -1868,6 +1921,9 @@ class TessellateEngine(
 
         if (state == AppState.INVENTORY) {
             return uiRenderer.onInventoryTouchEvent(event)
+        }
+        if (state == AppState.SETTINGS || state == AppState.DEBUG_OPTIONS) {
+            return uiRenderer.settingsScreen.handleTouchEvent(event)
         }
 
         // Route menu screens & pause overlay directly through TouchInputController
@@ -2139,6 +2195,21 @@ class TessellateEngine(
 
     companion object {
         private const val TAG = "Tessellate.Engine"
+        val DEFAULT_FASTBOOT_CLASSES: List<String> = listOf(
+            "com.nitrous.tessellate.world.Chunk",
+            "com.nitrous.tessellate.world.ChunkGeometryBuilder",
+            "com.nitrous.tessellate.world.BlockRegistry",
+            "com.nitrous.tessellate.world.LightEngine",
+            "com.nitrous.tessellate.item.ItemRegistry",
+            "com.nitrous.tessellate.item.RecipeRegistry",
+            "com.nitrous.tessellate.math.Matrix4",
+            "com.nitrous.tessellate.math.AABB",
+            "com.nitrous.tessellate.graphics.Frustum",
+            "com.nitrous.tessellate.worldgen.PerlinNoise",
+            "com.nitrous.tessellate.settings.ui.SettingsLayoutModel",
+            "com.nitrous.tessellate.settings.ui.SettingsControlState",
+            "com.nitrous.tessellate.settings.ui.ColorPickerMath"
+        )
         const val AUDIO_PREFS_NAME = "tessellate_audio_prefs"
         const val KEY_FIRST_LAUNCH_BENCHMARK_OFFERED = "mn_benchmark_first_launch_offered"
     }

@@ -183,7 +183,12 @@ class TexturePipeline(
         }
 
         val size = 16
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val bitmap = try {
+            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        } catch (oom: OutOfMemoryError) {
+            Log.e(TAG, "OOM creating procedural fallback texture", oom)
+            return
+        }
         for (y in 0 until size) {
             for (x in 0 until size) {
                 // Magenta and black diagnostic checkerboard

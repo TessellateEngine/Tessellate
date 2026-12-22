@@ -9,11 +9,11 @@ import java.nio.IntBuffer
 import java.nio.ShortBuffer
 
 /**
- * OpenGL ES 3.2 [GraphicsBackend] implementation for Android.
+ * OpenGL ES 3.1+ [GraphicsBackend] implementation for Android.
  */
 class GlesGraphicsBackend : GraphicsBackend {
 
-    var apiVersion: String = "OpenGL ES 3.2"
+    var apiVersion: String = "Unknown"
         private set
 
     var vendorInfo: String = "Unknown Vendor"
@@ -22,14 +22,27 @@ class GlesGraphicsBackend : GraphicsBackend {
     var rendererInfo: String = "Unknown Renderer"
         private set
 
+    var majorVersion: Int = 0
+        private set
+
+    var minorVersion: Int = 0
+        private set
+
+    val isGles31OrHigher: Boolean
+        get() = majorVersion > 3 || (majorVersion == 3 && minorVersion >= 1)
+
     private val intScratch = IntArray(1)
 
     override fun initialize() {
-        apiVersion = GLES30.glGetString(GLES30.GL_VERSION) ?: "OpenGL ES 3.2"
+        val rawVersion = GLES30.glGetString(GLES30.GL_VERSION)
+        apiVersion = rawVersion ?: "Unknown"
+        val parsed = parseGlesVersion(rawVersion)
+        majorVersion = parsed?.first ?: 0
+        minorVersion = parsed?.second ?: 0
         vendorInfo = GLES30.glGetString(GLES30.GL_VENDOR) ?: "Android GPU"
-        rendererInfo = GLES30.glGetString(GLES30.GL_RENDERER) ?: "GLES3 Device"
+        rendererInfo = GLES30.glGetString(GLES30.GL_RENDERER) ?: "Unknown Renderer"
 
-        Log.i(TAG, "Initialized OpenGL ES 3.2 Backend: $apiVersion | Vendor: $vendorInfo | Renderer: $rendererInfo")
+        Log.i(TAG, "Initialized GLES Backend: $apiVersion (parsed=$majorVersion.$minorVersion) | Vendor: $vendorInfo | Renderer: $rendererInfo")
 
         setDepthTest(true)
         GLES30.glDepthFunc(GLES30.GL_LEQUAL)
@@ -199,7 +212,7 @@ class GlesGraphicsBackend : GraphicsBackend {
     }
 
     private fun compileShader(type: Int, source: String): Int {
-        var shaderId = GLES30.glCreateShader(type)
+        val shaderId = GLES30.glCreateShader(type)
         if (shaderId == 0) {
             Log.e(TAG, "Could not create shader of type $type")
             return 0
@@ -213,28 +226,8 @@ class GlesGraphicsBackend : GraphicsBackend {
         if (compileStatus[0] == 0) {
             val log = GLES30.glGetShaderInfoLog(shaderId)
             val typeStr = if (type == GLES30.GL_VERTEX_SHADER) "VERTEX" else "FRAGMENT"
-
-            // If the shader used #version 310 es, try fallback to #version 300 es for GLES 3.0 virtual emulators
-            if (source.contains("#version 310 es")) {
-                Log.w(TAG, "$typeStr compilation failed with #version 310 es, attempting fallback to #version 300 es...")
-                GLES30.glDeleteShader(shaderId)
-                val fallbackSource = source.replace("#version 310 es", "#version 300 es")
-                shaderId = GLES30.glCreateShader(type)
-                if (shaderId != 0) {
-                    GLES30.glShaderSource(shaderId, fallbackSource)
-                    GLES30.glCompileShader(shaderId)
-                    GLES30.glGetShaderiv(shaderId, GLES30.GL_COMPILE_STATUS, compileStatus, 0)
-                    if (compileStatus[0] != 0) {
-                        Log.i(TAG, "$typeStr fallback to #version 300 es succeeded!")
-                        return shaderId
-                    }
-                }
-            }
-
             Log.e(TAG, "$typeStr compilation failed:\n$log")
-            if (shaderId != 0) {
-                GLES30.glDeleteShader(shaderId)
-            }
+            GLES30.glDeleteShader(shaderId)
             return 0
         }
         return shaderId
@@ -624,5 +617,14 @@ class GlesGraphicsBackend : GraphicsBackend {
 
     companion object {
         private const val TAG = "Tessellate.GLES3"
+        private val GLES_VERSION_REGEX = Regex("""OpenGL ES(?:-CM)?\s+(\d+)\.(\d+)""", RegexOption.IGNORE_CASE)
+
+        fun parseGlesVersion(versionString: String?): Pair<Int, Int>? {
+            if (versionString.isNullOrBlank()) return null
+            val match = GLES_VERSION_REGEX.find(versionString) ?: return null
+            val major = match.groupValues[1].toIntOrNull() ?: return null
+            val minor = match.groupValues[2].toIntOrNull() ?: return null
+            return major to minor
+        }
     }
 }

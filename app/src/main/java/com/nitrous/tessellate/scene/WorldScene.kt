@@ -74,10 +74,16 @@ class WorldScene(
 
     val worldRenderer = WorldRenderer(world, graphicsBackend)
     val entityRenderer = EntityRenderer(graphicsBackend)
-    val player = Player()
+    val player = Player(deferAttributeLoad = deferWorldInit)
+
+    private var _selectedItem: Item? = if (deferWorldInit) null else ItemRegistry.AIR
 
     /** Currently selected item in the player's hand/hotbar */
-    var selectedItem: Item = ItemRegistry.AIR
+    var selectedItem: Item
+        get() = _selectedItem ?: ItemRegistry.AIR.also { _selectedItem = it }
+        set(value) {
+            _selectedItem = value
+        }
 
     /**
      * Associated block for placement, mapped to [selectedItem].
@@ -151,6 +157,10 @@ class WorldScene(
      * Safe and idempotent when called after deferred watchdog-protected bootstrap.
      */
     fun ensureInitialWorldInitialized() {
+        player.attributes.syncFromRegistry()
+        if (_selectedItem == null) {
+            _selectedItem = ItemRegistry.AIR
+        }
         if (!world.isDestroyed) {
             world.ensureTerrainGenerated()
         }

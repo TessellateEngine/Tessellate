@@ -537,4 +537,26 @@ class Tdd033AudioInfrastructureTest {
             oboe.release()
         }
     }
+
+    @Test
+    fun `AndroidOboeStreamDriver reports truthful AudioTrack or Unspecified backend and never fakes AAudio or OpenSL ES`() {
+        val backend = OboeAudioFramework(context)
+        backend.initialize()
+        try {
+            val api = backend.getAudioApi()
+            assertTrue(
+                "Kotlin AudioTrack driver must not claim AAUDIO or OPENSL_ES, got $api",
+                api == OboeAudioApi.AUDIO_TRACK ||
+                    api == OboeAudioApi.AUDIO_TRACK_LOW_LATENCY ||
+                    api == OboeAudioApi.UNSPECIFIED
+            )
+            assertEquals(LatencyTunerStatus.SKIPPED_NON_AAUDIO, backend.latencyTunerStatus)
+            val caps = backend.getAudioCapabilities()
+            assertNotEquals("AAudio", caps.backendName)
+            assertNotEquals("OpenSL ES", caps.backendName)
+            assertEquals(api.displayName, caps.backendName)
+        } finally {
+            backend.release()
+        }
+    }
 }

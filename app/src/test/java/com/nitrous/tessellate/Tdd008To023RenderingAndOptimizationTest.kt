@@ -1603,18 +1603,18 @@ class Tdd022SpinningItemsMergingAndAsyncPoolTest {
         assertEquals(1L, pool.fallbackCount)
         assertTrue(warnings.any { it.contains("NativeBufferPool exhausted") })
 
-        // Verify Debug Options toggle UI & persistence wiring
+        // Verify Experiments toggle UI & persistence wiring
         val engine = TessellateEngine(context)
         engine.onSurfaceChanged(1920, 1080)
         try {
-            engine.settingsRegistry.setValue("tessellate:enable_debug_options", true)
-            engine.setAppState(AppState.DEBUG_OPTIONS)
+            engine.settingsRegistry.setValue("tessellate:misc_enable_experiments", true)
+            engine.setAppState(AppState.SETTINGS)
             val screen = engine.uiRenderer.settingsScreen
-            screen.selectCategory(VanillaSettingsRegistrar.CAT_DEBUG_RENDERING)
+            screen.selectCategory(VanillaSettingsRegistrar.CAT_EXPERIMENTS)
 
-            val row = screen.getVisibleRows().firstOrNull { it.definition.id == "tessellate:debug_native_memory_pooling" }
-            assertNotNull("Use Native Memory Pooling toggle must appear in Debug Rendering", row)
-            assertEquals("Use Native Memory Pooling", row!!.definition.label)
+            val row = screen.getVisibleRows().firstOrNull { it.definition.id == "tessellate:exp_native_memory_pooling" }
+            assertNotNull("Native Memory Pooling toggle must appear in Experiments", row)
+            assertEquals("Native Memory Pooling", row!!.definition.label)
             assertFalse(engine.worldScene.worldRenderer.useNativeMemoryPooling)
 
             // Toggle ON
@@ -1632,7 +1632,7 @@ class Tdd022SpinningItemsMergingAndAsyncPoolTest {
             assertEquals(50, engine.worldScene.worldRenderer.nativeBufferPool.availableCount)
 
             // Toggle OFF -> game keeps running cleanly falling back to JVM staging
-            engine.settingsRegistry.setValue("tessellate:debug_native_memory_pooling", false)
+            engine.settingsRegistry.setValue("tessellate:exp_native_memory_pooling", false)
             assertFalse(engine.worldScene.worldRenderer.useNativeMemoryPooling)
             val pipeline = TexturePipeline(context)
             engine.worldScene.worldRenderer.updateMeshes(pipeline, uploadToGpu = false)

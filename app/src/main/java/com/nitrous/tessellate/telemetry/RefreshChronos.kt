@@ -56,6 +56,12 @@ class RefreshChronos(
     fun startOnCurrentThread() {
         if (isRunning) return
         isRunning = true
+        // Robolectric's ShadowDisplayEventReceiver dispatches vsync synchronously, causing a
+        // self-reposting Choreographer callback to spin forever inside ShadowPausedLooper.idle().
+        if (Build.FINGERPRINT?.equals("robolectric", ignoreCase = true) == true) {
+            choreographer = null
+            return
+        }
         try {
             val c = Choreographer.getInstance()
             choreographer = c

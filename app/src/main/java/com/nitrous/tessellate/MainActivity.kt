@@ -34,6 +34,7 @@ import com.nitrous.tessellate.graphics.TessellateSurfaceView
 import com.nitrous.tessellate.telemetry.StageStatus
 import com.nitrous.tessellate.telemetry.StartupLifecycleStage
 import com.nitrous.tessellate.ui.CreateWorldField
+import com.nitrous.tessellate.ui.SettingsInputDialogs
 import com.nitrous.tessellate.ui.StartupLoadingOverlayController
 import com.nitrous.tessellate.watchdog.RecoveryAction
 import com.nitrous.tessellate.watchdog.RecoveryActionResult
@@ -72,6 +73,8 @@ class MainActivity : ComponentActivity() {
         private set
     lateinit var modConfigEditText: EditText
         private set
+    lateinit var settingsSearchEditText: EditText
+        private set
 
     lateinit var loadingOverlay: StartupLoadingOverlayController
         private set
@@ -85,14 +88,44 @@ class MainActivity : ComponentActivity() {
     private var isSyncingCreateWorldInputs: Boolean = false
     private var isSyncingModsSearchInput: Boolean = false
     private var isSyncingModConfigInput: Boolean = false
+    private var isSyncingSettingsSearchInput: Boolean = false
     private var lastObservedState: AppState? = null
+    private var unsupportedGlesDialogShown: Boolean = false
+    private var fatalErrorScreenShown: Boolean = false
+    private var previousUncaughtHandler: Thread.UncaughtExceptionHandler? = null
+    private var installedUncaughtHandler: Thread.UncaughtExceptionHandler? = null
     private lateinit var backPressedCallback: OnBackPressedCallback
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        installCrashScreenHandler()
+
+        // Pre-flight GLES 3.1+ gate: zero OpenGL/EGL created when device clearly lacks 3.1+
+        val preflightDetails = detectUnsupportedSystemGles()
+        if (preflightDetails != null) {
+            showUnsupportedGlesDialog(preflightDetails)
+            return
+        }
+
+        try {
+            initializeMainActivityContent()
+        } catch (t: Throwable) {
+            android.util.Log.e("Tessellate.MainActivity", "Fatal crash during onCreate", t)
+            showDiagnosticErrorScreen(
+                title = "Startup Crash (onCreate)",
+                message = buildCrashReportText("MainActivity.onCreate", t)
+            )
+        }
+    }
+
+    private fun initializeMainActivityContent() {
         // Lock gameplay to landscape orientation for dual-thumb touch controls
-        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        try {
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } catch (_: RuntimeException) {
+            // Some virtual/multi-window cloud displays restrict forced orientation changes
+        }
 
         // Keep screen on during rendering & configure window
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -117,6 +150,7 @@ class MainActivity : ComponentActivity() {
         buildCommandConsoleOverlay(rootContainer)
         buildCreateWorldInputsOverlay(rootContainer, glView)
         buildModsInputsOverlay(rootContainer, glView)
+        buildSettingsInputsOverlay(rootContainer, glView)
         // Renderer-independent loading screen (TDD-034a): mounted above glView, below watchdogOverlay
         loadingOverlay = StartupLoadingOverlayController(
             context = this,
@@ -151,10 +185,7 @@ class MainActivity : ComponentActivity() {
         setContentView(rootContainer)
 
         // Start Refresh Chronos UI presentation monitor independently of GL renderer
-        @Suppress("DEPRECATION")
-        val refreshHz = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.refreshRate else windowManager.defaultDisplay?.refreshRate)
-            ?.takeIf { it.isFinite() && it > 0f } ?: 60f
-        glView.engine.refreshChronos.displayRefreshRateHz = refreshHz
+        glView.engine.refreshChronos.displayRefreshRateHz = resolveDisplayRefreshRateHz()
         glView.engine.refreshChronos.startOnCurrentThread()
 
         // 3. Activate StartupWatchdog BEFORE failure-prone content/registry/renderer init runs
@@ -183,6 +214,7 @@ class MainActivity : ComponentActivity() {
                     AppState.CREATE_WORLD -> positionCreateWorldInputs()
                     AppState.MODS -> positionModsSearchInput()
                     AppState.MOD_CONFIG -> positionModConfigInput()
+                    AppState.SETTINGS, AppState.DEBUG_OPTIONS -> positionSettingsSearchInput()
                     else -> Unit
                 }
             }
@@ -204,6 +236,7 @@ class MainActivity : ComponentActivity() {
                     AppState.CREATE_WORLD -> positionCreateWorldInputs()
                     AppState.MODS -> positionModsSearchInput()
                     AppState.MOD_CONFIG -> positionModConfigInput()
+                    AppState.SETTINGS, AppState.DEBUG_OPTIONS -> positionSettingsSearchInput()
                     else -> Unit
                 }
             }
@@ -245,6 +278,16 @@ class MainActivity : ComponentActivity() {
                 // Keep renderer-independent loading overlay alive showing failure attribution
                 loadingOverlay.refreshNow()
                 startupWatchdog.notifyStartupFailure(error)
+            }
+        }
+        glView.engine.onUnsupportedGlesVersion = { details ->
+            runOnUiThread {
+                showUnsupportedGlesDialog(details)
+            }
+        }
+        glView.engine.quitHandler = {
+            runOnUiThread {
+                closeAppFromWatchdog()
             }
         }
         backPressedCallback = object : OnBackPressedCallback(false) {
@@ -314,10 +357,168 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closeAppFromWatchdog() {
-        startupWatchdog.dispose()
-        watchdogOverlay.hide()
+        if (::startupWatchdog.isInitialized) {
+            startupWatchdog.dispose()
+        }
+        if (::watchdogOverlay.isInitialized) {
+            watchdogOverlay.hide()
+        }
         finishAndRemoveTask()
         finishAffinity()
+    }
+
+    private fun detectUnsupportedSystemGles(): String? {
+        if (Build.FINGERPRINT?.equals("robolectric", ignoreCase = true) == true) return null
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return null
+        val reqVersion = am.deviceConfigurationInfo?.reqGlEsVersion ?: return null
+        // 0 means unspecified; 0x00030001 == OpenGL ES 3.1
+        if (reqVersion == 0 || reqVersion >= 0x00030001) return null
+        val major = (reqVersion shr 16) and 0xFFFF
+        val minor = reqVersion and 0xFFFF
+        return "Detected system OpenGL ES: $major.$minor (reqGlEsVersion=0x${Integer.toHexString(reqVersion)})"
+    }
+
+    private fun installCrashScreenHandler() {
+        if (installedUncaughtHandler != null) return
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        previousUncaughtHandler = prev
+        val handler = Thread.UncaughtExceptionHandler { thread, throwable ->
+            android.util.Log.e("Tessellate.Crash", "Uncaught exception on thread ${thread.name}", throwable)
+            if (thread !== android.os.Looper.getMainLooper().thread && !isFinishing && !isDestroyed) {
+                val report = buildCrashReportText("Thread: ${thread.name}", throwable)
+                runOnUiThread {
+                    if (surfaceView?.engine?.unsupportedGlesDetected == true && !unsupportedGlesDialogShown) {
+                        showUnsupportedGlesDialog(report)
+                    } else if (!unsupportedGlesDialogShown) {
+                        showDiagnosticErrorScreen(
+                            title = "Fatal Crash (${thread.name})",
+                            message = report
+                        )
+                    }
+                }
+                return@UncaughtExceptionHandler
+            }
+            prev?.uncaughtException(thread, throwable)
+        }
+        installedUncaughtHandler = handler
+        Thread.setDefaultUncaughtExceptionHandler(handler)
+    }
+
+    private fun buildCrashReportText(source: String, throwable: Throwable): String {
+        val reqGles = try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val req = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0
+            "0x${Integer.toHexString(req)} (${(req shr 16) and 0xFFFF}.${req and 0xFFFF})"
+        } catch (_: Throwable) {
+            "unknown"
+        }
+        val trace = android.util.Log.getStackTraceString(throwable).take(2200)
+        return "Source: $source\n" +
+            "Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})\n" +
+            "ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}\n" +
+            "reqGlEsVersion: $reqGles\n\n" +
+            trace
+    }
+
+    private fun showUnsupportedGlesDialog(details: String) {
+        if (unsupportedGlesDialogShown || isFinishing || isDestroyed) return
+        unsupportedGlesDialogShown = true
+        if (::loadingOverlay.isInitialized) {
+            loadingOverlay.hide()
+        }
+        if (::startupWatchdog.isInitialized) {
+            startupWatchdog.dispose()
+        }
+        surfaceView?.onPause()
+
+        val message = "How the FUCK are you using the app bro, YOU CANT HAVE A NORMAL ANDROID IN OUR VERSION RANGE " +
+            "THAT DOESNT HAVE 3.1 OR 3.2 BRO, WHAT ARE YOU USING\n\n" +
+            "PLEASE USE A DIFFERENT BETTER DEVICE, OR GET A BETTER FRANKENSTEIN DEVICE EMULATION.\n\n" +
+            details
+
+        // Always render a pure zero-GL fallback view underneath so even if AlertDialog fails
+        // to attach a window token (e.g. during onCreate on virtual displays), the user still sees it.
+        showPureAndroidErrorView("OpenGL ES Critical Error", message)
+
+        try {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("OpenGL ES Critical Error")
+                .setMessage(message)
+                .setCancelable(false)
+                .setPositiveButton("OK") { _, _ ->
+                    closeAppFromWatchdog()
+                }
+                .create()
+                .apply {
+                    setCanceledOnTouchOutside(false)
+                    show()
+                }
+        } catch (t: RuntimeException) {
+            android.util.Log.w("Tessellate.MainActivity", "AlertDialog failed; relying on fallback View", t)
+        }
+    }
+
+    private fun showDiagnosticErrorScreen(title: String, message: String) {
+        if (fatalErrorScreenShown || isFinishing || isDestroyed) return
+        fatalErrorScreenShown = true
+        if (::loadingOverlay.isInitialized) {
+            loadingOverlay.hide()
+        }
+        if (::startupWatchdog.isInitialized) {
+            startupWatchdog.dispose()
+        }
+        surfaceView?.onPause()
+        showPureAndroidErrorView(title, message)
+    }
+
+    private fun showPureAndroidErrorView(title: String, message: String) {
+        try {
+            val pad = (20 * resources.displayMetrics.density).toInt().coerceAtLeast(16)
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.rgb(18, 12, 16))
+                setPadding(pad, pad, pad, pad)
+            }
+            val titleView = TextView(this).apply {
+                text = title
+                setTextColor(Color.rgb(255, 110, 110))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, 0, 0, pad / 2)
+            }
+            val scroll = android.widget.ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            }
+            val bodyView = TextView(this).apply {
+                text = message
+                setTextColor(Color.rgb(240, 240, 245))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            }
+            scroll.addView(bodyView)
+            val okButton = Button(this).apply {
+                text = "OK"
+                minHeight = (48 * resources.displayMetrics.density).toInt().coerceAtLeast(48)
+                setOnClickListener { closeAppFromWatchdog() }
+            }
+            root.addView(titleView)
+            root.addView(scroll)
+            root.addView(
+                okButton,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = pad / 2 }
+            )
+            setContentView(root)
+        } catch (t: Throwable) {
+            android.util.Log.e("Tessellate.MainActivity", "Failed showing pure Android error view", t)
+        }
     }
 
     private fun updateUiOverlaysForState(state: AppState, isPaused: Boolean) {
@@ -392,6 +593,27 @@ class MainActivity : ComponentActivity() {
                 enableImmersiveMode()
             }
             modConfigEditText.visibility = View.GONE
+        }
+
+        if ((state == AppState.SETTINGS || state == AppState.DEBUG_OPTIONS) && engine != null) {
+            val settingsScreen = engine.uiRenderer.settingsScreen
+            if (lastObservedState != AppState.SETTINGS && lastObservedState != AppState.DEBUG_OPTIONS) {
+                isSyncingSettingsSearchInput = true
+                settingsSearchEditText.setText(settingsScreen.searchQuery)
+                settingsSearchEditText.setSelection(settingsSearchEditText.text?.length ?: 0)
+                isSyncingSettingsSearchInput = false
+            }
+            positionSettingsSearchInput()
+            settingsSearchEditText.visibility = View.VISIBLE
+        } else {
+            if (settingsSearchEditText.visibility == View.VISIBLE) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(settingsSearchEditText.windowToken, 0)
+                settingsSearchEditText.clearFocus()
+                engine?.uiRenderer?.settingsScreen?.isSearchFocused = false
+                enableImmersiveMode()
+            }
+            settingsSearchEditText.visibility = View.GONE
         }
 
         lastObservedState = state
@@ -734,6 +956,118 @@ class MainActivity : ComponentActivity() {
         imm?.showSoftInput(modConfigEditText, InputMethodManager.SHOW_IMPLICIT)
     }
 
+    private fun buildSettingsInputsOverlay(rootContainer: FrameLayout, glView: TessellateSurfaceView) {
+        val density = resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density + 0.5f).toInt()
+        val pixelTypeface = resolvePixelTypeface()
+        val settingsScreen = glView.engine.uiRenderer.settingsScreen
+
+        settingsSearchEditText = BridgeEditText(this).apply {
+            hint = getString(R.string.settings_search_hint)
+            contentDescription = getString(R.string.settings_search_hint)
+            tag = "settings_search_input"
+            visibility = View.GONE
+            background = null
+            setTextColor(Color.TRANSPARENT)
+            setHintTextColor(Color.TRANSPARENT)
+            highlightColor = Color.TRANSPARENT
+            isCursorVisible = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = pixelTypeface
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            minHeight = dp(48)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        settingsSearchEditText.setOnFocusChangeListener { _, hasFocus ->
+            settingsScreen.isSearchFocused = hasFocus
+            settingsScreen.rebuildLayout()
+        }
+        settingsSearchEditText.setOnClickListener {
+            settingsScreen.isSearchFocused = true
+            settingsScreen.rebuildLayout()
+        }
+        settingsSearchEditText.setOnEditorActionListener { v, actionId, event ->
+            val isEnter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_SEARCH || isEnter) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(v.windowToken, 0)
+                v.clearFocus()
+                settingsScreen.isSearchFocused = false
+                settingsScreen.rebuildLayout()
+                enableImmersiveMode()
+                true
+            } else {
+                false
+            }
+        }
+        settingsSearchEditText.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!isSyncingSettingsSearchInput) {
+                    settingsScreen.setSearchQuery(s?.toString().orEmpty())
+                }
+            }
+        })
+
+        settingsScreen.onSearchQueryChanged = { synced ->
+            runOnUiThread {
+                if (settingsSearchEditText.text?.toString().orEmpty() != synced) {
+                    isSyncingSettingsSearchInput = true
+                    settingsSearchEditText.setText(synced)
+                    settingsSearchEditText.setSelection(synced.length)
+                    isSyncingSettingsSearchInput = false
+                }
+                positionSettingsSearchInput()
+            }
+        }
+        settingsScreen.onSearchFocusRequested = {
+            runOnUiThread {
+                if (settingsSearchEditText.visibility == View.VISIBLE) {
+                    settingsSearchEditText.requestFocus()
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(settingsSearchEditText, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        }
+        settingsScreen.onInputRequest = { req ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    SettingsInputDialogs.show(
+                        context = this@MainActivity,
+                        engine = glView.engine,
+                        request = req,
+                        theme = settingsScreen.settingsTheme,
+                        onDismissed = { enableImmersiveMode() }
+                    )
+                }
+            }
+        }
+
+        rootContainer.addView(
+            settingsSearchEditText,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    private fun positionSettingsSearchInput() {
+        val engine = surfaceView?.engine ?: return
+        val rect = engine.uiRenderer.settingsScreen.searchBarRect
+        if (!rect.isEmpty) {
+            settingsSearchEditText.layoutParams = FrameLayout.LayoutParams(
+                rect.width().toInt().coerceAtLeast(120),
+                rect.height().toInt().coerceAtLeast(48)
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                leftMargin = rect.left.toInt()
+                topMargin = rect.top.toInt()
+            }
+        }
+    }
+
     private fun buildCommandConsoleOverlay(rootContainer: FrameLayout) {
         val density = resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density + 0.5f).toInt()
@@ -968,6 +1302,10 @@ class MainActivity : ComponentActivity() {
         if (engine != null) {
             when (engine.currentAppState) {
                 AppState.SETTINGS, AppState.DEBUG_OPTIONS -> {
+                    if (engine.uiRenderer.settingsScreen.handleBackOrEscape()) {
+                        refreshBackCallbackEnabled()
+                        return
+                    }
                     engine.navigateBackFromSettings()
                     return
                 }
@@ -1018,28 +1356,35 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun enableImmersiveMode() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.insetsController?.let { controller ->
-                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.let { controller ->
+                    controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                )
             }
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            )
+        } catch (_: RuntimeException) {
+            // Ignore immersive mode failures on unattached or virtual cloud displays
         }
     }
 
     override fun onResume() {
         super.onResume()
         surfaceView?.handleResume()
-        surfaceView?.engine?.refreshChronos?.startOnCurrentThread()
+        surfaceView?.engine?.refreshChronos?.let { chronos ->
+            chronos.displayRefreshRateHz = resolveDisplayRefreshRateHz()
+            chronos.startOnCurrentThread()
+        }
         if (::loadingOverlay.isInitialized && loadingOverlay.isVisible) {
             loadingOverlay.startTickerIfNeeded()
         }
@@ -1069,7 +1414,33 @@ class MainActivity : ComponentActivity() {
         surfaceView?.engine?.onActivityDestroy()
         surfaceView?.handleDestroy()
         surfaceView = null
+        if (installedUncaughtHandler != null && Thread.getDefaultUncaughtExceptionHandler() === installedUncaughtHandler) {
+            Thread.setDefaultUncaughtExceptionHandler(previousUncaughtHandler)
+        }
+        installedUncaughtHandler = null
+        previousUncaughtHandler = null
         super.onDestroy()
+    }
+
+    private fun resolveDisplayRefreshRateHz(): Float {
+        val candidate = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.refreshRate
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay?.refreshRate
+            }
+        } catch (_: UnsupportedOperationException) {
+            null
+        } catch (_: RuntimeException) {
+            null
+        } ?: try {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+            dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate
+        } catch (_: RuntimeException) {
+            null
+        }
+        return candidate?.takeIf { it.isFinite() && it > 0f } ?: 60f
     }
 
     private class BridgeEditText(context: Context) : EditText(context) {

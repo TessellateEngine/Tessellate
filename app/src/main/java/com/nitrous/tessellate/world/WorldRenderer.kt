@@ -9,8 +9,14 @@ import com.nitrous.tessellate.graphics.GlesGraphicsBackend
 import com.nitrous.tessellate.graphics.GraphicsBackend
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.math.Matrix4
+import com.nitrous.tessellate.optimization.ConservativeOcclusionCuller
+import com.nitrous.tessellate.optimization.HiZDepthPyramid
+import com.nitrous.tessellate.optimization.OcclusionMode
+import com.nitrous.tessellate.optimization.ScreenSpaceBounds
 import com.nitrous.tessellate.player.Player
 import com.nitrous.tessellate.texture.TexturePipeline
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class ChunkRenderPass {
@@ -34,6 +40,13 @@ class WorldRenderer(
 
     @Volatile
     var showHitboxes: Boolean = false
+
+    @Volatile
+    var occlusionCuller: ConservativeOcclusionCuller? = null
+
+    @Volatile
+    var occlusionCulledChunksCount: Int = 0
+        private set
 
     @Volatile
     private var pendingGpuFlush: Boolean = false
@@ -114,6 +127,20 @@ class WorldRenderer(
     private val modelMatrix = Matrix4.create()
     private val mvpMatrix = Matrix4.create()
     private val tileRectsScratch = FloatArray(TexturePipeline.MAX_ATLAS_TILES * 4)
+
+    // Lazy low-res RGBA8-packed depth pyramid for ConservativeOcclusionCuller (allocated only when enabled)
+    private var occlusionShader: Shader? = null
+    private var occlusionFboId: Int = 0
+    private var occlusionColorTexId: Int = 0
+    private var occlusionDepthRboId: Int = 0
+    private var occlusionPyramid: HiZDepthPyramid? = null
+    private var occlusionReadBuffer: ByteBuffer? = null
+    private var occlusionDepthFloats: FloatArray? = null
+    private var occlusionPyramidValid: Boolean = false
+    private var occlusionInitFailed: Boolean = false
+    private val occlusionViewportScratch = IntArray(4)
+    private val occlusionPrevFboScratch = IntArray(1)
+    private val occlusionPrevClearColorScratch = FloatArray(4)
 
     var totalRenderedFaces: Int = 0
         private set
@@ -681,7 +708,19 @@ class WorldRenderer(
         lastFrameAtlasBindCount = 1
         texturePipeline.copyAtlasTileRects(tileRectsScratch)
 
+        val culler = occlusionCuller
+        val useOcclusion = culler != null && culler.enabled
+        occlusionCulledChunksCount = 0
+        if (useOcclusion) {
+            culler.resetFrameStats()
+            if (culler.mode == OcclusionMode.DEPTH_PRE_PASS) {
+                captureOcclusionDepthPyramid(visibleChunks, viewProjectionMatrix, cameraX, cameraY, cameraZ, culler)
+            }
+        }
+        val activePyramid = if (useOcclusion && occlusionPyramidValid) occlusionPyramid else null
+
         var renderedChunks = 0
+        var occludedChunks = 0
 
         // Pass 1: Opaque blocks front-to-back (Early-Z enabled, no discard, GL_BLEND disabled, depth writes on)
         renderPassOrderScratch.add(ChunkRenderPass.OPAQUE)
@@ -691,10 +730,17 @@ class WorldRenderer(
         GLES30.glDepthMask(true)
         for (i in 0 until visibleChunks.size) {
             val mesh = visibleChunks[i]
-            if (mesh.indexCount > 0) {
-                renderedChunks++
-            }
             if (mesh.opaqueIndexCount > 0) {
+                if (activePyramid != null && culler != null) {
+                    val screenBounds = projectChunkBoundsToScreen(mesh, viewProjectionMatrix, cameraX, cameraY, cameraZ)
+                    if (screenBounds != null && culler.shouldCullChunk(activePyramid, screenBounds, isTransparentOrCutoutPass = false)) {
+                        occludedChunks++
+                        continue
+                    }
+                }
+                if (mesh.indexCount > 0) {
+                    renderedChunks++
+                }
                 oShader.setUniform3f(
                     "uChunkOrigin",
                     (mesh.originX - cameraX).toFloat(),
@@ -702,10 +748,17 @@ class WorldRenderer(
                     (mesh.originZ - cameraZ).toFloat()
                 )
                 mesh.renderOpaque()
+            } else if (mesh.indexCount > 0) {
+                renderedChunks++
             }
         }
         oShader.unbind()
+        occlusionCulledChunksCount = occludedChunks
         lastRenderedChunksCount = renderedChunks
+
+        if (useOcclusion && culler != null && culler.mode == OcclusionMode.HIERARCHY_FROM_EXISTING_DEPTH) {
+            captureOcclusionDepthPyramid(visibleChunks, viewProjectionMatrix, cameraX, cameraY, cameraZ, culler)
+        }
 
         // Pass 2: Cutout blocks (leaves, glass, cross-models) front-to-back (discard enabled, GL_BLEND disabled, depth writes on)
         renderPassOrderScratch.add(ChunkRenderPass.CUTOUT)
@@ -921,6 +974,256 @@ class WorldRenderer(
             graphicsBackend.deleteBuffer(highlightVboId)
             highlightVboId = 0
         }
+        releaseOcclusionGlResources()
+    }
+
+    private fun releaseOcclusionGlResources() {
+        occlusionShader?.release()
+        occlusionShader = null
+        if (occlusionFboId != 0) {
+            val arr = intArrayOf(occlusionFboId)
+            GLES30.glDeleteFramebuffers(1, arr, 0)
+            occlusionFboId = 0
+        }
+        if (occlusionColorTexId != 0) {
+            graphicsBackend.deleteTexture(occlusionColorTexId)
+            occlusionColorTexId = 0
+        }
+        if (occlusionDepthRboId != 0) {
+            val arr = intArrayOf(occlusionDepthRboId)
+            GLES30.glDeleteRenderbuffers(1, arr, 0)
+            occlusionDepthRboId = 0
+        }
+        occlusionPyramidValid = false
+        occlusionInitFailed = false
+    }
+
+    private fun ensureOcclusionResources(): Boolean {
+        if (occlusionInitFailed) return false
+        if (occlusionFboId != 0 && (occlusionShader?.programId ?: 0) != 0 && occlusionPyramid != null) {
+            return true
+        }
+        return try {
+            val shader = Shader(OCCLUSION_VERTEX_SHADER_SOURCE, OCCLUSION_FRAGMENT_SHADER_SOURCE, graphicsBackend).apply {
+                compile()
+            }
+            if (shader.programId == 0) {
+                occlusionInitFailed = true
+                return false
+            }
+            val fboArr = IntArray(1)
+            GLES30.glGenFramebuffers(1, fboArr, 0)
+            val fbo = fboArr[0]
+
+            val tex = graphicsBackend.createTexture()
+            graphicsBackend.bindTexture(GLES30.GL_TEXTURE_2D, tex)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D,
+                0,
+                GLES30.GL_RGBA,
+                OCCLUSION_WIDTH,
+                OCCLUSION_HEIGHT,
+                0,
+                GLES30.GL_RGBA,
+                GLES30.GL_UNSIGNED_BYTE,
+                null
+            )
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+            val rboArr = IntArray(1)
+            GLES30.glGenRenderbuffers(1, rboArr, 0)
+            val rbo = rboArr[0]
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, rbo)
+            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT16, OCCLUSION_WIDTH, OCCLUSION_HEIGHT)
+
+            GLES30.glGetIntegerv(GLES30.GL_FRAMEBUFFER_BINDING, occlusionPrevFboScratch, 0)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0)
+            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, rbo)
+            val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, occlusionPrevFboScratch[0])
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, 0)
+            graphicsBackend.bindTexture(GLES30.GL_TEXTURE_2D, 0)
+
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                shader.release()
+                GLES30.glDeleteFramebuffers(1, intArrayOf(fbo), 0)
+                graphicsBackend.deleteTexture(tex)
+                GLES30.glDeleteRenderbuffers(1, intArrayOf(rbo), 0)
+                occlusionInitFailed = true
+                return false
+            }
+
+            occlusionShader = shader
+            occlusionFboId = fbo
+            occlusionColorTexId = tex
+            occlusionDepthRboId = rbo
+            occlusionPyramid = HiZDepthPyramid(OCCLUSION_WIDTH, OCCLUSION_HEIGHT)
+            occlusionReadBuffer = ByteBuffer.allocateDirect(OCCLUSION_WIDTH * OCCLUSION_HEIGHT * 4)
+                .order(ByteOrder.nativeOrder())
+            occlusionDepthFloats = FloatArray(OCCLUSION_WIDTH * OCCLUSION_HEIGHT)
+            true
+        } catch (_: Throwable) {
+            occlusionInitFailed = true
+            false
+        }
+    }
+
+    private fun captureOcclusionDepthPyramid(
+        visibleChunks: List<ChunkMesh>,
+        viewProjectionMatrix: FloatArray,
+        cameraX: Double,
+        cameraY: Double,
+        cameraZ: Double,
+        culler: ConservativeOcclusionCuller
+    ) {
+        if (visibleChunks.isEmpty()) {
+            occlusionPyramidValid = false
+            return
+        }
+        if (!ensureOcclusionResources()) {
+            culler.fallbackToConservativeDepth("Occlusion depth FBO unavailable on current GL driver")
+            occlusionPyramidValid = false
+            return
+        }
+        val dShader = occlusionShader ?: return
+        val readBuf = occlusionReadBuffer ?: return
+        val depths = occlusionDepthFloats ?: return
+        val pyramid = occlusionPyramid ?: return
+
+        try {
+            GLES30.glGetIntegerv(GLES30.GL_FRAMEBUFFER_BINDING, occlusionPrevFboScratch, 0)
+            GLES30.glGetIntegerv(GLES30.GL_VIEWPORT, occlusionViewportScratch, 0)
+            GLES30.glGetFloatv(GLES30.GL_COLOR_CLEAR_VALUE, occlusionPrevClearColorScratch, 0)
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, occlusionFboId)
+            GLES30.glViewport(0, 0, OCCLUSION_WIDTH, OCCLUSION_HEIGHT)
+            GLES30.glColorMask(true, true, true, true)
+            GLES30.glDepthMask(true)
+            graphicsBackend.setDepthTest(true)
+            graphicsBackend.setBlending(false)
+            GLES30.glClearColor(1.0f, 1.0f, 0.0f, 1.0f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+
+            dShader.bind()
+            dShader.setUniformMatrix4fv("uMVPMatrix", viewProjectionMatrix)
+            for (i in 0 until visibleChunks.size) {
+                val mesh = visibleChunks[i]
+                if (mesh.opaqueIndexCount > 0) {
+                    dShader.setUniform3f(
+                        "uChunkOrigin",
+                        (mesh.originX - cameraX).toFloat(),
+                        (mesh.originY - cameraY).toFloat(),
+                        (mesh.originZ - cameraZ).toFloat()
+                    )
+                    mesh.renderOpaque()
+                }
+            }
+            dShader.unbind()
+
+            readBuf.clear()
+            GLES30.glReadPixels(
+                0,
+                0,
+                OCCLUSION_WIDTH,
+                OCCLUSION_HEIGHT,
+                GLES30.GL_RGBA,
+                GLES30.GL_UNSIGNED_BYTE,
+                readBuf
+            )
+            readBuf.rewind()
+            for (i in 0 until depths.size) {
+                val r = readBuf.get().toInt() and 0xFF
+                val g = readBuf.get().toInt() and 0xFF
+                readBuf.get()
+                readBuf.get()
+                depths[i] = ((r shl 8) or g) / 65535.0f
+            }
+            pyramid.buildFromDepthBuffer(depths)
+            occlusionPyramidValid = true
+
+            GLES30.glClearColor(
+                occlusionPrevClearColorScratch[0],
+                occlusionPrevClearColorScratch[1],
+                occlusionPrevClearColorScratch[2],
+                occlusionPrevClearColorScratch[3]
+            )
+            GLES30.glViewport(
+                occlusionViewportScratch[0],
+                occlusionViewportScratch[1],
+                occlusionViewportScratch[2],
+                occlusionViewportScratch[3]
+            )
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, occlusionPrevFboScratch[0])
+        } catch (t: Throwable) {
+            culler.fallbackToConservativeDepth("Occlusion readback failed: ${t.message ?: "GL error"}")
+            occlusionPyramidValid = false
+            try {
+                GLES30.glViewport(
+                    occlusionViewportScratch[0],
+                    occlusionViewportScratch[1],
+                    occlusionViewportScratch[2],
+                    occlusionViewportScratch[3]
+                )
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, occlusionPrevFboScratch[0])
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun projectChunkBoundsToScreen(
+        mesh: ChunkMesh,
+        vp: FloatArray,
+        cameraX: Double,
+        cameraY: Double,
+        cameraZ: Double
+    ): ScreenSpaceBounds? {
+        val b = mesh.worldBounds
+        val minX = (b.minX - cameraX).toFloat()
+        val maxX = (b.maxX - cameraX).toFloat()
+        val minY = (b.minY - cameraY).toFloat()
+        val maxY = (b.maxY - cameraY).toFloat()
+        val minZ = (b.minZ - cameraZ).toFloat()
+        val maxZ = (b.maxZ - cameraZ).toFloat()
+
+        var sxMin = Float.POSITIVE_INFINITY
+        var syMin = Float.POSITIVE_INFINITY
+        var sxMax = Float.NEGATIVE_INFINITY
+        var syMax = Float.NEGATIVE_INFINITY
+        var zMin = Float.POSITIVE_INFINITY
+
+        for (corner in 0..7) {
+            val x = if ((corner and 1) == 0) minX else maxX
+            val y = if ((corner and 2) == 0) minY else maxY
+            val z = if ((corner and 4) == 0) minZ else maxZ
+            val cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15]
+            if (cw <= 0.001f) {
+                return null // Straddles or lies behind near plane; never cull conservatively
+            }
+            val invW = 1.0f / cw
+            val ndcX = (vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) * invW
+            val ndcY = (vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) * invW
+            val ndcZ = (vp[2] * x + vp[6] * y + vp[10] * z + vp[14]) * invW
+            val sx = (ndcX * 0.5f + 0.5f) * OCCLUSION_WIDTH
+            val sy = (ndcY * 0.5f + 0.5f) * OCCLUSION_HEIGHT
+            val depth = (ndcZ * 0.5f + 0.5f).coerceIn(0.0f, 1.0f)
+            if (sx < sxMin) sxMin = sx
+            if (sx > sxMax) sxMax = sx
+            if (sy < syMin) syMin = sy
+            if (sy > syMax) syMax = sy
+            if (depth < zMin) zMin = depth
+        }
+
+        return ScreenSpaceBounds(
+            minX = sxMin.toInt(),
+            minY = syMin.toInt(),
+            maxX = sxMax.toInt(),
+            maxY = syMax.toInt(),
+            nearestDepth = zMin
+        )
     }
 
     fun release() {
@@ -1125,6 +1428,46 @@ class WorldRenderer(
                 vec3 litColor = tintedTexRgb * totalLight;
 
                 fragColor = vec4(litColor, texColor.a);
+            }
+        """.trimIndent()
+
+        const val OCCLUSION_WIDTH = 64
+        const val OCCLUSION_HEIGHT = 36
+
+        val OCCLUSION_VERTEX_SHADER_SOURCE: String = """
+            #version 310 es
+            layout(location = 0) in uvec3 aPacked;
+
+            uniform mat4 uMVPMatrix;
+            uniform vec3 uChunkOrigin;
+
+            out float vDepth;
+
+            void main() {
+                uint w0 = aPacked.x;
+                uint w1 = aPacked.y;
+                float lx = float(w0 & 0x1FFFu) / 256.0;
+                float ly = float((w0 >> 13u) & 0x1FFFu) / 256.0;
+                float lz = float(w1 & 0x1FFFu) / 256.0;
+                vec4 clip = uMVPMatrix * vec4(uChunkOrigin + vec3(lx, ly, lz), 1.0);
+                gl_Position = clip;
+                vDepth = (clip.z / max(clip.w, 0.0001)) * 0.5 + 0.5;
+            }
+        """.trimIndent()
+
+        val OCCLUSION_FRAGMENT_SHADER_SOURCE: String = """
+            #version 310 es
+            precision highp float;
+
+            in float vDepth;
+            out vec4 fragColor;
+
+            void main() {
+                float d = clamp(vDepth, 0.0, 1.0);
+                float packed = floor(d * 65535.0 + 0.5);
+                float hi = floor(packed / 256.0);
+                float lo = packed - hi * 256.0;
+                fragColor = vec4(hi / 255.0, lo / 255.0, 0.0, 1.0);
             }
         """.trimIndent()
 
