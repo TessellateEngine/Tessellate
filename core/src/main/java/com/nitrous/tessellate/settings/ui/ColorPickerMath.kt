@@ -226,6 +226,18 @@ object ColorPickerMath {
         return rgbToHsv(RgbaColor(r = wR / peak, g = wG / peak, b = wB / peak, a = alpha))
     }
 
+    /** Inverse of [triangleCoordToHsv]: maps [HsvColor] to normalized `(nx, ny)` in `[0, 1]²`. */
+    fun hsvToTriangleCoord(hsv: HsvColor): Pair<Float, Float> {
+        val rgb = hsvToRgb(hsv.copy(v = 1f, a = 1f))
+        val sum = (rgb.r + rgb.g + rgb.b).coerceAtLeast(1e-6f)
+        val wR = rgb.r / sum
+        val wG = rgb.g / sum
+        val wB = rgb.b / sum
+        val nx = (wR * TRI_RX + wG * TRI_GX + wB * TRI_BX).coerceIn(0f, 1f)
+        val ny = (wR * TRI_RY + wG * TRI_GY + wB * TRI_BY).coerceIn(0f, 1f)
+        return nx to ny
+    }
+
     /** Maps normalized `(nx, ny)` in `[0, 1]²` inside the SV square to [HsvColor]. */
     fun squareCoordToHsv(nx: Float, ny: Float, hueDegrees: Float, alpha: Float = 1f): HsvColor =
         HsvColor(

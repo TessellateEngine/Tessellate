@@ -146,6 +146,11 @@ class TessellateEngine(
         private set
 
     @Volatile
+    private var nonGlResourcesReleased: Boolean = false
+
+    private var glResourcesReleased: Boolean = false
+
+    @Volatile
     var unsupportedGlesDetected: Boolean = false
         private set
 
@@ -716,8 +721,10 @@ class TessellateEngine(
         touchController.uiScale = sanitized.uiScale
         touchController.recomputeControlBounds()
 
+        val keepDebugTabVisible = sanitized.showDebugTab ||
+            uiRenderer.settingsScreen.activeScreenTarget == com.nitrous.tessellate.settings.SettingScreenTarget.DEBUG_OPTIONS
         uiRenderer.settingsScreen.settingsUiController.apply {
-            setShowDebugTab(sanitized.showDebugTab, emitToastNotification = false)
+            setShowDebugTab(keepDebugTabVisible, emitToastNotification = false)
             setEnableExperiments(sanitized.enableExperiments, emitToastNotification = false)
             setDebugForceSections(
                 keyboard = sanitized.debugForceKeyboardSection,
@@ -1686,6 +1693,7 @@ class TessellateEngine(
             if (gl != null && !isRobolectric && !backend.isGles31OrHigher) {
                 val detected = "Detected: ${backend.apiVersion} (${backend.rendererInfo})"
                 Log.e(TAG, "Unsupported OpenGL ES version (< 3.1): $detected")
+                startupLifecycleTracker.endStage(StartupLifecycleStage.RENDERER_INIT, StageStatus.FAILED, error = detected)
                 notifyUnsupportedGles(detected)
                 return
             }
@@ -2094,8 +2102,11 @@ class TessellateEngine(
         }
     }
 
-    override fun onDestroy() {
-        Log.i(TAG, "TessellateEngine: onDestroy - Releasing resources")
+    /**
+     * Releases all non-GL engine resources immediately on Activity destroy so background threads,
+     * pools, and listeners cannot leak even if GLThread exits while paused without draining queueEvent.
+     */
+    fun releaseNonGlResourcesOnShutdown() {
         synchronized(worldLoadLock) {
             worldLoadGen.incrementAndGet()
             activeWorldLoadJob?.cancel()
@@ -2105,7 +2116,8 @@ class TessellateEngine(
         }
         asyncTransitionScope.cancel()
         synchronized(modeLock) {
-            if (isEngineDestroyed) return
+            if (nonGlResourcesReleased) return
+            nonGlResourcesReleased = true
             touchController.resetAllInputs()
             if (currentAppState == AppState.INVENTORY) {
                 uiRenderer.inventoryScreen.returnAllItemsAndReset()
@@ -2123,15 +2135,25 @@ class TessellateEngine(
             uiRenderer.settingsScreen.release()
             worldScene.worldRenderer.parallelMesher.shutdown()
             worldScene.worldRenderer.nativeBufferPool.release()
+            worldScene.world.shutdownStreaming()
+            audioManager.release()
+            logcatReader.stop()
+        }
+    }
+
+    override fun onDestroy() {
+        Log.i(TAG, "TessellateEngine: onDestroy - Releasing resources")
+        releaseNonGlResourcesOnShutdown()
+        synchronized(modeLock) {
+            if (glResourcesReleased) return
+            glResourcesReleased = true
             worldScene.release()
             panoramaCapture.releaseOnGlThread()
             showcaseScene.release()
             uiRenderer.release()
             texturePipeline.release()
             backend.release()
-            audioManager.release()
             glSurfaceInitialized = false
-            logcatReader.stop()
         }
     }
 

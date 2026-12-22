@@ -86,14 +86,12 @@ class WorldRenderer(
         }
 
     private val meshSwapLock = Any()
+    private val meshUpdateLock = Any()
     private val chunkMeshMap = LinkedHashMap<ChunkPos, ChunkMesh>()
     private val chunkMeshes = mutableListOf<ChunkMesh>()
     private val visibleChunkMeshes = mutableListOf<ChunkMesh>()
     private val renderVisibleScratch = mutableListOf<ChunkMesh>()
     private val pendingReleaseMeshes = mutableListOf<ChunkMesh>()
-    private val toReleaseScratch = ArrayList<ChunkMesh>()
-    private val loadedChunksScratch = ArrayList<Chunk>()
-    private val activePositionsScratch = HashSet<ChunkPos>()
     private val dirtyQueueScratch = mutableListOf<ChunkMesh>()
     private var syncedWorldRef: World? = null
     private var syncedTopologyVersion: Long = -1L
@@ -237,20 +235,20 @@ class WorldRenderer(
             return
         }
 
-        currentWorld.copyAllChunksTo(loadedChunksScratch)
-        activePositionsScratch.clear()
+        val loadedChunks = ArrayList<Chunk>()
+        currentWorld.copyAllChunksTo(loadedChunks)
+        val activePositions = HashSet<ChunkPos>(loadedChunks.size * 2 + 1)
 
         synchronized(meshSwapLock) {
             if (world !== currentWorld) {
-                loadedChunksScratch.clear()
                 return
             }
             var changed = false
 
-            for (i in 0 until loadedChunksScratch.size) {
-                val c = loadedChunksScratch[i]
+            for (i in 0 until loadedChunks.size) {
+                val c = loadedChunks[i]
                 val pos = c.pos
-                activePositionsScratch.add(pos)
+                activePositions.add(pos)
                 val existing = chunkMeshMap[pos]
                 if (existing == null || existing.chunk !== c) {
                     existing?.let {
@@ -269,12 +267,11 @@ class WorldRenderer(
                     changed = true
                 }
             }
-            loadedChunksScratch.clear()
 
             val iterator = chunkMeshMap.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (!activePositionsScratch.contains(entry.key)) {
+                if (!activePositions.contains(entry.key)) {
                     if (initGlBuffers) {
                         entry.value.release()
                     } else {
@@ -284,7 +281,6 @@ class WorldRenderer(
                     changed = true
                 }
             }
-            activePositionsScratch.clear()
 
             if (changed) {
                 chunkMeshes.clear()
@@ -433,19 +429,18 @@ class WorldRenderer(
     ) {
         if (uploadToGpu) {
             processPendingGpuFlushIfSafe(texturePipeline, isGlThread = true)
-            toReleaseScratch.clear()
-            synchronized(meshSwapLock) {
+            val toRelease: List<ChunkMesh>? = synchronized(meshSwapLock) {
                 if (pendingReleaseMeshes.isNotEmpty()) {
-                    for (i in 0 until pendingReleaseMeshes.size) {
-                        toReleaseScratch.add(pendingReleaseMeshes[i])
-                    }
-                    pendingReleaseMeshes.clear()
+                    ArrayList(pendingReleaseMeshes).also { pendingReleaseMeshes.clear() }
+                } else {
+                    null
                 }
             }
-            for (i in 0 until toReleaseScratch.size) {
-                toReleaseScratch[i].release()
+            if (toRelease != null) {
+                for (i in 0 until toRelease.size) {
+                    toRelease[i].release()
+                }
             }
-            toReleaseScratch.clear()
         }
 
         val currentWorld = world
@@ -492,93 +487,95 @@ class WorldRenderer(
             return
         }
 
-        dirtyQueueScratch.clear()
-        synchronized(meshSwapLock) {
-            for (i in 0 until chunkMeshes.size) {
-                val mesh = chunkMeshes[i]
-                val prebuiltAvailable = mesh.rebuildCount == 0 && !mesh.chunk.isEmpty
-                if (mesh.chunk.needsMeshRebuild || (uploadToGpu && mesh.hasPendingGpuUpload) || prebuiltAvailable) {
-                    val dx = mesh.centerX - focusX
-                    val dz = mesh.centerZ - focusZ
-                    mesh.sortDistSq = dx * dx + dz * dz
-                    dirtyQueueScratch.add(mesh)
-                }
-            }
-        }
-
-        if (dirtyQueueScratch.isEmpty() && !topologyChanged && !anyUpdated) {
-            return
-        }
-
-        if (uploadToGpu && dirtyQueueScratch.size > 1) {
-            sortMeshesAscendingByDistSq(dirtyQueueScratch)
-        }
-
-        try {
-            var submittedThisFrame = 0
-            for (i in 0 until dirtyQueueScratch.size) {
-                if (currentWorld.isDestroyed || processed >= maxCount) break
-                val elapsed = System.nanoTime() - startNs
-                if (uploadToGpu && (processed > 0 || submittedThisFrame >= MAX_SUBMISSIONS_PER_FRAME) && elapsed >= MAX_MESH_BUDGET_NS) {
-                    break
-                }
-
-                var mesh = dirtyQueueScratch[i]
-                val c = mesh.chunk
-                val pos = c.pos
-
-                val prebuilt = currentWorld.consumePrebuiltMesh(pos) as? ChunkMesh
-                if (prebuilt != null && prebuilt.chunk === c && prebuilt.rebuildCount > 0 && !c.needsMeshRebuild) {
-                    prebuilt.graphicsBackend = graphicsBackend
-                    synchronized(meshSwapLock) {
-                        val currentInMap = chunkMeshMap[pos]
-                        if (currentInMap === mesh) {
-                            chunkMeshMap[pos] = prebuilt
-                            val idx = chunkMeshes.indexOf(mesh)
-                            if (idx >= 0) {
-                                chunkMeshes[idx] = prebuilt
-                            }
-                            if (uploadToGpu) {
-                                pendingReleaseMeshes.add(mesh)
-                            }
-                            mesh = prebuilt
-                        }
-                    }
-                }
-
-                if (c.needsMeshRebuild) {
-                    if (uploadToGpu && parallelMeshingEnabled) {
-                        if (parallelMesher.canAcceptJob() && submittedThisFrame < MAX_SUBMISSIONS_PER_FRAME) {
-                            if (parallelMesher.submitDirtyChunk(
-                                chunk = c,
-                                world = currentWorld,
-                                tileResolver = texturePipeline,
-                                forceRebuild = (mesh.rebuildCount == 0)
-                            )) {
-                                submittedThisFrame++
-                            }
-                        }
-                    } else if (uploadToGpu) {
-                        mesh.buildMesh(currentWorld, texturePipeline, nativeBufferPool, currentFrameIndex)
-                        anyUpdated = true
-                        if (!c.isEmpty || mesh.generatedFacesCount > 0) {
-                            processed++
-                        }
-                    } else {
-                        mesh.generateMeshData(currentWorld, texturePipeline)
-                        anyUpdated = true
-                        if (!c.isEmpty || mesh.generatedFacesCount > 0) {
-                            processed++
-                        }
-                    }
-                } else if (uploadToGpu && mesh.hasPendingGpuUpload) {
-                    mesh.uploadCpuMeshToGpu(nativeBufferPool, currentFrameIndex)
-                    anyUpdated = true
-                    processed++
-                }
-            }
-        } finally {
+        synchronized(meshUpdateLock) {
             dirtyQueueScratch.clear()
+            synchronized(meshSwapLock) {
+                for (i in 0 until chunkMeshes.size) {
+                    val mesh = chunkMeshes[i]
+                    val prebuiltAvailable = mesh.rebuildCount == 0 && !mesh.chunk.isEmpty
+                    if (mesh.chunk.needsMeshRebuild || (uploadToGpu && mesh.hasPendingGpuUpload) || prebuiltAvailable) {
+                        val dx = mesh.centerX - focusX
+                        val dz = mesh.centerZ - focusZ
+                        mesh.sortDistSq = dx * dx + dz * dz
+                        dirtyQueueScratch.add(mesh)
+                    }
+                }
+            }
+
+            if (dirtyQueueScratch.isEmpty() && !topologyChanged && !anyUpdated) {
+                return
+            }
+
+            if (uploadToGpu && dirtyQueueScratch.size > 1) {
+                sortMeshesAscendingByDistSq(dirtyQueueScratch)
+            }
+
+            try {
+                var submittedThisFrame = 0
+                for (i in 0 until dirtyQueueScratch.size) {
+                    if (currentWorld.isDestroyed || processed >= maxCount) break
+                    val elapsed = System.nanoTime() - startNs
+                    if (uploadToGpu && (processed > 0 || submittedThisFrame >= MAX_SUBMISSIONS_PER_FRAME) && elapsed >= MAX_MESH_BUDGET_NS) {
+                        break
+                    }
+
+                    var mesh = dirtyQueueScratch[i]
+                    val c = mesh.chunk
+                    val pos = c.pos
+
+                    val prebuilt = currentWorld.consumePrebuiltMesh(pos) as? ChunkMesh
+                    if (prebuilt != null && prebuilt.chunk === c && prebuilt.rebuildCount > 0 && !c.needsMeshRebuild) {
+                        prebuilt.graphicsBackend = graphicsBackend
+                        synchronized(meshSwapLock) {
+                            val currentInMap = chunkMeshMap[pos]
+                            if (currentInMap === mesh) {
+                                chunkMeshMap[pos] = prebuilt
+                                val idx = chunkMeshes.indexOf(mesh)
+                                if (idx >= 0) {
+                                    chunkMeshes[idx] = prebuilt
+                                }
+                                if (uploadToGpu) {
+                                    pendingReleaseMeshes.add(mesh)
+                                }
+                                mesh = prebuilt
+                            }
+                        }
+                    }
+
+                    if (c.needsMeshRebuild) {
+                        if (uploadToGpu && parallelMeshingEnabled) {
+                            if (parallelMesher.canAcceptJob() && submittedThisFrame < MAX_SUBMISSIONS_PER_FRAME) {
+                                if (parallelMesher.submitDirtyChunk(
+                                    chunk = c,
+                                    world = currentWorld,
+                                    tileResolver = texturePipeline,
+                                    forceRebuild = (mesh.rebuildCount == 0)
+                                )) {
+                                    submittedThisFrame++
+                                }
+                            }
+                        } else if (uploadToGpu) {
+                            mesh.buildMesh(currentWorld, texturePipeline, nativeBufferPool, currentFrameIndex)
+                            anyUpdated = true
+                            if (!c.isEmpty || mesh.generatedFacesCount > 0) {
+                                processed++
+                            }
+                        } else {
+                            mesh.generateMeshData(currentWorld, texturePipeline)
+                            anyUpdated = true
+                            if (!c.isEmpty || mesh.generatedFacesCount > 0) {
+                                processed++
+                            }
+                        }
+                    } else if (uploadToGpu && mesh.hasPendingGpuUpload) {
+                        mesh.uploadCpuMeshToGpu(nativeBufferPool, currentFrameIndex)
+                        anyUpdated = true
+                        processed++
+                    }
+                }
+            } finally {
+                dirtyQueueScratch.clear()
+            }
         }
 
         if (anyUpdated || topologyChanged) {
@@ -947,6 +944,14 @@ class WorldRenderer(
         highlightShader = null
         highlightVaoId = 0
         highlightVboId = 0
+
+        occlusionShader?.invalidate()
+        occlusionShader = null
+        occlusionFboId = 0
+        occlusionColorTexId = 0
+        occlusionDepthRboId = 0
+        occlusionPyramidValid = false
+        occlusionInitFailed = false
 
         synchronized(meshSwapLock) {
             for (i in 0 until chunkMeshes.size) {

@@ -15,6 +15,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -385,22 +386,97 @@ object SettingsInputDialogs {
         body.addView(btnRow)
 
         dialog = buildCharcoalDialog(ctx, "Bind: ${req.label}", body, theme, onDismissed)
-        // Allow physical hardware keypress / controller button press to populate keycode cleanly
+        // Allow physical hardware keypress / controller button press (including modifiers, F-keys, D-pad, gamepad) to populate cleanly
         dialog.setOnKeyListener { _, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_DOWN &&
-                keyCode != KeyEvent.KEYCODE_BACK &&
-                keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
-                keyCode != KeyEvent.KEYCODE_VOLUME_DOWN &&
-                !input.isFocused
+            if (event.action != KeyEvent.ACTION_DOWN ||
+                keyCode == KeyEvent.KEYCODE_BACK ||
+                keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
             ) {
-                input.setText(keyCode.toString())
+                return@setOnKeyListener false
+            }
+            val isGamepad = KeyEvent.isGamepadButton(keyCode)
+            val isDpad = keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+            val isModifierOrFn = keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
+                keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
+                keyCode == KeyEvent.KEYCODE_CTRL_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
+                keyCode == KeyEvent.KEYCODE_ALT_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_META_LEFT ||
+                keyCode == KeyEvent.KEYCODE_META_RIGHT ||
+                keyCode == KeyEvent.KEYCODE_TAB ||
+                keyCode == KeyEvent.KEYCODE_ESCAPE ||
+                keyCode in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12
+            val isEditingKey = keyCode == KeyEvent.KEYCODE_DEL ||
+                keyCode == KeyEvent.KEYCODE_FORWARD_DEL ||
+                keyCode == KeyEvent.KEYCODE_ENTER ||
+                keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+            val isNonVirtualDevice = event.deviceId >= 0 && event.device?.isVirtual != true
+            val shouldCapture = when {
+                isGamepad || isDpad || isModifierOrFn -> true
+                !input.isFocused -> true
+                req.deviceKind == InputDeviceKind.CONTROLLER && isNonVirtualDevice && !isEditingKey -> true
+                else -> false
+            }
+            if (shouldCapture) {
+                val isControllerBinding = req.deviceKind == InputDeviceKind.CONTROLLER
+                val capturedText = when (keyCode) {
+                    KeyEvent.KEYCODE_BUTTON_L2 -> "PAD_L2"
+                    KeyEvent.KEYCODE_BUTTON_R2 -> "PAD_R2"
+                    KeyEvent.KEYCODE_BUTTON_L1 -> "PAD_L1"
+                    KeyEvent.KEYCODE_BUTTON_R1 -> "PAD_R1"
+                    KeyEvent.KEYCODE_BUTTON_A -> "PAD_A"
+                    KeyEvent.KEYCODE_BUTTON_B -> "PAD_B"
+                    KeyEvent.KEYCODE_BUTTON_X -> "PAD_X"
+                    KeyEvent.KEYCODE_BUTTON_Y -> "PAD_Y"
+                    KeyEvent.KEYCODE_DPAD_UP -> if (isControllerBinding) "PAD_DPAD_UP" else "KEY_UP"
+                    KeyEvent.KEYCODE_DPAD_DOWN -> if (isControllerBinding) "PAD_DPAD_DOWN" else "KEY_DOWN"
+                    KeyEvent.KEYCODE_DPAD_LEFT -> if (isControllerBinding) "PAD_DPAD_LEFT" else "KEY_LEFT"
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> if (isControllerBinding) "PAD_DPAD_RIGHT" else "KEY_RIGHT"
+                    else -> keyCode.toString()
+                }
+                input.setText(capturedText)
                 input.setSelection(input.text?.length ?: 0)
                 true
             } else {
                 false
             }
         }
+        val triggerMotionListener = View.OnGenericMotionListener { _, event ->
+            val src = event.source
+            val isControllerSource = (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+                (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+            if (!isControllerSource) return@OnGenericMotionListener false
+            val lTrigger = maxOf(
+                event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+                event.getAxisValue(MotionEvent.AXIS_GAS)
+            )
+            val rTrigger = maxOf(
+                event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+                event.getAxisValue(MotionEvent.AXIS_BRAKE)
+            )
+            when {
+                lTrigger >= 0.5f -> {
+                    input.setText("PAD_L2")
+                    input.setSelection(input.text?.length ?: 0)
+                    true
+                }
+                rTrigger >= 0.5f -> {
+                    input.setText("PAD_R2")
+                    input.setSelection(input.text?.length ?: 0)
+                    true
+                }
+                else -> false
+            }
+        }
+        input.setOnGenericMotionListener(triggerMotionListener)
         dialog.show()
+        dialog.window?.decorView?.setOnGenericMotionListener(triggerMotionListener)
     }
 
     private fun showColorPickerDialog(
@@ -877,6 +953,8 @@ object SettingsInputDialogs {
                 strokePaint.color = Color.argb(180, 220, 225, 235)
                 strokePaint.strokeWidth = 2f
                 canvas.drawPath(path, strokePaint)
+                val (hx, hy) = ColorPickerMath.hsvToTriangleCoord(hsv)
+                drawHandle(canvas, hx * width, hy * height)
             } else if (subtype == ColorPickerSubtype.HSV_CIRCLE) {
                 val (hx, hy) = ColorPickerMath.hsvToCircleCoord(hsv)
                 drawHandle(canvas, hx * width, hy * height)

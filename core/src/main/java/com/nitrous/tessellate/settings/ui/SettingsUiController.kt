@@ -95,24 +95,34 @@ class SettingsUiController(
     var metrics: SettingsLayoutMetrics = SettingsLayoutMetrics(),
     private val keybindManager: KeybindManager = KeybindManager()
 ) {
+    private val stateLock = Any()
+
+    @Volatile
     var showDebugTab: Boolean = false
         private set
+    @Volatile
     var enableExperiments: Boolean = false
         private set
 
+    @Volatile
     var debugForceKeyboardSection: Boolean = false
         private set
+    @Volatile
     var debugForceMouseSection: Boolean = false
         private set
+    @Volatile
     var debugForceControllerSection: Boolean = false
         private set
 
+    @Volatile
     var activeTab: SettingsTabId = SettingsTabId.GENERAL
         private set
 
+    @Volatile
     var hardwarePresence: InputDevicePresence = InputDevicePresence.NONE
         private set
 
+    @Volatile
     var activeToast: SettingsToast? = null
         private set
 
@@ -137,7 +147,9 @@ class SettingsUiController(
     }
 
     fun addToastListener(listener: (SettingsToast) -> Unit) {
-        toastListenerList.add(listener)
+        synchronized(stateLock) {
+            toastListenerList.add(listener)
+        }
     }
 
     fun release() {
@@ -145,39 +157,52 @@ class SettingsUiController(
     }
 
     fun clearGroups() {
-        groupsByTab.clear()
+        synchronized(stateLock) {
+            groupsByTab.clear()
+        }
     }
 
     fun registerGroup(group: SettingsOptionGroup) {
-        val list = groupsByTab.getOrPut(group.tabId) { mutableListOf() }
-        list.removeAll { it.id == group.id }
-        list.add(group)
-        for (def in group.options) {
-            if (def.controlType == SettingControlType.KEYBIND) {
-                keybindManager.registerPolicy(def.id, def.duplicateBindingPolicy)
+        synchronized(stateLock) {
+            val list = groupsByTab.getOrPut(group.tabId) { mutableListOf() }
+            list.removeAll { it.id == group.id }
+            list.add(group)
+            for (def in group.options) {
+                if (def.controlType == SettingControlType.KEYBIND) {
+                    keybindManager.registerPolicy(def.id, def.duplicateBindingPolicy)
+                }
             }
         }
     }
 
-    fun getRecoveryEntries(): List<SettingRecoveryEntry> = recoveryLog.toList()
+    fun getRecoveryEntries(): List<SettingRecoveryEntry> = synchronized(stateLock) { recoveryLog.toList() }
 
     fun getKeybindManager(): KeybindManager = keybindManager
 
-    fun clearToast() {
-        activeToast = null
+    fun clearToast(expected: SettingsToast? = null) {
+        synchronized(stateLock) {
+            if (expected == null || activeToast === expected) {
+                activeToast = null
+            }
+        }
     }
 
     private fun emitToast(toast: SettingsToast) {
-        activeToast = toast
-        for (listener in toastListenerList) {
+        val listeners = synchronized(stateLock) {
+            activeToast = toast
+            toastListenerList.toList()
+        }
+        for (listener in listeners) {
             listener(toast)
         }
     }
 
     fun setShowDebugTab(enabled: Boolean, emitToastNotification: Boolean = true) {
-        showDebugTab = enabled
-        if (!enabled && activeTab == SettingsTabId.DEBUG) {
-            activeTab = SettingsTabId.GENERAL
+        synchronized(stateLock) {
+            showDebugTab = enabled
+            if (!enabled && activeTab == SettingsTabId.DEBUG) {
+                activeTab = SettingsTabId.GENERAL
+            }
         }
         if (emitToastNotification) {
             emitToast(SettingsToastCatalog.forDebugToggle(enabled))
@@ -185,24 +210,32 @@ class SettingsUiController(
     }
 
     fun setEnableExperiments(enabled: Boolean, emitToastNotification: Boolean = true) {
-        enableExperiments = enabled
+        synchronized(stateLock) {
+            enableExperiments = enabled
+        }
         if (emitToastNotification) {
             emitToast(SettingsToastCatalog.forExperimentsToggle(enabled))
         }
     }
 
     fun setDebugForceSections(
-        keyboard: Boolean = debugForceKeyboardSection,
-        mouse: Boolean = debugForceMouseSection,
-        controller: Boolean = debugForceControllerSection
+        keyboard: Boolean? = null,
+        mouse: Boolean? = null,
+        controller: Boolean? = null
     ) {
-        debugForceKeyboardSection = keyboard
-        debugForceMouseSection = mouse
-        debugForceControllerSection = controller
+        synchronized(stateLock) {
+            if (keyboard != null) debugForceKeyboardSection = keyboard
+            if (mouse != null) debugForceMouseSection = mouse
+            if (controller != null) debugForceControllerSection = controller
+        }
     }
 
     /** Returns visible tabs in locked TDD-034.5 §1.1 order. */
-    fun getVisibleTabs(): List<SettingsTabEntry> {
+    fun getVisibleTabs(): List<SettingsTabEntry> = synchronized(stateLock) {
+        getVisibleTabsLocked()
+    }
+
+    private fun getVisibleTabsLocked(): List<SettingsTabEntry> {
         val result = mutableListOf<SettingsTabEntry>()
         for (tab in SettingsTabId.entries.sortedBy { it.order }) {
             when (tab) {
@@ -248,23 +281,33 @@ class SettingsUiController(
      * hidden Debug tab is ignored).
      */
     fun selectTab(tabId: SettingsTabId): Boolean {
-        if (tabId == SettingsTabId.DEBUG && !showDebugTab) {
-            return false
+        var emitLockedToast = false
+        var shouldRefreshHardware = false
+        val selected = synchronized(stateLock) {
+            if (tabId == SettingsTabId.DEBUG && !showDebugTab) {
+                return@synchronized false
+            }
+            if (tabId == SettingsTabId.EXPERIMENTS && !enableExperiments) {
+                emitLockedToast = true
+                return@synchronized false
+            }
+            dropdownState.dismiss()
+            if (activeTab != tabId) {
+                activeTab = tabId
+                pageScroll.setOffset(0)
+                detachedWhileOpen.clear()
+            }
+            shouldRefreshHardware = (tabId == SettingsTabId.CONTROLS)
+            true
         }
-        if (tabId == SettingsTabId.EXPERIMENTS && !enableExperiments) {
+        if (emitLockedToast) {
             emitToast(SettingsToastCatalog.EXPERIMENTS_LOCKED)
             return false
         }
-        dropdownState.dismiss()
-        if (activeTab != tabId) {
-            activeTab = tabId
-            pageScroll.setOffset(0)
-            detachedWhileOpen.clear()
-        }
-        if (tabId == SettingsTabId.CONTROLS) {
+        if (shouldRefreshHardware) {
             refreshHardwarePresence()
         }
-        return true
+        return selected
     }
 
     /** Explicit manual or tab-open hardware re-query (TDD-034.5.1 §4). */
@@ -275,31 +318,37 @@ class SettingsUiController(
     }
 
     private fun handleDevicePresenceUpdate(updated: InputDevicePresence) {
-        val prev = hardwarePresence
-        hardwarePresence = updated
-        if (activeTab == SettingsTabId.CONTROLS) {
-            for (kind in listOf(InputDeviceKind.KEYBOARD, InputDeviceKind.MOUSE, InputDeviceKind.CONTROLLER)) {
-                if (prev.isPresent(kind) && !updated.isPresent(kind)) {
-                    // Keep visible with truthful note rather than silently disappearing under the user's cursor.
-                    detachedWhileOpen.add(kind)
-                } else if (updated.isPresent(kind)) {
-                    detachedWhileOpen.remove(kind)
+        synchronized(stateLock) {
+            val prev = hardwarePresence
+            hardwarePresence = updated
+            if (activeTab == SettingsTabId.CONTROLS) {
+                for (kind in listOf(InputDeviceKind.KEYBOARD, InputDeviceKind.MOUSE, InputDeviceKind.CONTROLLER)) {
+                    if (prev.isPresent(kind) && !updated.isPresent(kind)) {
+                        // Keep visible with truthful note rather than silently disappearing under the user's cursor.
+                        detachedWhileOpen.add(kind)
+                    } else if (updated.isPresent(kind)) {
+                        detachedWhileOpen.remove(kind)
+                    }
                 }
             }
         }
     }
 
-    fun isGroupCollapsed(groupId: String): Boolean = groupId in collapsedGroups
+    fun isGroupCollapsed(groupId: String): Boolean = synchronized(stateLock) { groupId in collapsedGroups }
 
     fun toggleGroupCollapsed(groupId: String) {
-        if (!collapsedGroups.add(groupId)) {
-            collapsedGroups.remove(groupId)
+        synchronized(stateLock) {
+            if (!collapsedGroups.add(groupId)) {
+                collapsedGroups.remove(groupId)
+            }
         }
     }
 
     fun toggleTabGroupCollapsed(tabGroupId: String) {
-        if (!collapsedTabGroups.add(tabGroupId)) {
-            collapsedTabGroups.remove(tabGroupId)
+        synchronized(stateLock) {
+            if (!collapsedTabGroups.add(tabGroupId)) {
+                collapsedTabGroups.remove(tabGroupId)
+            }
         }
     }
 
@@ -363,8 +412,12 @@ class SettingsUiController(
     }
 
     /** Returns active groups for a tab, enforcing dynamic Controls hardware sections & truthful notes. */
-    fun resolveGroupsForTab(tabId: SettingsTabId): List<SettingsOptionGroup> {
-        val raw = groupsByTab[tabId].orEmpty()
+    fun resolveGroupsForTab(tabId: SettingsTabId): List<SettingsOptionGroup> = synchronized(stateLock) {
+        resolveGroupsForTabLocked(tabId)
+    }
+
+    private fun resolveGroupsForTabLocked(tabId: SettingsTabId): List<SettingsOptionGroup> {
+        val raw = groupsByTab[tabId]?.toList().orEmpty()
         if (tabId != SettingsTabId.CONTROLS) return raw
 
         val out = mutableListOf<SettingsOptionGroup>()
@@ -395,9 +448,9 @@ class SettingsUiController(
     }
 
     /** Computes full integer-geometry layout snapshot for the given frame bounds. */
-    fun computeSnapshot(frame: Dim2i): SettingsUiSnapshot {
+    fun computeSnapshot(frame: Dim2i): SettingsUiSnapshot = synchronized(stateLock) {
         val partition = SettingsLayoutCalculator.computePartition(frame, metrics)
-        val rawTabs = getVisibleTabs()
+        val rawTabs = getVisibleTabsLocked()
 
         // Rail vertical layout with TAB_HEADER_HEIGHT, TAB_HEIGHT, TAB_HEADER_PADDING
         var railCursorY = metrics.tabHeaderHeight + metrics.tabHeaderPadding
@@ -416,9 +469,9 @@ class SettingsUiController(
 
         val isSearchMode = searchState.isActive
         val activeGroups = if (isSearchMode) {
-            buildSearchResultGroups()
+            buildSearchResultGroupsLocked()
         } else {
-            resolveGroupsForTab(activeTab)
+            resolveGroupsForTabLocked(activeTab)
         }
 
         // Page vertical layout with independent scroll offset and collapsible group skipping
@@ -563,11 +616,11 @@ class SettingsUiController(
         )
     }
 
-    private fun buildSearchResultGroups(): List<SettingsOptionGroup> {
+    private fun buildSearchResultGroupsLocked(): List<SettingsOptionGroup> {
         val grouped = mutableListOf<SettingsOptionGroup>()
         for (tab in SettingsTabId.entries.sortedBy { it.order }) {
             if (tab == SettingsTabId.DEBUG && !showDebugTab) continue
-            for (group in resolveGroupsForTab(tab)) {
+            for (group in resolveGroupsForTabLocked(tab)) {
                 val matched = group.options.filter { def ->
                     searchState.matches(def.label, def.id, group.label)
                 }

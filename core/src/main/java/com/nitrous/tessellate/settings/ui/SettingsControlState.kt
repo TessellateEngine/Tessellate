@@ -182,51 +182,75 @@ class VarianceControlState(
 }
 
 /**
+ * Immutable snapshot of [DropdownPopoverState] for safe cross-thread rendering on the GL thread.
+ */
+data class DropdownSnapshot(
+    val openSettingId: String? = null,
+    val popoverRect: Dim2i = Dim2i(0, 0, 0, 0),
+    val itemRects: List<Pair<String, Dim2i>> = emptyList()
+) {
+    val isOpen: Boolean
+        get() = openSettingId != null
+}
+
+/**
  * Dropdown popover state with outside-click and Escape dismissal (TDD-034.5.1 §3.3).
  */
 class DropdownPopoverState {
-    var openSettingId: String? = null
-        private set
-    var popoverRect: Dim2i = Dim2i(0, 0, 0, 0)
-        private set
-    var itemRects: List<Pair<String, Dim2i>> = emptyList()
-        private set
+    private val lock = Any()
+
+    @Volatile
+    private var state: DropdownSnapshot = DropdownSnapshot()
+
+    val openSettingId: String?
+        get() = state.openSettingId
+    val popoverRect: Dim2i
+        get() = state.popoverRect
+    val itemRects: List<Pair<String, Dim2i>>
+        get() = state.itemRects
 
     val isOpen: Boolean
-        get() = openSettingId != null
+        get() = state.isOpen
+
+    fun snapshot(): DropdownSnapshot = state
 
     fun open(settingId: String, anchor: Dim2i, optionValues: List<String>, itemHeight: Int, frameBounds: Dim2i) {
-        openSettingId = settingId
-        val rect = SettingsLayoutCalculator.computePopoverRect(anchor, optionValues.size, itemHeight, frameBounds)
-        popoverRect = rect
-        itemRects = optionValues.mapIndexed { idx, value ->
-            value to Dim2i(rect.x, rect.y + idx * itemHeight, rect.width, itemHeight)
+        synchronized(lock) {
+            val rect = SettingsLayoutCalculator.computePopoverRect(anchor, optionValues.size, itemHeight, frameBounds)
+            val items = optionValues.mapIndexed { idx, value ->
+                value to Dim2i(rect.x, rect.y + idx * itemHeight, rect.width, itemHeight)
+            }
+            state = DropdownSnapshot(
+                openSettingId = settingId,
+                popoverRect = rect,
+                itemRects = items
+            )
         }
     }
 
     fun dismiss() {
-        openSettingId = null
-        popoverRect = Dim2i(0, 0, 0, 0)
-        itemRects = emptyList()
+        synchronized(lock) {
+            state = DropdownSnapshot()
+        }
     }
 
-    fun handleEscape(): Boolean {
-        if (!isOpen) return false
-        dismiss()
-        return true
+    fun handleEscape(): Boolean = synchronized(lock) {
+        if (!state.isOpen) return false
+        state = DropdownSnapshot()
+        true
     }
 
     /** Returns selected option value on item tap, or null (still dismissing on outside click). */
-    fun handlePointerDown(x: Int, y: Int): Pair<Boolean, String?> {
-        if (!isOpen) return false to null
-        val hit = itemRects.firstOrNull { it.second.contains(x, y) }
+    fun handlePointerDown(x: Int, y: Int): Pair<Boolean, String?> = synchronized(lock) {
+        val current = state
+        if (!current.isOpen) return false to null
+        val hit = current.itemRects.firstOrNull { it.second.contains(x, y) }
         if (hit != null) {
-            val value = hit.first
-            dismiss()
-            return true to value
+            state = DropdownSnapshot()
+            return true to hit.first
         }
-        if (!popoverRect.contains(x, y)) {
-            dismiss()
+        if (!current.popoverRect.contains(x, y)) {
+            state = DropdownSnapshot()
             return true to null
         }
         return true to null

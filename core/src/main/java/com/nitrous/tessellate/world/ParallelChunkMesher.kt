@@ -47,13 +47,13 @@ class ParallelChunkMesher(
     private var isShutdown = false
 
     val completedQueue = ConcurrentLinkedQueue<ChunkMeshOutput>()
-    private val queuedPositions = ConcurrentHashMap.newKeySet<ChunkPos>()
+    private val queuedPositionEpochs = ConcurrentHashMap<ChunkPos, Long>()
     private val inFlightCounter = AtomicInteger(0)
     private val clearEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private val threadLocalBuilder = ThreadLocal.withInitial { ChunkGeometryBuilder() }
 
     val queuedCount: Int
-        get() = queuedPositions.size
+        get() = queuedPositionEpochs.size
 
     val completedPendingCount: Int
         get() = completedQueue.size
@@ -62,11 +62,11 @@ class ParallelChunkMesher(
         get() = inFlightCounter.get()
 
     val isBackpressured: Boolean
-        get() = inFlightCounter.get() >= inFlightBudget || queuedPositions.size >= MAX_QUEUED_CHUNKS
+        get() = inFlightCounter.get() >= inFlightBudget || queuedPositionEpochs.size >= MAX_QUEUED_CHUNKS
 
     fun canAcceptJob(): Boolean {
         return !isShutdown &&
-            queuedPositions.size < MAX_QUEUED_CHUNKS &&
+            queuedPositionEpochs.size < MAX_QUEUED_CHUNKS &&
             inFlightCounter.get() < inFlightBudget
     }
 
@@ -83,7 +83,7 @@ class ParallelChunkMesher(
         if (isShutdown || world.isDestroyed) {
             return false
         }
-        if (queuedPositions.size >= MAX_QUEUED_CHUNKS) {
+        if (queuedPositionEpochs.size >= MAX_QUEUED_CHUNKS) {
             return false
         }
         val reserved = inFlightCounter.incrementAndGet()
@@ -92,11 +92,11 @@ class ParallelChunkMesher(
             return false
         }
         val pos = chunk.pos
-        if (!queuedPositions.add(pos)) {
+        val submitEpoch = clearEpoch.get()
+        if (queuedPositionEpochs.putIfAbsent(pos, submitEpoch) != null) {
             inFlightCounter.decrementAndGet()
             return false
         }
-        val submitEpoch = clearEpoch.get()
         try {
             scope.launch {
                 var offered = false
@@ -117,7 +117,7 @@ class ParallelChunkMesher(
                 } catch (t: Throwable) {
                     LOGGER.log(Level.WARNING, "Failed meshing chunk $pos off-thread", t)
                 } finally {
-                    queuedPositions.remove(pos)
+                    queuedPositionEpochs.remove(pos, submitEpoch)
                     if (!offered && clearEpoch.get() == submitEpoch) {
                         inFlightCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
                     }
@@ -125,13 +125,13 @@ class ParallelChunkMesher(
             }
             return true
         } catch (_: RejectedExecutionException) {
-            queuedPositions.remove(pos)
+            queuedPositionEpochs.remove(pos, submitEpoch)
             if (clearEpoch.get() == submitEpoch) {
                 inFlightCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
             }
             return false
         } catch (t: Throwable) {
-            queuedPositions.remove(pos)
+            queuedPositionEpochs.remove(pos, submitEpoch)
             if (clearEpoch.get() == submitEpoch) {
                 inFlightCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
             }
@@ -146,12 +146,12 @@ class ParallelChunkMesher(
         return output
     }
 
-    fun isQueued(pos: ChunkPos): Boolean = queuedPositions.contains(pos)
+    fun isQueued(pos: ChunkPos): Boolean = queuedPositionEpochs.containsKey(pos)
 
     fun clearPending() {
         clearEpoch.incrementAndGet()
         completedQueue.clear()
-        queuedPositions.clear()
+        queuedPositionEpochs.clear()
         inFlightCounter.set(0)
     }
 
@@ -161,7 +161,7 @@ class ParallelChunkMesher(
         scope.cancel()
         executor.shutdownNow()
         completedQueue.clear()
-        queuedPositions.clear()
+        queuedPositionEpochs.clear()
         inFlightCounter.set(0)
     }
 

@@ -429,7 +429,7 @@ class MainActivity : ComponentActivity() {
         if (::startupWatchdog.isInitialized) {
             startupWatchdog.dispose()
         }
-        surfaceView?.onPause()
+        surfaceView?.handlePause()
 
         val message = "How the FUCK are you using the app bro, YOU CANT HAVE A NORMAL ANDROID IN OUR VERSION RANGE " +
             "THAT DOESNT HAVE 3.1 OR 3.2 BRO, WHAT ARE YOU USING\n\n" +
@@ -467,7 +467,7 @@ class MainActivity : ComponentActivity() {
         if (::startupWatchdog.isInitialized) {
             startupWatchdog.dispose()
         }
-        surfaceView?.onPause()
+        surfaceView?.handlePause()
         showPureAndroidErrorView(title, message)
     }
 
@@ -978,7 +978,7 @@ class MainActivity : ComponentActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            minHeight = dp(48)
+            minHeight = 0
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
         settingsSearchEditText.setOnFocusChangeListener { _, hasFocus ->
@@ -1024,9 +1024,13 @@ class MainActivity : ComponentActivity() {
                 positionSettingsSearchInput()
             }
         }
+        settingsScreen.onSearchBarRectChanged = {
+            runOnUiThread { positionSettingsSearchInput() }
+        }
         settingsScreen.onSearchFocusRequested = {
             runOnUiThread {
                 if (settingsSearchEditText.visibility == View.VISIBLE) {
+                    positionSettingsSearchInput()
                     settingsSearchEditText.requestFocus()
                     val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                     imm?.showSoftInput(settingsSearchEditText, InputMethodManager.SHOW_IMPLICIT)
@@ -1058,8 +1062,8 @@ class MainActivity : ComponentActivity() {
         val rect = engine.uiRenderer.settingsScreen.searchBarRect
         if (!rect.isEmpty) {
             settingsSearchEditText.layoutParams = FrameLayout.LayoutParams(
-                rect.width().toInt().coerceAtLeast(120),
-                rect.height().toInt().coerceAtLeast(48)
+                rect.width().toInt().coerceAtLeast(1),
+                rect.height().toInt().coerceAtLeast(1)
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 leftMargin = rect.left.toInt()

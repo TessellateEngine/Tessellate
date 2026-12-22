@@ -153,6 +153,7 @@ class TessellateSurfaceView @JvmOverloads constructor(
         queueEvent {
             engine.onDestroy()
         }
+        engine.releaseNonGlResourcesOnShutdown()
     }
 
     companion object {

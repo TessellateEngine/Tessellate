@@ -2370,19 +2370,27 @@ class TexturedUiRenderer(
 
         when (action) {
             MotionEvent.ACTION_MOVE -> {
-                if (pointerId == activeInventoryHotspotPointerId) {
-                    return true
+                var consumed = false
+                for (i in 0 until event.pointerCount) {
+                    val pId = event.getPointerId(i)
+                    when (pId) {
+                        activeInventoryHotspotPointerId -> consumed = true
+                        activeMenuHudPointerId -> {
+                            isMenuHudHovered = btnMenuRect.contains(event.getX(i), event.getY(i))
+                            consumed = true
+                        }
+                        activeRegenHudPointerId -> {
+                            isRegenHudHovered = btnRegenRect.contains(event.getX(i), event.getY(i))
+                            consumed = true
+                        }
+                    }
                 }
-                if (pointerId == activeMenuHudPointerId) {
-                    isMenuHudHovered = btnMenuRect.contains(event.getX(idx), event.getY(idx))
-                    return true
-                }
-                if (pointerId == activeRegenHudPointerId) {
-                    isRegenHudHovered = btnRegenRect.contains(event.getX(idx), event.getY(idx))
-                    return true
-                }
-                if (event.pointerCount == 1 && (activeJumpPointers.contains(pointerId) || activeHotbarPointers.contains(pointerId))) {
-                    return true
+                if (consumed) return true
+                if (event.pointerCount == 1) {
+                    val pId = event.getPointerId(0)
+                    if (activeJumpPointers.contains(pId) || activeHotbarPointers.contains(pId)) {
+                        return true
+                    }
                 }
                 return false
             }

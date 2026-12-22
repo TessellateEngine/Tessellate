@@ -17,16 +17,20 @@ import com.nitrous.tessellate.settings.SettingScreenTarget
 import com.nitrous.tessellate.settings.SettingsTabId
 import com.nitrous.tessellate.settings.VanillaSettingsRegistrar
 import com.nitrous.tessellate.settings.ui.Dim2i
+import com.nitrous.tessellate.settings.ui.DropdownSnapshot
 import com.nitrous.tessellate.settings.ui.LaidOutGroupHeader
 import com.nitrous.tessellate.settings.ui.SettingsLayoutCalculator
 import com.nitrous.tessellate.settings.ui.SettingsLayoutMetrics
 import com.nitrous.tessellate.settings.ui.SettingsOptionGroup
 import com.nitrous.tessellate.settings.ui.SettingsTheme
+import com.nitrous.tessellate.settings.ui.SettingsToast
 import com.nitrous.tessellate.settings.ui.SettingsUiController
 import com.nitrous.tessellate.settings.ui.SettingsUiSnapshot
 import com.nitrous.tessellate.settings.ui.SliderControlState
 import com.nitrous.tessellate.settings.ui.ThemeColor
 import com.nitrous.tessellate.settings.ui.VarianceControlState
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -119,7 +123,8 @@ private data class SettingsRenderSnapshot(
     val statusBannerText: String?,
     val restartBannerText: String? = null,
     val backButton: UiButton,
-    val interactiveButtons: List<UiButton>
+    val interactiveButtons: List<UiButton>,
+    val dropdownSnapshot: DropdownSnapshot = DropdownSnapshot()
 )
 
 /**
@@ -206,14 +211,19 @@ class SettingsScreen(
     @Volatile
     var onSearchFocusRequested: (() -> Unit)? = null
 
+    @Volatile
+    var onSearchBarRectChanged: (() -> Unit)? = null
+
     private val layoutLock = Any()
 
     private var surfaceWidth: Int = 1920
     private var surfaceHeight: Int = 1080
     private var isCollapsedTabMenuOpen: Boolean = false
     private var pendingTabScrollToCategoryId: String? = null
+    private var lastNotifiedSearchRect: RectF = RectF()
 
-    @Volatile
+    private val toastLock = Any()
+    private var shownToastRef: SettingsToast? = null
     private var toastShownAtMs: Long = 0L
 
     // Touch & scroll tracking
@@ -258,8 +268,11 @@ class SettingsScreen(
     private var renderSnapshot: SettingsRenderSnapshot
 
     init {
-        settingsUiController.addToastListener {
-            toastShownAtMs = nowUptimeMs()
+        settingsUiController.addToastListener { toast ->
+            synchronized(toastLock) {
+                shownToastRef = toast
+                toastShownAtMs = nowUptimeMs()
+            }
             rebuildLayout()
         }
 
@@ -631,13 +644,18 @@ class SettingsScreen(
         } else {
             Dim2i(0, 0, 0, 0)
         }
-        val activeSearchTouchW = (searchRect.width - if (searchClearRect.isEmpty) 0 else searchClearRect.width + 4).coerceAtLeast(60)
-        searchBarRect.set(
+        val activeSearchTouchW = (searchRect.width - if (searchClearRect.isEmpty) 0 else searchClearRect.width + 4).coerceAtLeast(1)
+        val newSearchRect = RectF(
             searchRect.x.toFloat(),
             searchRect.y.toFloat(),
             (searchRect.x + activeSearchTouchW).toFloat(),
             searchRect.bottom.toFloat()
         )
+        searchBarRect = newSearchRect
+        if (newSearchRect != lastNotifiedSearchRect) {
+            lastNotifiedSearchRect = RectF(newSearchRect)
+            onSearchBarRectChanged?.invoke()
+        }
         if (!searchClearRect.isEmpty) {
             newInteractive.add(
                 UiButton(
@@ -1139,7 +1157,8 @@ class SettingsScreen(
             statusBannerText = banner,
             restartBannerText = restartBanner,
             backButton = backBtnSnapshot,
-            interactiveButtons = publishedInteractive
+            interactiveButtons = publishedInteractive,
+            dropdownSnapshot = settingsUiController.dropdownState.snapshot()
         )
     }
 
@@ -1204,17 +1223,28 @@ class SettingsScreen(
                 }
 
                 // 2. Active setting dropdown popover consumes first if open
-                val dd = settingsUiController.dropdownState
-                if (dd.isOpen) {
-                    val openSettingId = dd.openSettingId
-                    val (handled, selectedVal) = dd.handlePointerDown(x.toInt(), y.toInt())
-                    if (handled) {
-                        if (openSettingId != null && selectedVal != null) {
-                            engine.settingsRegistry.setValue(openSettingId, selectedVal, persist = true)
+                var dropdownConsumed = false
+                var dropdownSelection: Pair<String, String>? = null
+                synchronized(layoutLock) {
+                    val dd = settingsUiController.dropdownState
+                    if (dd.isOpen) {
+                        val openSettingId = dd.openSettingId
+                        val (handled, selectedVal) = dd.handlePointerDown(x.toInt(), y.toInt())
+                        if (handled) {
+                            dropdownConsumed = true
+                            if (openSettingId != null && selectedVal != null) {
+                                dropdownSelection = openSettingId to selectedVal
+                            }
+                            rebuildLayoutLocked()
                         }
-                        rebuildLayout()
-                        return true
                     }
+                }
+                if (dropdownConsumed) {
+                    dropdownSelection?.let { (id, v) ->
+                        engine.settingsRegistry.setValue(id, v, persist = true)
+                        rebuildLayout()
+                    }
+                    return true
                 }
 
                 if (activePointerId != null) return true
@@ -1543,26 +1573,28 @@ class SettingsScreen(
             key.startsWith("dropdown:") -> {
                 val settingId = key.removePrefix("dropdown:")
                 val def = registry.getSetting(settingId) ?: return false
-                val rowSnap = renderSnapshot.rows.firstOrNull { it.definition.id == settingId } ?: return false
-                val anchorRect = rowSnap.actionButton?.rect ?: rowSnap.rowRect
-                val dd = settingsUiController.dropdownState
-                if (dd.openSettingId == settingId) {
-                    dd.dismiss()
-                } else {
-                    dd.open(
-                        settingId = settingId,
-                        anchor = Dim2i(
-                            anchorRect.left.toInt(),
-                            anchorRect.top.toInt(),
-                            anchorRect.width().toInt().coerceAtLeast(120),
-                            anchorRect.height().toInt().coerceAtLeast(48)
-                        ),
-                        optionValues = def.options.map { it.value },
-                        itemHeight = 48,
-                        frameBounds = renderSnapshot.frameBounds
-                    )
+                synchronized(layoutLock) {
+                    val rowSnap = renderSnapshot.rows.firstOrNull { it.definition.id == settingId } ?: return false
+                    val anchorRect = rowSnap.actionButton?.rect ?: rowSnap.rowRect
+                    val dd = settingsUiController.dropdownState
+                    if (dd.openSettingId == settingId) {
+                        dd.dismiss()
+                    } else {
+                        dd.open(
+                            settingId = settingId,
+                            anchor = Dim2i(
+                                anchorRect.left.toInt(),
+                                anchorRect.top.toInt(),
+                                anchorRect.width().toInt().coerceAtLeast(120),
+                                anchorRect.height().toInt().coerceAtLeast(48)
+                            ),
+                            optionValues = def.options.map { it.value },
+                            itemHeight = 48,
+                            frameBounds = renderSnapshot.frameBounds
+                        )
+                    }
+                    rebuildLayoutLocked()
                 }
-                rebuildLayout()
                 true
             }
             key.startsWith("keybind:") -> {
@@ -1762,9 +1794,16 @@ class SettingsScreen(
         val def = engine.settingsRegistry.getSetting(settingId) ?: return
         val min = def.min ?: 0.0
         val max = def.max ?: 100.0
-        val step = def.step ?: ((max - min) / 10.0).coerceAtLeast(0.01)
+        val step = (def.step ?: ((max - min) / 10.0)).coerceAtLeast(0.01)
         val current = (engine.settingsRegistry.getValue(settingId) as? Number)?.toDouble() ?: (def.defaultValue as? Number)?.toDouble() ?: min
-        val next = (current + direction * step).coerceIn(min, max)
+        val stepIdx = ((current - min) / step).roundToInt() + direction
+        val raw = (min + stepIdx * step).coerceIn(min, max)
+        val scale = maxOf(def.precision, 6)
+        val next = BigDecimal.valueOf(raw)
+            .setScale(scale, RoundingMode.HALF_UP)
+            .stripTrailingZeros()
+            .toDouble()
+            .coerceIn(min, max)
         engine.settingsRegistry.setValue(settingId, next, persist = true)
         rebuildLayout()
     }
@@ -1868,10 +1907,15 @@ class SettingsScreen(
         drawSolidQuadFn: ((Float, Float, Float, Float, Float, Float, Float, Float) -> Unit)? = null,
         drawRectOutlineFn: ((Float, Float, Float, Float, Float, Float, Float, Float, Float) -> Unit)? = null
     ) {
-        // Expire toast automatically after durationMs
+        // Expire toast automatically after durationMs (identity-checked so a brand new toast is never cleared early)
         val currentToast = settingsUiController.activeToast
-        if (currentToast != null && toastShownAtMs > 0L && (nowUptimeMs() - toastShownAtMs) >= currentToast.durationMs) {
-            settingsUiController.clearToast()
+        if (currentToast != null) {
+            val expired = synchronized(toastLock) {
+                currentToast === shownToastRef && toastShownAtMs > 0L && (nowUptimeMs() - toastShownAtMs) >= currentToast.durationMs
+            }
+            if (expired) {
+                settingsUiController.clearToast(currentToast)
+            }
         }
 
         val snap = renderSnapshot
@@ -2198,7 +2242,7 @@ class SettingsScreen(
         charcoal?.renderScrollbars(uiSnap, settingsTheme)
 
         // Popovers (Dropdown or Collapsed Tab Selector) drawn ABOVE scrollable rows
-        val dd = settingsUiController.dropdownState
+        val dd = snap.dropdownSnapshot
         if (charcoal != null && dd.isOpen) {
             val openDef = dd.openSettingId?.let { engine.settingsRegistry.getSetting(it) }
             val formattedCurrent = dd.openSettingId?.let { engine.settingsRegistry.formatValueDisplay(it) }
@@ -2344,7 +2388,16 @@ class SettingsScreen(
 
     private fun parseVariancePair(raw: String?, min: Double, max: Double): Pair<Double, Double> {
         if (raw.isNullOrBlank()) return min to max
-        val parts = raw.split("..", ",", "-").mapNotNull { it.trim().toDoubleOrNull() }
+        val trimmed = raw.trim()
+        val parts = when {
+            ".." in trimmed -> trimmed.split("..").mapNotNull { it.trim().toDoubleOrNull() }
+            "," in trimmed -> trimmed.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+            Regex("\\s+-\\s+").containsMatchIn(trimmed) -> trimmed.split(Regex("\\s+-\\s+")).mapNotNull { it.trim().toDoubleOrNull() }
+            else -> Regex("[-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?")
+                .findAll(trimmed)
+                .mapNotNull { it.value.toDoubleOrNull() }
+                .toList()
+        }
         return if (parts.size >= 2) {
             val lo = parts[0].coerceIn(min, max)
             val hi = parts[1].coerceIn(lo, max)

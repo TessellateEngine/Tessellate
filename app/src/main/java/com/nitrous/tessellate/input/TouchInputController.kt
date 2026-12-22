@@ -83,13 +83,15 @@ class TouchInputController {
     var uiScale: Float = 1.0f
 
     val isJumpHeld: Boolean
-        get() = activeJumpPointers.isNotEmpty()
+        get() = synchronized(inputLock) { activeJumpPointers.isNotEmpty() }
 
     fun setJumpPointerActive(pointerId: Int, active: Boolean) {
-        if (active) {
-            activeJumpPointers.add(pointerId)
-        } else {
-            activeJumpPointers.remove(pointerId)
+        synchronized(inputLock) {
+            if (active) {
+                activeJumpPointers.add(pointerId)
+            } else {
+                activeJumpPointers.remove(pointerId)
+            }
         }
     }
 
@@ -183,14 +185,18 @@ class TouchInputController {
 
                 // 1. D-Pad pointer capture
                 if (isWorldMode && dpadRect.contains(x, y)) {
-                    activeDpadPointers[pointerId] = Pair(x, y)
-                    recomputeDpadState()
+                    synchronized(inputLock) {
+                        activeDpadPointers[pointerId] = Pair(x, y)
+                        recomputeDpadStateLocked()
+                    }
                     return true
                 }
 
                 // 2. Jump button hitbox (must intercept BEFORE camera drag / interaction)
                 if (isWorldMode && !jumpButtonRect.isEmpty && jumpButtonRect.contains(x, y)) {
-                    activeJumpPointers.add(pointerId)
+                    synchronized(inputLock) {
+                        activeJumpPointers.add(pointerId)
+                    }
                     player.jump()
                     return true
                 }
@@ -199,102 +205,108 @@ class TouchInputController {
                 if (isWorldMode && x > dpadRect.right + 10f) {
                     val now = SystemClock.uptimeMillis()
 
-                    if (lookPointerId == null) {
-                        // First gameplay pointer: starts as potential camera look AND interaction
-                        lookPointerId = pointerId
-                        lastLookX = x
-                        lastLookY = y
-
-                        synchronized(inputLock) {
+                    val captured = synchronized(inputLock) {
+                        if (lookPointerId == null) {
+                            // First gameplay pointer: starts as potential camera look AND interaction
+                            lookPointerId = pointerId
+                            lastLookX = x
+                            lastLookY = y
                             interactPointerId = pointerId
                             interactStartX = x
                             interactStartY = y
                             interactDownTimeMs = now
                             isInteractDragging = false
-                        }
-                        return true
-                    } else if (interactPointerId == null && pointerId != lookPointerId) {
-                        // Multitouch: A second gameplay finger is placed while another is looking.
-                        // Assign dedicated interaction ownership so look and interaction do not conflict!
-                        synchronized(inputLock) {
+                            true
+                        } else if (interactPointerId == null && pointerId != lookPointerId) {
+                            // Multitouch: A second gameplay finger is placed while another is looking.
+                            // Assign dedicated interaction ownership so look and interaction do not conflict!
                             interactPointerId = pointerId
                             interactStartX = x
                             interactStartY = y
                             interactDownTimeMs = now
                             isInteractDragging = false
+                            true
+                        } else {
+                            false
                         }
-                        return true
                     }
+                    if (captured) return true
                 }
             }
 
             MotionEvent.ACTION_MOVE -> {
                 var handled = false
                 val count = event.pointerCount
+                var shouldCancelMining = false
+                var dpadUpdated = false
 
                 for (i in 0 until count) {
                     val pId = event.getPointerId(i)
                     val x = event.getX(i)
                     val y = event.getY(i)
 
-                    if (activeDpadPointers.containsKey(pId)) {
-                        activeDpadPointers[pId] = Pair(x, y)
-                        handled = true
-                    } else if (activeJumpPointers.contains(pId)) {
-                        handled = true
-                    } else if (pId == lookPointerId) {
-                        // Check if this pointer is also the interaction pointer
-                        var startedDrag = false
-                        synchronized(inputLock) {
-                            if (pId == interactPointerId) {
+                    var dx = 0f
+                    var dy = 0f
+                    var applyLook = false
+
+                    synchronized(inputLock) {
+                        when {
+                            activeDpadPointers.containsKey(pId) -> {
+                                activeDpadPointers[pId] = Pair(x, y)
+                                dpadUpdated = true
+                                handled = true
+                            }
+                            activeJumpPointers.contains(pId) -> {
+                                handled = true
+                            }
+                            pId == lookPointerId -> {
+                                if (pId == interactPointerId) {
+                                    val dragDistance = hypot(x - interactStartX, y - interactStartY)
+                                    if (dragDistance > touchSlop) {
+                                        isInteractDragging = true
+                                        shouldCancelMining = true
+                                    }
+                                }
+
+                                // Apply direct camera rotation if dragging or not interacting
+                                if (pId != interactPointerId || isInteractDragging) {
+                                    dx = x - lastLookX
+                                    dy = y - lastLookY
+                                    lastLookX = x
+                                    lastLookY = y
+                                    applyLook = true
+                                    handled = true
+                                } else {
+                                    // Stationary interaction: maintain last position without rotation
+                                    lastLookX = x
+                                    lastLookY = y
+                                }
+                            }
+                            pId == interactPointerId -> {
+                                // Secondary dedicated interaction pointer
                                 val dragDistance = hypot(x - interactStartX, y - interactStartY)
                                 if (dragDistance > touchSlop) {
                                     isInteractDragging = true
-                                    startedDrag = true
+                                    shouldCancelMining = true
                                 }
+                                handled = true
                             }
                         }
-                        if (startedDrag) {
-                            worldScene?.cancelMining()
-                        }
+                    }
 
-                        // Apply direct camera rotation if dragging or not interacting
-                        if (pId != interactPointerId || isInteractDragging) {
-                            val dx = x - lastLookX
-                            val dy = y - lastLookY
-                            lastLookX = x
-                            lastLookY = y
-
-                            // Direct Minecraft-style camera rotation with NO inertia (invert Y reverses pitch)
-                            val pitchSign = if (invertYAxis) 1f else -1f
-                            player.yaw = (player.yaw + dx * lookSensitivityX) % 360f
-                            player.pitch = (player.pitch + pitchSign * dy * lookSensitivityY).coerceIn(-89f, 89f)
-                            handled = true
-                        } else {
-                            // Stationary interaction: maintain last position without rotation
-                            lastLookX = x
-                            lastLookY = y
-                        }
-                    } else if (pId == interactPointerId) {
-                        // Secondary dedicated interaction pointer
-                        var startedDrag = false
-                        synchronized(inputLock) {
-                            if (pId == interactPointerId) {
-                                val dragDistance = hypot(x - interactStartX, y - interactStartY)
-                                if (dragDistance > touchSlop) {
-                                    isInteractDragging = true
-                                    startedDrag = true
-                                }
-                            }
-                        }
-                        if (startedDrag) {
-                            worldScene?.cancelMining()
-                        }
-                        handled = true
+                    if (shouldCancelMining) {
+                        worldScene?.cancelMining()
+                        shouldCancelMining = false
+                    }
+                    if (applyLook) {
+                        // Direct Minecraft-style camera rotation with NO inertia (invert Y reverses pitch)
+                        val pitchSign = if (invertYAxis) 1f else -1f
+                        player.yaw = (player.yaw + dx * lookSensitivityX) % 360f
+                        player.pitch = (player.pitch + pitchSign * dy * lookSensitivityY).coerceIn(-89f, 89f)
                     }
                 }
 
-                if (activeDpadPointers.isNotEmpty()) {
+                if (dpadUpdated) {
                     recomputeDpadState()
                 }
                 return handled
@@ -478,30 +490,36 @@ class TouchInputController {
     }
 
     private fun handlePointerRelease(pointerId: Int, worldScene: WorldScene?) {
-        // Jump release
-        if (activeJumpPointers.remove(pointerId)) {
-            return
-        }
-
-        // D-pad release
-        if (activeDpadPointers.containsKey(pointerId)) {
-            activeDpadPointers.remove(pointerId)
-            recomputeDpadState()
-        }
-
-        // Interaction release
+        val wasJump: Boolean
         val wasInteractPointer: Boolean
         val downTimeSnapshot: Long
         val wasDraggingSnapshot: Boolean
         synchronized(inputLock) {
-            wasInteractPointer = (pointerId == interactPointerId)
-            downTimeSnapshot = interactDownTimeMs
-            wasDraggingSnapshot = isInteractDragging
-            if (wasInteractPointer) {
-                interactPointerId = null
-                isInteractDragging = false
+            wasJump = activeJumpPointers.remove(pointerId)
+            if (!wasJump) {
+                if (activeDpadPointers.remove(pointerId) != null) {
+                    recomputeDpadStateLocked()
+                }
+                wasInteractPointer = (pointerId == interactPointerId)
+                downTimeSnapshot = interactDownTimeMs
+                wasDraggingSnapshot = isInteractDragging
+                if (wasInteractPointer) {
+                    interactPointerId = null
+                    isInteractDragging = false
+                }
+                if (pointerId == lookPointerId) {
+                    lookPointerId = null
+                }
+            } else {
+                wasInteractPointer = false
+                downTimeSnapshot = 0L
+                wasDraggingSnapshot = false
             }
         }
+        if (wasJump) {
+            return
+        }
+
         if (wasInteractPointer) {
             val now = SystemClock.uptimeMillis()
             val duration = now - downTimeSnapshot
@@ -528,11 +546,6 @@ class TouchInputController {
             } else {
                 worldScene?.cancelMining()
             }
-        }
-
-        // Camera look release
-        if (pointerId == lookPointerId) {
-            lookPointerId = null
         }
     }
 
@@ -561,6 +574,12 @@ class TouchInputController {
     }
 
     fun recomputeDpadState() {
+        synchronized(inputLock) {
+            recomputeDpadStateLocked()
+        }
+    }
+
+    private fun recomputeDpadStateLocked() {
         var up = false
         var down = false
         var left = false
@@ -616,53 +635,65 @@ class TouchInputController {
     fun simulateDpadTouch(pointerId: Int, nx: Float, ny: Float) {
         val x = dpadRect.left + nx * dpadRect.width()
         val y = dpadRect.top + ny * dpadRect.height()
-        activeDpadPointers[pointerId] = Pair(x, y)
-        recomputeDpadState()
+        synchronized(inputLock) {
+            activeDpadPointers[pointerId] = Pair(x, y)
+            recomputeDpadStateLocked()
+        }
     }
 
     fun simulateDpadRelease(pointerId: Int) {
-        activeDpadPointers.remove(pointerId)
-        recomputeDpadState()
+        synchronized(inputLock) {
+            activeDpadPointers.remove(pointerId)
+            recomputeDpadStateLocked()
+        }
     }
 
     /**
      * Programmatic simulation helper for camera look dragging.
      */
     fun simulateLookTouch(pointerId: Int, startX: Float, startY: Float) {
-        lookPointerId = pointerId
-        lastLookX = startX
-        lastLookY = startY
+        synchronized(inputLock) {
+            lookPointerId = pointerId
+            lastLookX = startX
+            lastLookY = startY
+        }
     }
 
     fun simulateLookDrag(x: Float, y: Float, player: Player) {
-        val dx = x - lastLookX
-        val dy = y - lastLookY
-        lastLookX = x
-        lastLookY = y
+        val dx: Float
+        val dy: Float
+        synchronized(inputLock) {
+            dx = x - lastLookX
+            dy = y - lastLookY
+            lastLookX = x
+            lastLookY = y
+        }
         val pitchSign = if (invertYAxis) 1f else -1f
         player.yaw = (player.yaw + dx * lookSensitivityX) % 360f
         player.pitch = (player.pitch + pitchSign * dy * lookSensitivityY).coerceIn(-89f, 89f)
     }
 
     fun simulateLookRelease() {
-        lookPointerId = null
+        synchronized(inputLock) {
+            lookPointerId = null
+        }
     }
 
     fun resetAllInputs() {
-        activeDpadPointers.clear()
-        activeJumpPointers.clear()
-        lookPointerId = null
         synchronized(inputLock) {
+            activeDpadPointers.clear()
+            activeJumpPointers.clear()
+            lookPointerId = null
             interactPointerId = null
             isInteractDragging = false
+            isUpPressed = false
+            isDownPressed = false
+            isLeftPressed = false
+            isRightPressed = false
+            isCrouchPressed = false
+            moveForward = 0f
+            moveStrafe = 0f
         }
-        isUpPressed = false
-        isDownPressed = false
-        isLeftPressed = false
-        isRightPressed = false
-        isCrouchPressed = false
-        moveForward = 0f
-        moveStrafe = 0f
         synchronized(menuLock) {
             pressedMenuButton?.updateHovered(false)
             pressedMenuButton = null
