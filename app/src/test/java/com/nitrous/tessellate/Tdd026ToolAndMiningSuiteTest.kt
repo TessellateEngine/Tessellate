@@ -1167,7 +1167,7 @@ class Tdd026dR8AndZeroAllocationTest {
             assertFalse(engine.currentSettings.showRamUsage)
             assertFalse(engine.uiRenderer.showRamUsage)
 
-            assertTrue(engine.settingsRegistry.setValue("tessellate:enable_debug_options", true).isValid)
+            assertTrue(engine.settingsRegistry.setValue("tessellate:misc_show_debug_tab", true).isValid)
             engine.setAppState(AppState.DEBUG_OPTIONS)
             val screen = engine.uiRenderer.settingsScreen
             screen.selectCategory(VanillaSettingsRegistrar.CAT_DEBUG_RENDERING)

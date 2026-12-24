@@ -3,6 +3,7 @@ package com.nitrous.tessellate.world
 import com.nitrous.tessellate.entity.Entity
 import com.nitrous.tessellate.entity.ItemDropMerger
 import com.nitrous.tessellate.registry.RegistryBootstrap
+import com.nitrous.tessellate.worldgen.ResolvedWorldgenPipeline
 import com.nitrous.tessellate.worldgen.WorldGenColumnContext
 import com.nitrous.tessellate.worldgen.WorldGenRegistry
 import kotlinx.coroutines.CancellationException
@@ -139,8 +140,50 @@ class World private constructor(
     val lightQueue: LightEngine
         get() = lightEngine
 
+    val tickScheduler = TickScheduler()
+
+    /**
+     * Immutable Atomic Lasagna mod pipeline resolved once per world creation (TDD-035c §2.4).
+     * Never rebuilt per chunk.
+     */
+    @Volatile
+    var worldgenPipeline: ResolvedWorldgenPipeline = ResolvedWorldgenPipeline.EMPTY
+
+    @Volatile
+    var fillWriteBudgetLimit: Int = WorldFillService.DEFAULT_TICK_WRITE_BUDGET
+
+    private val fillBudgetLock = Any()
+    private var usedFillWritesThisTick: Int = 0
+
+    val remainingFillWriteBudget: Int
+        get() = synchronized(fillBudgetLock) { (fillWriteBudgetLimit - usedFillWritesThisTick).coerceAtLeast(0) }
+
+    fun resetFillWriteBudget() {
+        synchronized(fillBudgetLock) { usedFillWritesThisTick = 0 }
+    }
+
+    fun tryConsumeFillBudget(count: Int): Boolean {
+        if (count < 0) return false
+        synchronized(fillBudgetLock) {
+            if (usedFillWritesThisTick + count > fillWriteBudgetLimit) {
+                return false
+            }
+            usedFillWritesThisTick += count
+            return true
+        }
+    }
+
     @Volatile
     var onBlockChangedListener: ((Long, Long, Long, BlockType, BlockType) -> Unit)? = null
+
+    @Volatile
+    var onChunkLoadedListener: ((Long, Long) -> Unit)? = null
+
+    @Volatile
+    var onChunkUnloadedListener: ((Long, Long) -> Unit)? = null
+
+    @Volatile
+    var dimensionId: String = "tessellate:overworld"
 
     private val streamExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable !is CancellationException) {
@@ -239,6 +282,16 @@ class World private constructor(
     fun hasChunk(cx: Long, cy: Long, cz: Long): Boolean = getChunk(cx, cy, cz) != null
 
     fun hasChunk(cx: Int, cy: Int, cz: Int): Boolean = getChunk(cx.toLong(), cy.toLong(), cz.toLong()) != null
+
+    /**
+     * Returns true if at least one vertical sub-chunk in column ([cx], [cz]) is currently loaded.
+     */
+    fun isChunkColumnLoaded(cx: Long, cz: Long): Boolean {
+        for (cy in 0L until chunksY.toLong()) {
+            if (getChunk(cx, cy, cz) != null) return true
+        }
+        return false
+    }
 
     fun getLoadedChunkCount(): Int = synchronized(chunkLock) { chunks.size }
 
@@ -348,6 +401,7 @@ class World private constructor(
         val ly = (wy and 15L).toInt()
         val lz = (wz and 15L).toInt()
 
+        var createdChunk = false
         val targetChunk = synchronized(chunkLock) {
             val packed = canPackChunkKey(cx, cy, cz)
             val packedKey = if (packed) packChunkKey(cx, cy, cz) else 0L
@@ -363,11 +417,15 @@ class World private constructor(
                         fastChunks.put(packedKey, created)
                     }
                     chunkTopologyVersion.incrementAndGet()
+                    createdChunk = true
                 }
             } else {
                 null
             }
         } ?: return false
+        if (createdChunk) {
+            onChunkLoadedListener?.invoke(cx, cz)
+        }
 
         val oldBlock = targetChunk.getBlock(lx, ly, lz)
         val changed = targetChunk.setBlock(lx, ly, lz, type)
@@ -440,7 +498,7 @@ class World private constructor(
                             fastChunks.put(packChunkKey(cx, cy, cz), chunk)
                         }
                     }
-                    lightEngine.initializeChunkLighting(chunk, this)
+                    lightEngine.runEagerWorldgenLighting(chunk, this)
                     for (entity in restoredEntities) {
                         spawnEntity(entity)
                     }
@@ -466,7 +524,7 @@ class World private constructor(
                 fastChunks.put(packChunkKey(chunk.chunkX, chunk.chunkY, chunk.chunkZ), chunk)
             }
         }
-        lightEngine.initializeChunkLighting(chunk, this)
+        lightEngine.runEagerWorldgenLighting(chunk, this)
         for (entity in restoredEntities) {
             spawnEntity(entity)
         }
@@ -664,6 +722,9 @@ class World private constructor(
         getChunk(cx, cy, cz - 1L)?.markDirty()
         getChunk(cx, cy, cz + 1L)?.markDirty()
 
+        if (removed && !isChunkColumnLoaded(cx, cz)) {
+            onChunkUnloadedListener?.invoke(cx, cz)
+        }
         return removed
     }
 
@@ -777,6 +838,21 @@ class World private constructor(
                 }
                 unloadedPosSetScratch.clear()
             }
+            val unloadedCols = if (onChunkUnloadedListener != null && unloadedPositionsScratch.isNotEmpty()) {
+                val cols = HashSet<Long>()
+                for (i in 0 until unloadedPositionsScratch.size) {
+                    val pos = unloadedPositionsScratch[i]
+                    val colKey = (pos.x shl 32) xor (pos.z and 0xFFFFFFFFL)
+                    if (cols.add(colKey) && !isChunkColumnLoaded(pos.x, pos.z)) {
+                        onChunkUnloadedListener?.invoke(pos.x, pos.z)
+                    }
+                }
+                cols
+            } else {
+                null
+            }
+            @Suppress("UNUSED_VARIABLE")
+            val ignoredUnloadedCols = unloadedCols
             unloadedPositionsScratch.clear()
             unloadedChunksListScratch.clear()
 
@@ -899,7 +975,7 @@ class World private constructor(
                     // Initialize column lighting top-down BEFORE publishing chunks to GL/render readers
                     for ((_, built) in builtColumn) {
                         if (!isActive || isDestroyed || streamEpoch.get() != currentEpoch) break
-                        lightEngine.initializeChunkLighting(built.first, this@World) { lx, ly, lz ->
+                        lightEngine.runEagerWorldgenLighting(built.first, this@World) { lx, ly, lz ->
                             if (lx == cx && lz == cz && ly in 0L until chunksY.toLong()) columnChunks[ly.toInt()] else getChunk(lx, ly, lz)
                         }
                     }
@@ -942,6 +1018,7 @@ class World private constructor(
                     }
                     if (insertedChunks.isEmpty()) continue
                     lastChunkGenMs = (System.nanoTime() - colGenStartNs) / 1_000_000f
+                    onChunkLoadedListener?.invoke(cx, cz)
 
                     for (entity in entitiesToSpawn) {
                         spawnEntity(entity)

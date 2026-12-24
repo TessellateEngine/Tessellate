@@ -37,7 +37,9 @@ data class ModConsentModalSnapshot(
     val items: List<ModConsentItemSnapshot>,
     val allowButton: UiButton,
     val denyButton: UiButton,
-    val hasUltraTier: Boolean = false
+    val hasUltraTier: Boolean = false,
+    val hasEngineTier: Boolean = false,
+    val isMandatoryEnginePrompt: Boolean = false
 )
 
 /**
@@ -189,7 +191,8 @@ class ModsScreen(
             statusBannerText = null
             isSearchFocused = false
             scrollOffsetRows = 0
-            val pending = engine.modRegistry.getAllMods().firstOrNull { it.pendingConsent }
+            val pending = engine.modRegistry.getPendingEngineConsentMod()
+                ?: engine.modRegistry.getAllMods().firstOrNull { it.pendingConsent }
             activeConsentModId = pending?.manifest?.id
             rebuildLayoutLocked()
         }
@@ -199,6 +202,25 @@ class ModsScreen(
         synchronized(layoutLock) {
             activeConsentModId = modId
             rebuildLayoutLocked()
+        }
+    }
+
+    /**
+     * Handles Back / Escape navigation in [ModsScreen].
+     * Returns `true` if consumed. Mandatory Engine-tier consent prompts (TDD-035.2 §2.1)
+     * cannot be dismissed with Back/Escape — the user must explicitly Allow or Deny.
+     */
+    fun handleBackOrEscape(): Boolean {
+        synchronized(layoutLock) {
+            val activeId = activeConsentModId ?: return false
+            val activeMod = engine.modRegistry.getMod(activeId)
+            if (activeMod?.pendingEngineConsent == true) {
+                return true
+            }
+            activeConsentModId = null
+            expandedConsentCapabilities.clear()
+            rebuildLayoutLocked()
+            return true
         }
     }
 
@@ -411,7 +433,7 @@ class ModsScreen(
 
         val modalSnapshot = activeConsentModId?.let { cId ->
             val cMod = engine.modRegistry.getMod(cId)
-            if (cMod != null && cMod.manifest.permissions.capabilities.isNotEmpty()) {
+            if (cMod != null && (cMod.manifest.permissions.capabilities.isNotEmpty() || cMod.manifest.permissions.targetedGrants.isNotEmpty())) {
                 val modalW = (w * 0.78f).coerceIn(500f, 1080f)
                 val modalH = (h * 0.84f).coerceIn(400f, 820f)
                 val modalL = (w - modalW) * 0.5f
@@ -421,7 +443,7 @@ class ModsScreen(
                 val modalContentLeft = modalRect.left + 24f
                 val modalContentW = (modalRect.width() - 48f).coerceAtLeast(160f)
                 var rowPreviewY = modalRect.top + 52f
-                val items = cMod.manifest.permissions.capabilities.sorted().map { cap ->
+                val plainItems = cMod.manifest.permissions.capabilities.sorted().map { cap ->
                     val desc = ModCapabilities.describe(cap)
                     val isExpanded = expandedConsentCapabilities.contains(cap)
                     val helpBtn = UiButton(
@@ -452,8 +474,45 @@ class ModsScreen(
                         helpButton = helpBtn
                     )
                 }
+                val grantItems = cMod.manifest.permissions.targetedGrants.map { g ->
+                    val cap = g.normalizedCapability
+                    val desc = ModCapabilities.describe(cap)
+                    val target = g.normalizedTargetModId ?: "unknown"
+                    val key = "$cap@$target"
+                    val isExpanded = expandedConsentCapabilities.contains(key)
+                    val helpBtn = UiButton(
+                        id = MenuButtonId.MODS_DYNAMIC,
+                        label = "?",
+                        enabled = true,
+                        actionKey = "consent_toggle_help:$key"
+                    ).apply {
+                        rect.set(
+                            modalContentLeft + modalContentW - 48f,
+                            rowPreviewY,
+                            modalContentLeft + modalContentW,
+                            rowPreviewY + 48f
+                        )
+                    }
+                    rowPreviewY += if (isExpanded) 86f else 54f
+                    ModConsentItemSnapshot(
+                        capability = key,
+                        tier = desc.tier,
+                        description = "${desc.description} Target mod: $target.",
+                        warningText = desc.warningText,
+                        modReason = cMod.manifest.permissions.reasonFor(cap),
+                        shortName = "${desc.shortName} -> $target",
+                        isLowerHumiliation = desc.isLowerHumiliation,
+                        isUpperHumiliation = desc.isUpperHumiliation,
+                        isEnginePermission = desc.isEnginePermission,
+                        isExpanded = isExpanded,
+                        helpButton = helpBtn
+                    )
+                }
+                val items = plainItems + grantItems
                 val hasUltraTier = items.any { it.tier == ConsentTier.ULTRA }
                 val hasUpperTier = items.any { it.isUpperHumiliation }
+                val hasEngineTier = items.any { it.tier == ConsentTier.ENGINE || it.isEnginePermission }
+                val isMandatoryEnginePrompt = cMod.pendingEngineConsent
 
                 val btnW = 180f
                 val btnH = 50f
@@ -482,7 +541,9 @@ class ModsScreen(
                     items = items,
                     allowButton = allowBtn,
                     denyButton = denyBtn,
-                    hasUltraTier = hasUltraTier
+                    hasUltraTier = hasUltraTier,
+                    hasEngineTier = hasEngineTier,
+                    isMandatoryEnginePrompt = isMandatoryEnginePrompt
                 )
             } else {
                 null
@@ -662,6 +723,11 @@ class ModsScreen(
     fun handleButtonClick(id: MenuButtonId): Boolean {
         return when (id) {
             MenuButtonId.MODS_BACK -> {
+                val blockedByEngine = synchronized(layoutLock) {
+                    val activeId = activeConsentModId
+                    activeId != null && engine.modRegistry.getMod(activeId)?.pendingEngineConsent == true
+                }
+                if (blockedByEngine) return true
                 synchronized(layoutLock) {
                     isSearchFocused = false
                     statusBannerText = null
@@ -760,8 +826,13 @@ class ModsScreen(
                 val id = key.removePrefix("toggle:")
                 val current = engine.modRegistry.getMod(id) ?: return false
                 val nextEnabled = !current.isEnabled
-                if (nextEnabled && current.manifest.permissions.capabilities.isNotEmpty() &&
-                    engine.modRegistry.consentStore.requiresConsent(id, current.manifest.permissions.capabilities)
+                if (nextEnabled &&
+                    (current.manifest.permissions.capabilities.isNotEmpty() || current.manifest.permissions.targetedGrants.isNotEmpty()) &&
+                    engine.modRegistry.consentStore.requiresConsent(
+                        id,
+                        current.manifest.permissions.capabilities,
+                        current.manifest.permissions.targetedGrants
+                    )
                 ) {
                     synchronized(layoutLock) {
                         activeConsentModId = id
@@ -1308,8 +1379,10 @@ class ModsScreen(
                     }
                 }
 
-                // Exact warnings for Upper Humiliation / Ultra always remain visible
-                if (!item.warningText.isNullOrBlank() && (item.isUpperHumiliation || item.tier == ConsentTier.ULTRA || item.isExpanded)) {
+                // Exact warnings for Upper Humiliation / Ultra / Engine always remain visible
+                if (!item.warningText.isNullOrBlank() &&
+                    (item.isUpperHumiliation || item.tier == ConsentTier.ULTRA || item.tier == ConsentTier.ENGINE || item.isEnginePermission || item.isExpanded)
+                ) {
                     for (wLine in wrapText(item.warningText, contentMaxW - 16f, 1, fontRenderer)) {
                         if (itemY + idLineH > contentBottomLimit) break
                         fontRenderer.drawText(

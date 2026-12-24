@@ -57,7 +57,7 @@ class Tdd0345CoreSettingsUiTest {
 
     @Test
     fun `layout partition uses 35 percent rail and collapses below responsive floor`() {
-        val metrics = SettingsLayoutMetrics(tabRailMinWidth = 160, pageFrameMinWidth = 280, frameMinHeight = 320)
+        val metrics = SettingsLayoutMetrics(tabRailPercent = 35, tabRailMinWidth = 160, pageFrameMinWidth = 280, frameMinHeight = 320)
         val wide = SettingsLayoutCalculator.computePartition(Dim2i(0, 0, 1000, 600), metrics)
         assertFalse(wide.isRailCollapsed)
         assertEquals(350, wide.railRect.width)
@@ -112,11 +112,11 @@ class Tdd0345CoreSettingsUiTest {
     }
 
     @Test
-    fun `tab order matches locked 8 tabs with full Miscellaneous label and gating`() {
+    fun `tab order matches locked 9 tabs with Audio and full Miscellaneous label and gating`() {
         val ctrl = SettingsUiController(ServerInputCapabilities)
         val initial = ctrl.getVisibleTabs()
         assertEquals(
-            listOf("General", "Graphics", "Accessibility", "Controls", "Culling", "Miscellaneous", "Experiments"),
+            listOf("General", "Graphics", "Accessibility", "Controls", "Culling", "Audio", "Miscellaneous", "Experiments"),
             initial.map { it.label }
         )
         val expLocked = initial.first { it.tabId == SettingsTabId.EXPERIMENTS }

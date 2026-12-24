@@ -1,8 +1,6 @@
 package com.nitrous.tessellate.ui
 
 import com.nitrous.tessellate.graphics.Shader
-import com.nitrous.tessellate.settings.SettingControlType
-import com.nitrous.tessellate.settings.SettingsTabId
 import com.nitrous.tessellate.settings.ui.Dim2i
 import com.nitrous.tessellate.settings.ui.LaidOutGroupHeader
 import com.nitrous.tessellate.settings.ui.SettingsTheme
@@ -12,7 +10,15 @@ import com.nitrous.tessellate.settings.ui.ThemeColor
 
 /**
  * Pure charcoal-themed RSO-style quad renderer running on Tesselate's GLES 3.1+ UI pipeline.
- * Never reuses Tesselate's green UI textures (TDD-034.5 §5).
+ * Revised for TDD-035b §3 visual fidelity:
+ * - Compact visual rows/tabs (19px) centered inside independent 48dp touch targets.
+ * - Translucent row fills with NO permanent border (hover darkens; border only on focus / search-selection).
+ * - Flat left-aligned rail tabs with a 2px selection stripe and NO permanent borders.
+ * - Separate hover and focus visual states.
+ * - Compact checkbox toggle (never pill/switch).
+ * - Thin slider track with small thumb and side value readout (no bordered +/- button chrome).
+ * - Compact visual search bar inside larger interaction bounds.
+ * - Never reuses Tesselate's green UI textures.
  */
 class CharcoalSettingsRenderer(
     private val drawSolidQuad: (x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float) -> Unit,
@@ -66,29 +72,27 @@ class CharcoalSettingsRenderer(
         fontRenderer: BitmapFontRenderer
     ) {
         val p = snapshot.partition
-        // Full outer dimmer so underlying showcase doesn't distract
-        drawFill(0f, 0f, p.frame.right + p.frame.x.toFloat(), p.frame.bottom + p.frame.y.toFloat(), ThemeColor(0.03f, 0.035f, 0.042f, 0.72f))
+        // Full outer dimmer so the world backdrop recedes cleanly
+        drawFill(0f, 0f, p.frame.right + p.frame.x.toFloat(), p.frame.bottom + p.frame.y.toFloat() + 120f, ThemeColor(0.025f, 0.028f, 0.034f, 0.68f))
 
-        // Full frame charcoal backdrop (no green textures)
-        drawFill(p.frame, theme.frameBackground)
-        drawBorder(p.frame, theme.border, theme.borderThicknessPx.toFloat())
+        // Subtle translucent charcoal surfaces (no heavy outlined pane boxes)
+        drawFill(p.frame, ThemeColor(theme.frameBackground.r, theme.frameBackground.g, theme.frameBackground.b, 0.78f))
 
-        // Left tab rail or collapsed selector bar
         if (!p.isRailCollapsed) {
-            drawFill(p.railRect, theme.railBackground)
-            drawBorder(p.railRect, theme.border, theme.borderThicknessPx.toFloat())
+            drawFill(p.railRect, ThemeColor(theme.railBackground.r, theme.railBackground.g, theme.railBackground.b, 0.62f))
+            // Single hairline divider separating rail and page
+            drawFill(p.railRect.right.toFloat(), p.railRect.y.toFloat(), 1f, p.railRect.height.toFloat(), ThemeColor(theme.border.r, theme.border.g, theme.border.b, 0.45f))
         } else {
-            drawFill(p.collapsedRailSelectorRect, theme.tabSelectedBackground)
-            drawBorder(p.collapsedRailSelectorRect, theme.border, theme.borderThicknessPx.toFloat())
+            drawFill(p.collapsedRailSelectorRect, ThemeColor(theme.tabSelectedBackground.r, theme.tabSelectedBackground.g, theme.tabSelectedBackground.b, 0.75f))
             val activeLabel = snapshot.activeTab.displayName
-            fontRenderer.drawTextCentered(
+            fontRenderer.drawText(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
                 text = "Tab: $activeLabel v",
-                centerX = p.collapsedRailSelectorRect.centerX.toFloat(),
-                centerY = p.collapsedRailSelectorRect.centerY.toFloat(),
-                scale = theme.bodyFontScale,
+                x = (p.collapsedRailSelectorRect.x + 12).toFloat(),
+                y = p.collapsedRailSelectorRect.centerY - fontRenderer.measureHeight(1) * 0.5f,
+                scale = 1,
                 r = theme.textPrimary.r,
                 g = theme.textPrimary.g,
                 b = theme.textPrimary.b,
@@ -96,9 +100,7 @@ class CharcoalSettingsRenderer(
             )
         }
 
-        // Right page frame
-        drawFill(p.pageRect, theme.pageBackground)
-        drawBorder(p.pageRect, theme.border, theme.borderThicknessPx.toFloat())
+        drawFill(p.pageRect, ThemeColor(theme.pageBackground.r, theme.pageBackground.g, theme.pageBackground.b, 0.54f))
     }
 
     fun renderScrollbars(
@@ -108,9 +110,9 @@ class CharcoalSettingsRenderer(
         val p = snapshot.partition
         if (!p.isRailCollapsed && snapshot.railScrollbarVisible) {
             val track = Dim2i(
-                x = p.railRect.right - 8,
+                x = p.railRect.right - 5,
                 y = p.railRect.y + 2,
-                width = 6,
+                width = 3,
                 height = (p.railRect.height - 4).coerceAtLeast(1)
             )
             drawFill(track, theme.scrollbarTrack)
@@ -119,9 +121,9 @@ class CharcoalSettingsRenderer(
         }
         if (snapshot.pageScrollbarVisible) {
             val track = Dim2i(
-                x = p.pageRect.right - 8,
+                x = p.pageRect.right - 5,
                 y = p.pageRect.y + 2,
-                width = 6,
+                width = 3,
                 height = (p.pageRect.height - 4).coerceAtLeast(1)
             )
             drawFill(track, theme.scrollbarTrack)
@@ -130,6 +132,9 @@ class CharcoalSettingsRenderer(
         }
     }
 
+    /**
+     * Compact visual search bar (22px tall) centered inside the larger 48dp interaction bounds.
+     */
     fun renderSearchBar(
         rect: Dim2i,
         clearRect: Dim2i,
@@ -142,24 +147,23 @@ class CharcoalSettingsRenderer(
         fontRenderer: BitmapFontRenderer
     ) {
         if (rect.isEmpty) return
-        drawFill(rect, theme.sliderTrack)
-        drawBorder(
-            rect = rect,
-            color = if (isFocused) theme.focusRing else theme.border,
-            thickness = if (isFocused) theme.focusRingThicknessPx.toFloat() else theme.borderThicknessPx.toFloat()
-        )
-        val scale = theme.bodyFontScale.coerceAtLeast(1)
-        val display = if (query.isEmpty()) "Search settings..." else query
+        val visualRect = centerVisualVertically(rect, VISUAL_SEARCH_HEIGHT)
+        drawFill(visualRect, ThemeColor(theme.sliderTrack.r, theme.sliderTrack.g, theme.sliderTrack.b, 0.85f))
+        if (isFocused) {
+            drawBorder(visualRect, theme.focusRing, 1.5f)
+        }
+        val scale = 1
+        val display = if (query.isEmpty()) "Search options..." else query
         val color = if (query.isEmpty()) theme.textSecondary else theme.textPrimary
-        val textY = rect.centerY - fontRenderer.measureHeight(scale) * 0.5f
-        val maxTextW = (rect.width - (if (clearRect.isEmpty) 24 else clearRect.width + 28)).coerceAtLeast(40)
+        val textY = visualRect.centerY - fontRenderer.measureHeight(scale) * 0.5f
+        val maxTextW = (visualRect.width - (if (clearRect.isEmpty) 20 else 32)).coerceAtLeast(40)
         val clipped = clipTextToWidth(fontRenderer, display, maxTextW.toFloat(), scale)
         fontRenderer.drawText(
             shader = shader,
             orthoMatrix = orthoMatrix,
             quadVaoId = quadVaoId,
             text = clipped,
-            x = (rect.x + 14).toFloat(),
+            x = (visualRect.x + 10).toFloat(),
             y = textY,
             scale = scale,
             r = color.r,
@@ -169,20 +173,19 @@ class CharcoalSettingsRenderer(
         )
 
         if (!clearRect.isEmpty) {
-            drawFill(clearRect, theme.rowHoverBackground)
-            drawBorder(clearRect, theme.border, 1.5f)
+            val clearVisual = centerVisualVertically(clearRect, VISUAL_SEARCH_HEIGHT)
             fontRenderer.drawTextCentered(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
-                text = "X",
-                centerX = clearRect.centerX.toFloat(),
-                centerY = clearRect.centerY.toFloat(),
+                text = "x",
+                centerX = clearVisual.centerX.toFloat(),
+                centerY = clearVisual.centerY.toFloat(),
                 scale = scale,
-                r = theme.textPrimary.r,
-                g = theme.textPrimary.g,
-                b = theme.textPrimary.b,
-                a = theme.textPrimary.a
+                r = theme.textSecondary.r,
+                g = theme.textSecondary.g,
+                b = theme.textSecondary.b,
+                a = 1f
             )
         }
     }
@@ -198,21 +201,20 @@ class CharcoalSettingsRenderer(
     ) {
         val b = header.bounds
         if (b.isEmpty || b.bottom <= viewport.y || b.y >= viewport.bottom) return
-        val bg = ThemeColor(theme.railBackground.r, theme.railBackground.g, theme.railBackground.b, 0.9f)
-        drawFill(b, bg)
-        drawFill(b.x.toFloat(), (b.bottom - 1).toFloat(), b.width.toFloat(), 1f, theme.border)
+        val visualRect = centerVisualVertically(b, TAB_HEADER_HEIGHT)
+        drawFill(visualRect, ThemeColor(theme.railBackground.r, theme.railBackground.g, theme.railBackground.b, 0.45f))
         val glyph = if (header.isCollapsed) ">" else "v"
         val noteSuffix = header.group.hardwareNote?.let { " ($it)" }.orEmpty()
         val label = "$glyph ${header.group.label}$noteSuffix"
-        val scale = (theme.bodyFontScale - 1).coerceAtLeast(1)
-        val textY = b.centerY - fontRenderer.measureHeight(scale) * 0.5f
+        val scale = 1
+        val textY = visualRect.centerY - fontRenderer.measureHeight(scale) * 0.5f
         val color = if (header.group.hardwareNote != null) theme.warning else theme.textSecondary
         fontRenderer.drawText(
             shader = shader,
             orthoMatrix = orthoMatrix,
             quadVaoId = quadVaoId,
-            text = clipTextToWidth(fontRenderer, label, (b.width - 16).toFloat(), scale),
-            x = (b.x + 10).toFloat(),
+            text = clipTextToWidth(fontRenderer, label, (visualRect.width - 14).toFloat(), scale),
+            x = (visualRect.x + 8).toFloat(),
             y = textY,
             scale = scale,
             r = color.r,
@@ -227,36 +229,42 @@ class CharcoalSettingsRenderer(
         label: String,
         isSelected: Boolean = false,
         isHovered: Boolean = false,
+        isFocused: Boolean = false,
         isEnabled: Boolean = true,
         accentFill: Boolean = false,
         borderColor: ThemeColor? = null,
+        drawPermanentBorder: Boolean = false,
         theme: SettingsTheme,
         shader: Shader,
         orthoMatrix: FloatArray,
         quadVaoId: Int,
         fontRenderer: BitmapFontRenderer,
-        fontScale: Int = theme.bodyFontScale
+        fontScale: Int = 1
     ) {
         if (rect.isEmpty) return
         val bg = when {
-            !isEnabled -> theme.sliderTrack
+            !isEnabled -> ThemeColor(theme.sliderTrack.r, theme.sliderTrack.g, theme.sliderTrack.b, 0.45f)
             accentFill -> theme.accent
-            isSelected -> theme.tabSelectedBackground
-            isHovered -> theme.rowHoverBackground
-            else -> theme.rowBackground
-        }
-        val border = borderColor ?: when {
-            isHovered || isSelected -> theme.focusRing
-            else -> theme.border
+            isSelected -> ThemeColor(theme.tabSelectedBackground.r, theme.tabSelectedBackground.g, theme.tabSelectedBackground.b, 0.85f)
+            isHovered -> darkenColor(theme.rowHoverBackground, 0.82f, 0.85f)
+            else -> ThemeColor(theme.rowBackground.r, theme.rowBackground.g, theme.rowBackground.b, 0.65f)
         }
         drawFill(rect, bg)
-        drawBorder(rect, border, theme.borderThicknessPx.toFloat())
+        val effectiveBorder = borderColor ?: when {
+            isFocused -> theme.focusRing
+            drawPermanentBorder -> ThemeColor(theme.border.r, theme.border.g, theme.border.b, 0.55f)
+            else -> null
+        }
+        if (effectiveBorder != null) {
+            drawBorder(rect, effectiveBorder, if (isFocused) 1.5f else 1f)
+        }
         val txtColor = when {
             !isEnabled -> theme.textDisabled
             accentFill -> ThemeColor(0.08f, 0.10f, 0.12f, 1f)
             else -> theme.textPrimary
         }
-        val clipped = clipTextToWidth(fontRenderer, label, (rect.width - 12).toFloat(), fontScale.coerceAtLeast(1))
+        val scale = fontScale.coerceAtLeast(1)
+        val clipped = clipTextToWidth(fontRenderer, label, (rect.width - 10).toFloat(), scale)
         fontRenderer.drawTextCentered(
             shader = shader,
             orthoMatrix = orthoMatrix,
@@ -264,7 +272,7 @@ class CharcoalSettingsRenderer(
             text = clipped,
             centerX = rect.centerX.toFloat(),
             centerY = rect.centerY.toFloat(),
-            scale = fontScale.coerceAtLeast(1),
+            scale = scale,
             r = txtColor.r,
             g = txtColor.g,
             b = txtColor.b,
@@ -272,46 +280,110 @@ class CharcoalSettingsRenderer(
         )
     }
 
+    /**
+     * Subtle borderless slider step glyph (`-` / `+`) so the slider silhouette stays clean
+     * while keeping the full 48dp touch hitbox intact.
+     */
+    fun renderSubtleGlyphButton(
+        rect: Dim2i,
+        glyph: String,
+        isHovered: Boolean,
+        isFocused: Boolean,
+        theme: SettingsTheme,
+        shader: Shader,
+        orthoMatrix: FloatArray,
+        quadVaoId: Int,
+        fontRenderer: BitmapFontRenderer
+    ) {
+        if (rect.isEmpty) return
+        if (isHovered) {
+            drawFill(centerVisualVertically(rect, VISUAL_ROW_HEIGHT), darkenColor(theme.rowHoverBackground, 0.78f, 0.55f))
+        }
+        if (isFocused) {
+            drawBorder(centerVisualVertically(rect, VISUAL_ROW_HEIGHT), theme.focusRing, 1.5f)
+        }
+        val color = if (isHovered || isFocused) theme.textPrimary else theme.textSecondary
+        fontRenderer.drawTextCentered(
+            shader = shader,
+            orthoMatrix = orthoMatrix,
+            quadVaoId = quadVaoId,
+            text = glyph,
+            centerX = rect.centerX.toFloat(),
+            centerY = rect.centerY.toFloat(),
+            scale = 1,
+            r = color.r,
+            g = color.g,
+            b = color.b,
+            a = color.a
+        )
+    }
+
+    /**
+     * Compact square checkbox toggle (TDD-035b §3 — NOT a sliding pill switch).
+     */
     fun renderToggleControl(
         rect: Dim2i,
         enabled: Boolean,
         isHovered: Boolean,
+        isFocused: Boolean = false,
+        isLocked: Boolean = false,
         theme: SettingsTheme,
         shader: Shader,
         orthoMatrix: FloatArray,
         quadVaoId: Int,
         fontRenderer: BitmapFontRenderer,
-        fontScale: Int
+        fontScale: Int = 1
     ) {
         if (rect.isEmpty) return
-        drawFill(rect, if (isHovered) theme.rowHoverBackground else theme.sliderTrack)
-        drawBorder(rect, if (enabled) theme.accent else theme.border, theme.borderThicknessPx.toFloat())
-
-        val boxPad = 6
-        val pillW = (rect.width / 2 - boxPad).coerceIn(28, 52)
-        val pillH = (rect.height - boxPad * 2).coerceAtLeast(12)
-        val pillX = if (enabled) rect.right - pillW - boxPad else rect.x + boxPad
-        val pillColor = if (enabled) theme.accent else theme.scrollbarThumb
-        drawFill(pillX.toFloat(), (rect.y + boxPad).toFloat(), pillW.toFloat(), pillH.toFloat(), pillColor)
-
-        val text = if (enabled) "ON" else "OFF"
-        val txtColor = if (enabled) theme.textPrimary else theme.textSecondary
-        val textCenterX = if (enabled) rect.x + (rect.width - pillW) * 0.5f else rect.right - (rect.width - pillW) * 0.5f
-        fontRenderer.drawTextCentered(
-            shader = shader,
-            orthoMatrix = orthoMatrix,
-            quadVaoId = quadVaoId,
-            text = text,
-            centerX = textCenterX,
-            centerY = rect.centerY.toFloat(),
-            scale = fontScale.coerceAtLeast(1),
-            r = txtColor.r,
-            g = txtColor.g,
-            b = txtColor.b,
-            a = txtColor.a
+        val boxSize = (minOf(rect.height, VISUAL_CHECKBOX_SIZE)).coerceIn(12, 16)
+        val boxX = rect.right - boxSize - 6
+        val boxY = rect.centerY - boxSize / 2
+        val boxColor = when {
+            isLocked -> ThemeColor(theme.sliderTrack.r, theme.sliderTrack.g, theme.sliderTrack.b, 0.45f)
+            enabled && isHovered -> darkenColor(theme.accent, 0.88f, 1f)
+            enabled -> theme.accent
+            isHovered -> darkenColor(theme.rowHoverBackground, 0.78f, 0.90f)
+            else -> ThemeColor(theme.sliderTrack.r, theme.sliderTrack.g, theme.sliderTrack.b, 0.85f)
+        }
+        drawFill(boxX.toFloat(), boxY.toFloat(), boxSize.toFloat(), boxSize.toFloat(), boxColor)
+        drawBorder(
+            x = boxX.toFloat(),
+            y = boxY.toFloat(),
+            w = boxSize.toFloat(),
+            h = boxSize.toFloat(),
+            color = if (isLocked) theme.textDisabled else if (isFocused) theme.focusRing else if (enabled) theme.accent else theme.border,
+            thickness = if (isFocused && !isLocked) 1.5f else 1f
         )
+        if (enabled && !isLocked) {
+            val innerPad = 3
+            val inner = (boxSize - innerPad * 2).coerceAtLeast(4)
+            drawFill(
+                (boxX + innerPad).toFloat(),
+                (boxY + innerPad).toFloat(),
+                inner.toFloat(),
+                inner.toFloat(),
+                ThemeColor(0.08f, 0.10f, 0.12f, 0.95f)
+            )
+            // Crisp diagonal checkmark dot emphasis
+            fontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = "x",
+                centerX = (boxX + boxSize * 0.5f),
+                centerY = (boxY + boxSize * 0.5f),
+                scale = fontScale.coerceAtLeast(1),
+                r = theme.textPrimary.r,
+                g = theme.textPrimary.g,
+                b = theme.textPrimary.b,
+                a = 1f
+            )
+        }
     }
 
+    /**
+     * Thin horizontal slider track with small thumb and external readout (TDD-035b §3).
+     */
     fun renderSliderTrack(
         rect: Dim2i,
         fraction: Float,
@@ -321,47 +393,42 @@ class CharcoalSettingsRenderer(
         orthoMatrix: FloatArray,
         quadVaoId: Int,
         fontRenderer: BitmapFontRenderer,
-        fontScale: Int
+        fontScale: Int = 1
     ) {
         if (rect.isEmpty) return
-        drawFill(rect, theme.sliderTrack)
-        drawBorder(rect, theme.border, theme.borderThicknessPx.toFloat())
+        val railH = SLIDER_TRACK_HEIGHT.toFloat()
+        val railY = rect.centerY - railH * 0.5f
+        val clampedFrac = fraction.coerceIn(0f, 1f)
+        drawFill(rect.x.toFloat(), railY, rect.width.toFloat(), railH, ThemeColor(theme.sliderTrack.r, theme.sliderTrack.g, theme.sliderTrack.b, 0.92f))
 
-        val pad = 3
-        val innerW = (rect.width - pad * 2).coerceAtLeast(0)
-        val fillW = (innerW * fraction.coerceIn(0f, 1f))
+        val fillW = rect.width * clampedFrac
         if (fillW > 0f) {
-            drawFill(
-                x = (rect.x + pad).toFloat(),
-                y = (rect.y + pad).toFloat(),
-                w = fillW,
-                h = (rect.height - pad * 2).coerceAtLeast(4).toFloat(),
-                color = theme.sliderFill
+            drawFill(rect.x.toFloat(), railY, fillW, railH, theme.accent)
+        }
+
+        val thumbW = SLIDER_THUMB_WIDTH.toFloat()
+        val thumbH = SLIDER_THUMB_HEIGHT.toFloat()
+        val thumbX = (rect.x + fillW - thumbW * 0.5f)
+            .coerceIn(rect.x.toFloat(), (rect.right - thumbW).coerceAtLeast(rect.x.toFloat()))
+        val thumbY = rect.centerY - thumbH * 0.5f
+        drawFill(thumbX, thumbY, thumbW, thumbH, theme.textPrimary)
+
+        if (displayText.isNotEmpty()) {
+            fontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = displayText,
+                centerX = rect.centerX.toFloat(),
+                centerY = rect.centerY.toFloat(),
+                scale = fontScale.coerceAtLeast(1),
+                r = theme.textPrimary.r,
+                g = theme.textPrimary.g,
+                b = theme.textPrimary.b,
+                a = 1f,
+                shadow = true
             )
         }
-        val handleX = (rect.x + pad + fillW - 3f).coerceIn((rect.x + pad).toFloat(), (rect.right - pad - 6).toFloat())
-        drawFill(
-            x = handleX,
-            y = (rect.y + 1).toFloat(),
-            w = 6f,
-            h = (rect.height - 2).coerceAtLeast(6).toFloat(),
-            color = theme.textPrimary
-        )
-
-        fontRenderer.drawTextCentered(
-            shader = shader,
-            orthoMatrix = orthoMatrix,
-            quadVaoId = quadVaoId,
-            text = displayText,
-            centerX = rect.centerX.toFloat(),
-            centerY = rect.centerY.toFloat(),
-            scale = fontScale.coerceAtLeast(1),
-            r = theme.textPrimary.r,
-            g = theme.textPrimary.g,
-            b = theme.textPrimary.b,
-            a = 1f,
-            shadow = true
-        )
     }
 
     fun renderVarianceTrack(
@@ -374,36 +441,40 @@ class CharcoalSettingsRenderer(
         orthoMatrix: FloatArray,
         quadVaoId: Int,
         fontRenderer: BitmapFontRenderer,
-        fontScale: Int
+        fontScale: Int = 1
     ) {
         if (rect.isEmpty) return
-        drawFill(rect, theme.sliderTrack)
-        drawBorder(rect, theme.border, theme.borderThicknessPx.toFloat())
+        val railH = SLIDER_TRACK_HEIGHT.toFloat()
+        val railY = rect.centerY - railH * 0.5f
+        drawFill(rect.x.toFloat(), railY, rect.width.toFloat(), railH, ThemeColor(theme.sliderTrack.r, theme.sliderTrack.g, theme.sliderTrack.b, 0.92f))
 
-        val pad = 3
-        val innerW = (rect.width - pad * 2).coerceAtLeast(0)
         val fMin = minFraction.coerceIn(0f, 1f)
         val fMax = maxFraction.coerceIn(fMin, 1f)
-        val startX = rect.x + pad + innerW * fMin
-        val spanW = (innerW * (fMax - fMin)).coerceAtLeast(4f)
-        drawFill(startX, (rect.y + pad).toFloat(), spanW, (rect.height - pad * 2).coerceAtLeast(4).toFloat(), theme.sliderFill)
-        drawFill(startX - 2f, (rect.y + 1).toFloat(), 5f, (rect.height - 2).toFloat(), theme.textPrimary)
-        drawFill((startX + spanW - 3f).coerceAtMost((rect.right - 6).toFloat()), (rect.y + 1).toFloat(), 5f, (rect.height - 2).toFloat(), theme.accent)
+        val startX = rect.x + rect.width * fMin
+        val spanW = (rect.width * (fMax - fMin)).coerceAtLeast(3f)
+        drawFill(startX, railY, spanW, railH, theme.accent)
 
-        fontRenderer.drawTextCentered(
-            shader = shader,
-            orthoMatrix = orthoMatrix,
-            quadVaoId = quadVaoId,
-            text = displayText,
-            centerX = rect.centerX.toFloat(),
-            centerY = rect.centerY.toFloat(),
-            scale = fontScale.coerceAtLeast(1),
-            r = theme.textPrimary.r,
-            g = theme.textPrimary.g,
-            b = theme.textPrimary.b,
-            a = 1f,
-            shadow = true
-        )
+        val thumbW = SLIDER_THUMB_WIDTH.toFloat()
+        val thumbH = SLIDER_THUMB_HEIGHT.toFloat()
+        val thumbY = rect.centerY - thumbH * 0.5f
+        drawFill((startX - thumbW * 0.5f).coerceIn(rect.x.toFloat(), (rect.right - thumbW).toFloat()), thumbY, thumbW, thumbH, theme.textPrimary)
+        drawFill((startX + spanW - thumbW * 0.5f).coerceIn(rect.x.toFloat(), (rect.right - thumbW).toFloat()), thumbY, thumbW, thumbH, theme.accent)
+
+        if (displayText.isNotEmpty()) {
+            fontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = displayText,
+                centerX = rect.centerX.toFloat(),
+                centerY = (rect.centerY - 9f),
+                scale = fontScale.coerceAtLeast(1),
+                r = theme.textSecondary.r,
+                g = theme.textSecondary.g,
+                b = theme.textSecondary.b,
+                a = 0.95f
+            )
+        }
     }
 
     fun renderPopover(
@@ -419,20 +490,19 @@ class CharcoalSettingsRenderer(
     ) {
         if (popoverRect.isEmpty) return
         drawFill(popoverRect, theme.popoverBackground)
-        drawBorder(popoverRect, theme.focusRing, theme.focusRingThicknessPx.toFloat())
+        drawBorder(popoverRect, theme.focusRing, 1.5f)
         for ((label, itemRect) in items) {
             val isSel = (selectedValue == label)
             if (isSel) {
                 drawFill(itemRect, theme.tabSelectedBackground)
             }
-            drawFill(itemRect.x.toFloat(), (itemRect.bottom - 1).toFloat(), itemRect.width.toFloat(), 1f, theme.border)
-            fontRenderer.drawTextCentered(
+            fontRenderer.drawText(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
-                text = clipTextToWidth(fontRenderer, label, (itemRect.width - 16).toFloat(), fontScale),
-                centerX = itemRect.centerX.toFloat(),
-                centerY = itemRect.centerY.toFloat(),
+                text = clipTextToWidth(fontRenderer, label, (itemRect.width - 14).toFloat(), fontScale.coerceAtLeast(1)),
+                x = (itemRect.x + 8).toFloat(),
+                y = itemRect.centerY - fontRenderer.measureHeight(fontScale.coerceAtLeast(1)) * 0.5f,
                 scale = fontScale.coerceAtLeast(1),
                 r = if (isSel) theme.accent.r else theme.textPrimary.r,
                 g = if (isSel) theme.accent.g else theme.textPrimary.g,
@@ -442,18 +512,31 @@ class CharcoalSettingsRenderer(
         }
     }
 
+    /**
+     * Translucent option row with NO permanent border (TDD-035b §3).
+     * Hover darkens the fill; border appears strictly when [isFocused] or [isSearchSelected].
+     */
     fun renderRowContainer(
         rowRect: Dim2i,
         isFocused: Boolean,
+        isHovered: Boolean = false,
+        isSearchSelected: Boolean = false,
         theme: SettingsTheme
     ) {
         if (rowRect.isEmpty) return
-        drawFill(rowRect, ThemeColor(theme.rowBackground.r, theme.rowBackground.g, theme.rowBackground.b, 0.86f))
-        drawBorder(
-            rect = rowRect,
-            color = if (isFocused) theme.focusRing else ThemeColor(theme.border.r, theme.border.g, theme.border.b, 0.55f),
-            thickness = if (isFocused) theme.focusRingThicknessPx.toFloat() else 1.5f
-        )
+        val baseColor = if (isHovered) {
+            darkenColor(theme.rowHoverBackground, 0.78f, 0.72f)
+        } else {
+            ThemeColor(theme.rowBackground.r, theme.rowBackground.g, theme.rowBackground.b, 0.48f)
+        }
+        drawFill(rowRect, baseColor)
+        if (isFocused || isSearchSelected) {
+            drawBorder(
+                rect = rowRect,
+                color = theme.focusRing,
+                thickness = 1.5f
+            )
+        }
     }
 
     fun renderToast(
@@ -465,24 +548,24 @@ class CharcoalSettingsRenderer(
         quadVaoId: Int,
         fontRenderer: BitmapFontRenderer
     ) {
-        val toastW = (frame.width * 0.62f).toInt().coerceIn(300, 660)
-        val toastH = 72
+        val toastW = (frame.width * 0.62f).toInt().coerceIn(280, 560)
+        val toastH = 56
         val toastRect = Dim2i(
             x = frame.centerX - toastW / 2,
-            y = frame.bottom - toastH - 18,
+            y = frame.bottom - toastH - 12,
             width = toastW,
             height = toastH
         )
         drawFill(toastRect, theme.toastBackground)
-        drawBorder(toastRect, theme.warning, theme.borderThicknessPx.toFloat())
+        drawBorder(toastRect, theme.warning, 1.5f)
         fontRenderer.drawTextCentered(
             shader = shader,
             orthoMatrix = orthoMatrix,
             quadVaoId = quadVaoId,
             text = toast.title,
             centerX = toastRect.centerX.toFloat(),
-            centerY = (toastRect.y + 22).toFloat(),
-            scale = theme.bodyFontScale,
+            centerY = (toastRect.y + 18).toFloat(),
+            scale = 1,
             r = theme.warning.r,
             g = theme.warning.g,
             b = theme.warning.b,
@@ -492,9 +575,9 @@ class CharcoalSettingsRenderer(
             shader = shader,
             orthoMatrix = orthoMatrix,
             quadVaoId = quadVaoId,
-            text = clipTextToWidth(fontRenderer, toast.body, (toastW - 24).toFloat(), 1),
+            text = clipTextToWidth(fontRenderer, toast.body, (toastW - 20).toFloat(), 1),
             centerX = toastRect.centerX.toFloat(),
-            centerY = (toastRect.y + 48).toFloat(),
+            centerY = (toastRect.y + 38).toFloat(),
             scale = 1,
             r = theme.textPrimary.r,
             g = theme.textPrimary.g,
@@ -503,12 +586,17 @@ class CharcoalSettingsRenderer(
         )
     }
 
+    /**
+     * Flat left-aligned tab button with a 2px selection stripe and NO permanent border.
+     * Hover ([isHovered]) and focus ([isFocused]) are visually distinct states (TDD-035b §3).
+     */
     fun renderTabEntry(
         label: String,
         rect: Dim2i,
         isSelected: Boolean,
         isLocked: Boolean,
         isStrikethrough: Boolean,
+        isHovered: Boolean,
         isFocused: Boolean,
         theme: SettingsTheme,
         shader: Shader,
@@ -516,38 +604,79 @@ class CharcoalSettingsRenderer(
         quadVaoId: Int,
         fontRenderer: BitmapFontRenderer
     ) {
-        val bg = if (isSelected) theme.tabSelectedBackground else theme.rowBackground
-        drawFill(rect, bg)
-        if (isSelected && !isLocked) {
-            drawFill(rect.x.toFloat(), rect.y.toFloat(), 4f, rect.height.toFloat(), theme.accent)
+        if (rect.isEmpty) return
+        val bg = when {
+            isSelected -> ThemeColor(theme.tabSelectedBackground.r, theme.tabSelectedBackground.g, theme.tabSelectedBackground.b, 0.72f)
+            isHovered -> darkenColor(theme.rowHoverBackground, 0.78f, 0.56f)
+            else -> ThemeColor(theme.rowBackground.r, theme.rowBackground.g, theme.rowBackground.b, 0.0f)
         }
-        drawBorder(
-            rect = rect,
-            color = if (isFocused || isSelected) theme.focusRing else theme.border,
-            thickness = if (isFocused) theme.focusRingThicknessPx.toFloat() else theme.borderThicknessPx.toFloat()
-        )
-        val txt = if (isLocked) theme.textDisabled else theme.textPrimary
-        fontRenderer.drawTextCentered(
+        if (bg.a > 0f) {
+            drawFill(rect, bg)
+        }
+        if (isSelected && !isLocked) {
+            drawFill(rect.x.toFloat(), rect.y.toFloat(), SELECTION_STRIPE_PX, rect.height.toFloat(), theme.accent)
+        }
+        if (isFocused) {
+            drawBorder(rect = rect, color = theme.focusRing, thickness = 1.5f)
+        }
+        val txt = when {
+            isLocked -> theme.textDisabled
+            isSelected -> theme.textPrimary
+            else -> theme.textSecondary
+        }
+        val scale = 1
+        val textX = (rect.x + 10).toFloat()
+        val textY = rect.centerY - fontRenderer.measureHeight(scale) * 0.5f
+        val clipped = clipTextToWidth(fontRenderer, label, (rect.width - 16).toFloat(), scale)
+        fontRenderer.drawText(
             shader = shader,
             orthoMatrix = orthoMatrix,
             quadVaoId = quadVaoId,
-            text = label,
-            centerX = rect.centerX.toFloat(),
-            centerY = rect.centerY.toFloat(),
-            scale = theme.bodyFontScale,
+            text = clipped,
+            x = textX,
+            y = textY,
+            scale = scale,
             r = txt.r,
             g = txt.g,
             b = txt.b,
             a = txt.a
         )
         if (isStrikethrough) {
-            val lineW = (rect.width * 0.62f).toInt().coerceAtLeast(24)
-            val lineRect = Dim2i(rect.centerX - lineW / 2, rect.centerY, lineW, 2)
+            val lineW = fontRenderer.measureWidth(clipped, scale).toInt().coerceAtLeast(16)
+            val lineRect = Dim2i(rect.x + 10, rect.centerY, lineW, 1)
             drawFill(lineRect, theme.textDisabled)
         }
     }
 
     companion object {
+        const val VISUAL_ROW_HEIGHT = 24
+        const val VISUAL_TAB_HEIGHT = 24
+        const val TAB_HEADER_HEIGHT = 20
+        const val GROUP_PADDING = 6
+        const val DESKTOP_RAIL_MAX_WIDTH = 240
+        const val RAIL_MAX_RATIO_PERCENT = 28
+        const val SELECTION_STRIPE_PX = 3f
+        const val VISUAL_CHECKBOX_SIZE = 18
+        const val VISUAL_SEARCH_HEIGHT = 26
+        const val SLIDER_TRACK_HEIGHT = 5
+        const val SLIDER_THUMB_WIDTH = 8
+        const val SLIDER_THUMB_HEIGHT = 15
+        const val TOUCH_TARGET_DP = 48
+        const val CONTENT_MAX_WIDTH = 1120
+
+        fun centerVisualVertically(outer: Dim2i, targetVisualHeight: Int): Dim2i {
+            val vh = targetVisualHeight.coerceIn(1, outer.height.coerceAtLeast(1))
+            val vy = outer.y + (outer.height - vh) / 2
+            return Dim2i(outer.x, vy, outer.width, vh)
+        }
+
+        fun darkenColor(color: ThemeColor, factor: Float, alpha: Float): ThemeColor = ThemeColor(
+            r = (color.r * factor).coerceIn(0f, 1f),
+            g = (color.g * factor).coerceIn(0f, 1f),
+            b = (color.b * factor).coerceIn(0f, 1f),
+            a = alpha.coerceIn(0f, 1f)
+        )
+
         fun clipTextToWidth(
             fontRenderer: BitmapFontRenderer,
             text: String,

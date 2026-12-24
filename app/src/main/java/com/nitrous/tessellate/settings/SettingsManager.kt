@@ -531,7 +531,13 @@ class SettingsManager(
             "enableExperiments",
             "debugForceKeyboardSection",
             "debugForceMouseSection",
-            "debugForceControllerSection"
+            "debugForceControllerSection",
+            "enableSimd",
+            "simdMeshingVisibilityMasks",
+            "simdDirectSkylightInit",
+            "simdAudioBulkProcessing",
+            "simdBatchedFrustumTests",
+            "simdBatchedTerrainNoise"
         )
         for (k in boolKeys) {
             checkBool(k)?.let { return it }
@@ -552,6 +558,10 @@ class SettingsManager(
 
         if (obj.has("modValues") && !obj.isNull("modValues") && obj.opt("modValues") !is JSONObject) {
             return "'modValues' is not a JSON object"
+        }
+
+        if (obj.has("modValueOwners") && !obj.isNull("modValueOwners") && obj.opt("modValueOwners") !is JSONObject) {
+            return "'modValueOwners' is not a JSON object"
         }
         return null
     }
@@ -646,6 +656,18 @@ class SettingsManager(
             }
         }
 
+        val modOwnerMap = LinkedHashMap<String, String>()
+        val modOwnerObj = obj.optJSONObject("modValueOwners")
+        if (modOwnerObj != null) {
+            val keys = modOwnerObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (!modOwnerObj.isNull(key)) {
+                    modOwnerMap[key] = modOwnerObj.opt(key)?.toString() ?: ""
+                }
+            }
+        }
+
         return sanitize(
             GameSettings(
                 renderDistance = readInt("renderDistance", defaults.renderDistance),
@@ -682,8 +704,15 @@ class SettingsManager(
                 debugForceKeyboardSection = readBoolean("debugForceKeyboardSection", defaults.debugForceKeyboardSection),
                 debugForceMouseSection = readBoolean("debugForceMouseSection", defaults.debugForceMouseSection),
                 debugForceControllerSection = readBoolean("debugForceControllerSection", defaults.debugForceControllerSection),
+                enableSimd = readBoolean("enableSimd", defaults.enableSimd),
+                simdMeshingVisibilityMasks = readBoolean("simdMeshingVisibilityMasks", defaults.simdMeshingVisibilityMasks),
+                simdDirectSkylightInit = readBoolean("simdDirectSkylightInit", defaults.simdDirectSkylightInit),
+                simdAudioBulkProcessing = readBoolean("simdAudioBulkProcessing", defaults.simdAudioBulkProcessing),
+                simdBatchedFrustumTests = readBoolean("simdBatchedFrustumTests", defaults.simdBatchedFrustumTests),
+                simdBatchedTerrainNoise = readBoolean("simdBatchedTerrainNoise", defaults.simdBatchedTerrainNoise),
                 keybinds = keybindMap,
-                modValues = modMap
+                modValues = modMap,
+                modValueOwners = modOwnerMap
             )
         )
     }
@@ -883,11 +912,18 @@ class SettingsManager(
             debugForceKeyboardSection = candidate.debugForceKeyboardSection,
             debugForceMouseSection = candidate.debugForceMouseSection,
             debugForceControllerSection = candidate.debugForceControllerSection,
+            enableSimd = candidate.enableSimd,
+            simdMeshingVisibilityMasks = candidate.simdMeshingVisibilityMasks,
+            simdDirectSkylightInit = candidate.simdDirectSkylightInit,
+            simdAudioBulkProcessing = candidate.simdAudioBulkProcessing,
+            simdBatchedFrustumTests = candidate.simdBatchedFrustumTests,
+            simdBatchedTerrainNoise = candidate.simdBatchedTerrainNoise,
             keybinds = candidate.keybinds.mapNotNull { (k, v) ->
                 com.nitrous.tessellate.input.InputBindingParser.fromNormalizedIdentifier(v)
                     ?.let { k to it.toStorageString() }
             }.toMap(),
-            modValues = candidate.modValues.toMap()
+            modValues = candidate.modValues.toMap(),
+            modValueOwners = candidate.modValueOwners.toMap()
         )
     }
 

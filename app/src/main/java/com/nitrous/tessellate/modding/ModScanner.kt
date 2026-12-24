@@ -27,7 +27,6 @@ data class DiscoveredModPackage(
     val manifest: ModManifest?,
     val luaSource: String = "",
     val discoveredScripts: List<ModScriptSource> = emptyList(),
-    val permissionsYml: String? = null,
     val hasPermissionsJson: Boolean = false,
     val hasConfigJson: Boolean = false,
     val configJsonText: String? = null,
@@ -43,7 +42,6 @@ data class DiscoveredModPackage(
             manifest == other.manifest &&
             luaSource == other.luaSource &&
             discoveredScripts == other.discoveredScripts &&
-            permissionsYml == other.permissionsYml &&
             hasPermissionsJson == other.hasPermissionsJson &&
             hasConfigJson == other.hasConfigJson &&
             configJsonText == other.configJsonText &&
@@ -58,7 +56,6 @@ data class DiscoveredModPackage(
         result = 31 * result + (manifest?.hashCode() ?: 0)
         result = 31 * result + luaSource.hashCode()
         result = 31 * result + discoveredScripts.hashCode()
-        result = 31 * result + (permissionsYml?.hashCode() ?: 0)
         result = 31 * result + hasPermissionsJson.hashCode()
         result = 31 * result + hasConfigJson.hashCode()
         result = 31 * result + (configJsonText?.hashCode() ?: 0)
@@ -87,7 +84,6 @@ object ModScanner {
     const val NOMEDIA_FILE_NAME = ".nomedia"
     const val MANIFEST_FILE_NAME = "manifest.yml"
     const val PERMISSIONS_JSON_NAME = "Permissions.json"
-    const val PERMISSIONS_YML_NAME = "permissions.yml"
     const val CONFIG_JSON_NAME = "config.json"
 
     private const val MAX_ARCHIVE_ENTRIES = 2048
@@ -189,11 +185,6 @@ object ModScanner {
             )
         }
 
-        val permsYmlFile = dir.listFiles()?.firstOrNull {
-            it.isFile && it.name.equals(PERMISSIONS_YML_NAME, ignoreCase = true)
-        }
-        val permsYmlText = permsYmlFile?.readText(Charsets.UTF_8)
-
         val configFile = dir.listFiles()?.firstOrNull {
             it.isFile && it.name.equals(CONFIG_JSON_NAME, ignoreCase = true)
         }
@@ -260,7 +251,6 @@ object ModScanner {
             manifest = manifest,
             luaSource = luaSource,
             discoveredScripts = discoveredScripts,
-            permissionsYml = permsYmlText,
             hasPermissionsJson = hasPermsJson,
             hasConfigJson = configText != null,
             configJsonText = configText,
@@ -402,7 +392,6 @@ object ModScanner {
             )
         }
 
-        val permsYmlText = findRootEntry(PERMISSIONS_YML_NAME)?.toString(Charsets.UTF_8)
         val configBytes = findRootEntry(CONFIG_JSON_NAME)
         val configText = configBytes?.toString(Charsets.UTF_8)
 
@@ -468,7 +457,6 @@ object ModScanner {
             manifest = manifest,
             luaSource = luaSource,
             discoveredScripts = discoveredScripts,
-            permissionsYml = permsYmlText,
             hasPermissionsJson = hasPermsJson,
             hasConfigJson = configText != null,
             configJsonText = configText,
@@ -608,7 +596,8 @@ object ModDependencyResolver {
                 if (missing.isNotEmpty()) {
                     blockedMissing[id] = missing
                     val displayDeps = missing.joinToString(", ") { depId ->
-                        byId[depId]?.manifest?.name ?: depId
+                        val depName = byId[depId]?.manifest?.name ?: depId
+                        "$depName (not present)"
                     }
                     results[id] = ResolvedDependencyState(
                         status = ModStatus.ERROR_MISSING_DEPENDENCY,
@@ -638,19 +627,28 @@ object ModDependencyResolver {
             }
         }
 
-        // Deterministic Kahn's topological sort
-        val queue = ArrayDeque(activeIds.filter { (inDegree[it] ?: 0) == 0 }.sorted())
+        // Deterministic Kahn's topological sort: mods load FIRST, addons AFTER (TDD-035.2 §4.1)
+        val comparator = compareBy<String>(
+            { id -> if (byId[id]?.manifest?.isAddonMod() == true) 1 else 0 },
+            { id -> id }
+        )
+        val queue = java.util.PriorityQueue(comparator)
+        for (id in activeIds) {
+            if ((inDegree[id] ?: 0) == 0) {
+                queue.add(id)
+            }
+        }
         val loadOrder = mutableListOf<String>()
         while (queue.isNotEmpty()) {
-            val current = queue.removeFirst()
+            val current = queue.poll() ?: break
             loadOrder.add(current)
             results[current] = ResolvedDependencyState(status = ModStatus.LOADED)
-            val nextNodes = dependents[current].orEmpty().sorted()
+            val nextNodes = dependents[current].orEmpty().sortedWith(comparator)
             for (dep in nextNodes) {
                 val deg = (inDegree[dep] ?: 0) - 1
                 inDegree[dep] = deg
                 if (deg == 0) {
-                    queue.addLast(dep)
+                    queue.add(dep)
                 }
             }
         }

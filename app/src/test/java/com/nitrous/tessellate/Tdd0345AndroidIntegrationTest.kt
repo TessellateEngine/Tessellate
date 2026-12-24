@@ -214,10 +214,10 @@ class Tdd0345AndroidIntegrationTest {
             val screen = engine.uiRenderer.settingsScreen
             val ctrl = screen.settingsUiController
 
-            // Verify locked 7 visible tabs (Debug hidden) + full word "Miscellaneous"
+            // Verify 8 visible tabs before Debug is toggled on (Audio in canonical order + full "Miscellaneous")
             val initialTabLabels = ctrl.getVisibleTabs().map { it.label }
             assertEquals(
-                listOf("General", "Graphics", "Accessibility", "Controls", "Culling", "Miscellaneous", "Experiments"),
+                listOf("General", "Graphics", "Accessibility", "Controls", "Culling", "Audio", "Miscellaneous", "Experiments"),
                 initialTabLabels
             )
             val lockedExpBtn = screen.getInteractiveButtons().firstOrNull { it.actionKey == "tab:experiments" }

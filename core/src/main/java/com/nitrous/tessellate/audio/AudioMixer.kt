@@ -262,10 +262,7 @@ class AudioMixer(
 
         if (mixerConfig.softClip) {
             val totalSamples = safeFrames * channels
-            for (i in 0 until totalSamples) {
-                val s = out[i]
-                if (s > 1.0f) out[i] = 1.0f else if (s < -1.0f) out[i] = -1.0f
-            }
+            com.nitrous.tessellate.simd.SimdDispatcher.dispatchSoftClipAudio(out, totalSamples)
         }
 
         blocksMixed.incrementAndGet()

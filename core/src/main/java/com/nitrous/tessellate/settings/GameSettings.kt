@@ -43,8 +43,16 @@ data class GameSettings(
     var debugForceKeyboardSection: Boolean = false,
     var debugForceMouseSection: Boolean = false,
     var debugForceControllerSection: Boolean = false,
+    // TDD-035d: SIMD master toggle and per-path toggles (all off by default)
+    var enableSimd: Boolean = false,
+    var simdMeshingVisibilityMasks: Boolean = false,
+    var simdDirectSkylightInit: Boolean = false,
+    var simdAudioBulkProcessing: Boolean = false,
+    var simdBatchedFrustumTests: Boolean = false,
+    var simdBatchedTerrainNoise: Boolean = false,
     var keybinds: Map<String, String> = emptyMap(),
-    var modValues: Map<String, String> = emptyMap()
+    var modValues: Map<String, String> = emptyMap(),
+    var modValueOwners: Map<String, String> = emptyMap()
 ) {
     companion object {
         val RENDER_DISTANCE_RANGE = 1..16

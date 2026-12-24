@@ -18,3 +18,12 @@ target_link_libraries(tessellate_oboe
 
 # Android 15/16 16KB page-size alignment
 target_link_options(tessellate_oboe PRIVATE "-Wl,-z,max-page-size=16384")
+
+# TDD-035d ARM64 NEON batch SIMD kernels (dispatched via pooled direct buffers)
+add_library(tessellate_simd SHARED
+    simd_jni.cpp
+)
+
+target_compile_features(tessellate_simd PRIVATE cxx_std_17)
+
+target_link_options(tessellate_simd PRIVATE "-Wl,-z,max-page-size=16384")

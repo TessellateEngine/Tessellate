@@ -26,13 +26,19 @@ object PermissionsJsonParser {
             val capabilities = LinkedHashSet<String>()
             val reasons = LinkedHashMap<String, String>()
             val unknownCapabilities = LinkedHashSet<String>()
+            val targetedGrants = mutableListOf<TargetedCapabilityGrant>()
 
             fun recordReason(cap: String, rawReason: Any?) {
                 val cleaned = sanitizeReason(rawReason) ?: return
                 reasons[cap] = cleaned
             }
 
-            fun addCapability(cap: String, rawReason: Any? = null) {
+            fun addCapability(
+                cap: String,
+                rawReason: Any? = null,
+                targetModId: String? = null,
+                force: Boolean = false
+            ) {
                 val trimmed = cap.trim()
                 if (trimmed.isEmpty()) return
                 if (trimmed.equals(ModManifestPermissions.KEY_ALLOW_OS_QUIT, ignoreCase = true) ||
@@ -47,6 +53,10 @@ object PermissionsJsonParser {
                     scopes.add(trimmed)
                     rawFlags[trimmed] = true
                     recordReason(trimmed, rawReason)
+                    val cleanTarget = targetModId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                    if (cleanTarget != null || ModCapabilities.isAddonCapability(trimmed)) {
+                        targetedGrants.add(TargetedCapabilityGrant(trimmed, cleanTarget, force))
+                    }
                 } else {
                     unknownCapabilities.add(trimmed)
                     recordReason(trimmed, rawReason)
@@ -73,8 +83,10 @@ object PermissionsJsonParser {
                                     item.has("allow") -> item.opt("allow") as? Boolean ?: false
                                     else -> true
                                 }
+                                val targetMod = (item.opt("targetModId") ?: item.opt("target")) as? String
+                                val force = item.opt("force") as? Boolean ?: false
                                 if (cap.isNotEmpty() && grantedVal) {
-                                    addCapability(cap, item.opt("reason"))
+                                    addCapability(cap, item.opt("reason"), targetMod, force)
                                 }
                             }
                         }
@@ -109,8 +121,10 @@ object PermissionsJsonParser {
                                 value.has("allow") -> value.opt("allow") as? Boolean ?: false
                                 else -> true
                             }
+                            val targetMod = (value.opt("targetModId") ?: value.opt("target")) as? String
+                            val force = value.opt("force") as? Boolean ?: false
                             if (grantedVal) {
-                                addCapability(key, value.opt("reason"))
+                                addCapability(key, value.opt("reason"), targetMod, force)
                             }
                         }
                         // Malformed values (numbers, arrays, raw strings) do not grant access
@@ -128,7 +142,8 @@ object PermissionsJsonParser {
                     rawFlags = rawFlags,
                     capabilities = capabilities,
                     reasons = reasons,
-                    unknownCapabilities = unknownCapabilities
+                    unknownCapabilities = unknownCapabilities,
+                    targetedGrants = targetedGrants
                 )
             }
 
@@ -189,7 +204,8 @@ object PermissionsJsonParser {
                 rawFlags = rawFlags,
                 capabilities = capabilities,
                 reasons = reasons,
-                unknownCapabilities = unknownCapabilities
+                unknownCapabilities = unknownCapabilities,
+                targetedGrants = targetedGrants
             )
         } catch (t: Throwable) {
             throw IllegalArgumentException("Invalid Permissions.json: ${t.message}", t)
@@ -298,6 +314,7 @@ object ModManifestParser {
         var description = ""
         var modType = ModType.CONTENT
         var icon: String? = null
+        var stableIdentity = ""
         val links = LinkedHashMap<String, String>()
         val dependencies = mutableListOf<String>()
         val constraints = mutableListOf<ModDependencyConstraint>()
@@ -392,6 +409,13 @@ object ModManifestParser {
                             icon = cleaned
                         }
                     }
+                    "stable_id", "stableid", "identity" -> {
+                        val cleaned = rawVal.unquote().trim()
+                        if (cleaned.isNotEmpty() && cleaned != "null" && cleaned != "~") {
+                            stableIdentity = cleaned
+                        }
+                    }
+                    // TDD-035.2 §4.7: `addonsAllowed` opt-out removed; addons always attach.
                     "links" -> {
                         if (rawVal.isEmpty()) {
                             activeSection = "links"
@@ -505,7 +529,8 @@ object ModManifestParser {
             dependencyConstraints = constraints,
             permissions = permissions,
             icon = icon,
-            scripts = scripts
+            scripts = scripts,
+            stableIdentity = stableIdentity
         )
     }
 
@@ -578,7 +603,8 @@ data class LoadedMod(
     val hasConfigJson: Boolean = false,
     val configJsonText: String? = null,
     val iconBytes: ByteArray? = null,
-    val pendingConsent: Boolean = false
+    val pendingConsent: Boolean = false,
+    val pendingEngineConsent: Boolean = false
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -596,6 +622,7 @@ data class LoadedMod(
             hasConfigJson == other.hasConfigJson &&
             configJsonText == other.configJsonText &&
             pendingConsent == other.pendingConsent &&
+            pendingEngineConsent == other.pendingEngineConsent &&
             iconBytes.contentEqualsNullable(other.iconBytes)
     }
 
@@ -613,6 +640,7 @@ data class LoadedMod(
         result = 31 * result + hasConfigJson.hashCode()
         result = 31 * result + (configJsonText?.hashCode() ?: 0)
         result = 31 * result + pendingConsent.hashCode()
+        result = 31 * result + pendingEngineConsent.hashCode()
         result = 31 * result + (iconBytes?.contentHashCode() ?: 0)
         return result
     }

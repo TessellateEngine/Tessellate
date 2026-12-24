@@ -94,6 +94,8 @@ private data class SettingRowSnapshot(
     val sliderDisplayText: String = "",
     val toggleState: Boolean = false,
     val colorSwatchHex: String? = null,
+    val isLocked: Boolean = false,
+    val isStrikethrough: Boolean = false,
     val duplicateWarning: String? = null
 )
 
@@ -117,11 +119,10 @@ private data class SettingsRenderSnapshot(
     val confirmMessage: String?,
     val confirmAcceptButton: UiButton?,
     val confirmCancelButton: UiButton?,
-    val permSummary: String?,
-    val permApproveButton: UiButton?,
-    val permDenyButton: UiButton?,
     val statusBannerText: String?,
     val restartBannerText: String? = null,
+    val applyButton: UiButton,
+    val undoButton: UiButton,
     val backButton: UiButton,
     val interactiveButtons: List<UiButton>,
     val dropdownSnapshot: DropdownSnapshot = DropdownSnapshot()
@@ -163,7 +164,21 @@ class SettingsScreen(
 
     val backButton = UiButton(
         id = MenuButtonId.SETTINGS_BACK,
-        label = "Back",
+        label = "Close",
+        enabled = true
+    )
+
+    val applyButton = UiButton(
+        id = MenuButtonId.SETTINGS_DYNAMIC,
+        label = "Apply",
+        actionKey = "settings_apply",
+        enabled = true
+    )
+
+    val undoButton = UiButton(
+        id = MenuButtonId.SETTINGS_DYNAMIC,
+        label = "Undo",
+        actionKey = "settings_undo",
         enabled = true
     )
 
@@ -214,6 +229,9 @@ class SettingsScreen(
     @Volatile
     var onSearchBarRectChanged: (() -> Unit)? = null
 
+    @Volatile
+    var onSlidingToastEnqueued: (() -> Unit)? = null
+
     private val layoutLock = Any()
 
     private var surfaceWidth: Int = 1920
@@ -248,8 +266,7 @@ class SettingsScreen(
 
     private val confirmAcceptButton = UiButton(MenuButtonId.SETTINGS_DYNAMIC, "Confirm", actionKey = "confirm_accept")
     private val confirmCancelButton = UiButton(MenuButtonId.SETTINGS_DYNAMIC, "Cancel", actionKey = "confirm_cancel")
-    private val permApproveButton = UiButton(MenuButtonId.SETTINGS_DYNAMIC, "Allow Mod", actionKey = "perm_approve")
-    private val permDenyButton = UiButton(MenuButtonId.SETTINGS_DYNAMIC, "Deny Mod", actionKey = "perm_deny")
+    private var undoBaselineSettings: com.nitrous.tessellate.settings.GameSettings? = null
 
     @Volatile
     var titleCenterX: Float = 960f
@@ -273,6 +290,8 @@ class SettingsScreen(
                 shownToastRef = toast
                 toastShownAtMs = nowUptimeMs()
             }
+            engine.slidingToastManager.enqueueSettingsToast(toast)
+            onSlidingToastEnqueued?.invoke()
             rebuildLayout()
         }
 
@@ -298,12 +317,11 @@ class SettingsScreen(
             confirmMessage = null,
             confirmAcceptButton = null,
             confirmCancelButton = null,
-            permSummary = null,
-            permApproveButton = null,
-            permDenyButton = null,
             statusBannerText = null,
+            applyButton = applyButton.copyForSnapshot(),
+            undoButton = undoButton.copyForSnapshot(),
             backButton = backButton.copyForSnapshot(),
-            interactiveButtons = listOf(backButton.copyForSnapshot())
+            interactiveButtons = listOf(applyButton.copyForSnapshot(), undoButton.copyForSnapshot(), backButton.copyForSnapshot())
         )
     }
 
@@ -319,6 +337,9 @@ class SettingsScreen(
 
     fun setScreenTarget(target: SettingScreenTarget) {
         synchronized(layoutLock) {
+            if (undoBaselineSettings == null) {
+                undoBaselineSettings = engine.currentSettings.copy()
+            }
             if (activeScreenTarget != target) {
                 activeScreenTarget = target
                 activeCategoryId = null
@@ -477,6 +498,7 @@ class SettingsScreen(
             VanillaSettingsRegistrar.CAT_CONTROLS_MOUSE,
             VanillaSettingsRegistrar.CAT_CONTROLS_CONTROLLER -> SettingsTabId.CONTROLS
             VanillaSettingsRegistrar.CAT_CULLING -> SettingsTabId.CULLING
+            VanillaSettingsRegistrar.CAT_AUDIO -> SettingsTabId.AUDIO
             VanillaSettingsRegistrar.CAT_EXPERIMENTS -> SettingsTabId.EXPERIMENTS
             VanillaSettingsRegistrar.CAT_DEBUG_RENDERING,
             VanillaSettingsRegistrar.CAT_PLAYER_CHEATS,
@@ -515,29 +537,38 @@ class SettingsScreen(
         }
     }
 
-    private fun computeResponsiveMetricsLocked(frameW: Int, frameH: Int): SettingsLayoutMetrics {
-        val rowH = (frameH * 0.085f).roundToInt().coerceIn(48, 56)
-        val tabH = (frameH * 0.08f).roundToInt().coerceIn(48, 54)
-        val groupLabelH = (frameH * 0.048f).roundToInt().coerceIn(28, 36)
+    internal fun computeResponsiveMetricsLocked(frameW: Int, frameH: Int): SettingsLayoutMetrics {
+        // TDD-035e §8: wider landscape frame, taller readable visual rows/checkboxes while strictly
+        // preserving >=48dp touch hitboxes (TouchTargetDp).
+        val maxRailPx = minOf(
+            CharcoalSettingsRenderer.DESKTOP_RAIL_MAX_WIDTH,
+            (frameW * CharcoalSettingsRenderer.RAIL_MAX_RATIO_PERCENT) / 100
+        ).coerceAtLeast(180)
+        val railPercent = ((maxRailPx * 100) / frameW.coerceAtLeast(1)).coerceIn(1, CharcoalSettingsRenderer.RAIL_MAX_RATIO_PERCENT)
         return SettingsLayoutMetrics(
-            tabRailPercent = 35,
-            tabRailMinWidth = 160,
-            pageFrameMinWidth = 280,
+            tabRailPercent = railPercent,
+            tabRailMinWidth = 180,
+            pageFrameMinWidth = 340,
+            frameMinWidth = 520,
+            frameMaxWidth = CharcoalSettingsRenderer.CONTENT_MAX_WIDTH,
             frameMinHeight = 320,
-            tabHeaderHeight = 6,
-            tabHeight = tabH,
-            tabHeaderPadding = 6,
-            optionGroupLabelHeight = groupLabelH,
+            frameMaxHeight = 720,
+            tabHeaderHeight = CharcoalSettingsRenderer.TAB_HEADER_HEIGHT,
+            tabHeight = CharcoalSettingsRenderer.TOUCH_TARGET_DP,
+            tabHeaderPadding = CharcoalSettingsRenderer.GROUP_PADDING,
+            optionGroupLabelHeight = CharcoalSettingsRenderer.TAB_HEADER_HEIGHT,
             optionGroupLabelTopOffset = 4,
-            optionGroupPadding = 6,
-            optionRowHeight = rowH,
-            controlInteractionBounds = 48,
+            optionGroupPadding = CharcoalSettingsRenderer.GROUP_PADDING,
+            optionRowHeight = CharcoalSettingsRenderer.VISUAL_ROW_HEIGHT,
+            controlInteractionBounds = CharcoalSettingsRenderer.TOUCH_TARGET_DP,
             optionRowSpacing = 8,
-            overlayMinTouchSize = 48,
-            searchBarHeight = 48,
-            scrollbarWidth = 8,
+            overlayMinTouchSize = CharcoalSettingsRenderer.TOUCH_TARGET_DP,
+            searchBarHeight = CharcoalSettingsRenderer.TOUCH_TARGET_DP,
+            scrollbarWidth = 6,
             minScrollbarThumbHeight = 18,
-            framePadding = 10,
+            framePadding = 12,
+            checkboxVisualSize = CharcoalSettingsRenderer.VISUAL_CHECKBOX_SIZE,
+            labelFontScale = if (frameW >= 880) 1.5f else 1.25f,
             isMobileTouch = true
         )
     }
@@ -548,24 +579,25 @@ class SettingsScreen(
 
         val currentTarget = activeScreenTarget
         val headerTitle = if (currentTarget == SettingScreenTarget.DEBUG_OPTIONS) {
-            "DEBUG OPTIONS"
+            "Debug Options"
         } else {
-            "SETTINGS"
+            ""
         }
 
-        titleScale = if (h >= 820f && w >= 1200f) settingsTheme.titleFontScale.coerceIn(2, 4) else 2
-        buttonFontScale = settingsTheme.bodyFontScale.coerceIn(1, 3)
+        // RSO silhouette: wider landscape-proportioned frame, crisp search bar above, Apply/Undo/Close below
+        val contentMaxW = CharcoalSettingsRenderer.CONTENT_MAX_WIDTH
+        val outerPadX = (w * 0.02f).roundToInt().coerceIn(8, 24)
+        val minFrameW = minOf(surfaceWidth, 520)
+        val frameW = (surfaceWidth - outerPadX * 2).coerceIn(minFrameW, contentMaxW)
+        val frameX = ((surfaceWidth - frameW) / 2).coerceAtLeast(0)
 
-        titleCenterX = w * 0.5f
-        titleCenterY = (h * 0.048f).coerceIn(24f, 44f)
+        titleScale = 2
+        buttonFontScale = if (frameW >= 880) 2 else 1
 
-        // Footer bar (Back button + banners)
+        titleCenterX = (frameX + frameW / 2).toFloat()
+        titleCenterY = 20f
+
         val pendingConfirm = pendingConfirmationSetting
-        val pendingPerm = if (currentTarget == SettingScreenTarget.SETTINGS) {
-            engine.luaModRuntimeOrNull()?.permissionManager?.getPendingApprovalRecords()?.firstOrNull()
-        } else {
-            null
-        }
         val restartBanner = engine.modRegistry.restartBannerMessage
         val rawStatus = statusBannerText?.takeIf { it.isNotBlank() }
         val banner = when {
@@ -575,26 +607,32 @@ class SettingsScreen(
         }
 
         val extraBannerSpace = when {
-            pendingConfirm != null -> 86f
-            pendingPerm != null -> 92f
-            !banner.isNullOrBlank() -> 34f
+            pendingConfirm != null -> 76f
+            !banner.isNullOrBlank() -> 26f
             else -> 0f
         }
 
-        val footerHeight = (h * 0.08f).coerceIn(48f, 56f)
-        val footerTop = h - footerHeight - 14f
-        val backWidth = (w * 0.22f).coerceIn(180f, 320f)
-        backButton.rect.set((w - backWidth) * 0.5f, footerTop, (w + backWidth) * 0.5f, footerTop + footerHeight)
+        val footerHeight = 48f
+        val footerTop = h - footerHeight - 10f
+        val actionBtnW = (frameW * 0.16f).coerceIn(96f, 140f)
+        val actionGap = 8f
+        val closeRight = (frameX + frameW).toFloat()
+        backButton.rect.set(closeRight - actionBtnW, footerTop, closeRight, footerTop + footerHeight)
+        val undoRight = backButton.rect.left - actionGap
+        undoButton.rect.set(undoRight - actionBtnW, footerTop, undoRight, footerTop + footerHeight)
+        val applyRight = undoButton.rect.left - actionGap
+        applyButton.rect.set(applyRight - actionBtnW, footerTop, applyRight, footerTop + footerHeight)
+
+        val applyBtnSnapshot = applyButton.copyForSnapshot().apply { isHovered = false }
+        val undoBtnSnapshot = undoButton.copyForSnapshot().apply { isHovered = false }
         val backBtnSnapshot = backButton.copyForSnapshot().apply { isHovered = false }
 
-        // Main two-pane Charcoal frame bounds
-        val padX = (w * 0.03f).roundToInt().coerceIn(12, 36)
-        val frameTop = (titleCenterY + 24f).roundToInt().coerceAtLeast(48)
-        val frameBottom = (footerTop - extraBannerSpace - 10f).roundToInt().coerceAtLeast(frameTop + 160)
+        val frameTop = if (currentTarget == SettingScreenTarget.DEBUG_OPTIONS) 34 else 12
+        val frameBottom = (footerTop - extraBannerSpace - 8f).roundToInt().coerceAtLeast(frameTop + 160)
         val frameBounds = Dim2i(
-            x = padX,
+            x = frameX,
             y = frameTop,
-            width = (surfaceWidth - padX * 2).coerceAtLeast(240),
+            width = frameW,
             height = (frameBottom - frameTop).coerceAtLeast(160)
         )
 
@@ -783,9 +821,11 @@ class SettingsScreen(
                 }
             }
 
-            val controlAreaWidth = (tb.width * 0.50f).coerceIn(200f, 430f)
+            val controlAreaWidth = (tb.width * 0.48f).coerceIn(220f, 520f)
             val controlLeft = (tb.right - controlAreaWidth - 8f).coerceAtLeast(tb.x + 120f)
             val controlRight = (tb.right - 8f)
+            val simdLocked = resolveSimdLockReason(def.id) != null
+            val rowStruck = laidRow.isStruck || simdLocked
 
             when (def.controlType) {
                 SettingControlType.SLIDER -> {
@@ -865,7 +905,9 @@ class SettingsScreen(
                             plusButton = plusSnap,
                             sliderTrackRect = trackSnapRect,
                             sliderFraction = fraction,
-                            sliderDisplayText = if (isFov) "FOV: $formatted" else formatted
+                            sliderDisplayText = if (isFov) "FOV: $formatted" else formatted,
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck
                         )
                     )
                 }
@@ -903,7 +945,9 @@ class SettingsScreen(
                             sliderTrackRect = trackRect,
                             sliderFraction = minF,
                             varianceMaxFraction = maxF,
-                            sliderDisplayText = "${formatNum(curMin, def.precision)}..${formatNum(curMax, def.precision)}"
+                            sliderDisplayText = "${formatNum(curMin, def.precision)}..${formatNum(curMax, def.precision)}",
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck
                         )
                     )
                 }
@@ -928,7 +972,9 @@ class SettingsScreen(
                             isFocused = laidRow.isFocused,
                             isInViewport = laidRow.isInViewport,
                             actionButton = btn,
-                            toggleState = isOn
+                            toggleState = isOn,
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck
                         )
                     )
                 }
@@ -952,7 +998,9 @@ class SettingsScreen(
                             visualBounds = vb,
                             isFocused = laidRow.isFocused,
                             isInViewport = laidRow.isInViewport,
-                            actionButton = btn
+                            actionButton = btn,
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck
                         )
                     )
                 }
@@ -975,7 +1023,9 @@ class SettingsScreen(
                             visualBounds = vb,
                             isFocused = laidRow.isFocused,
                             isInViewport = laidRow.isInViewport,
-                            actionButton = btn
+                            actionButton = btn,
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck
                         )
                     )
                 }
@@ -999,7 +1049,9 @@ class SettingsScreen(
                             visualBounds = vb,
                             isFocused = laidRow.isFocused,
                             isInViewport = laidRow.isInViewport,
-                            actionButton = btn
+                            actionButton = btn,
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck
                         )
                     )
                 }
@@ -1027,6 +1079,8 @@ class SettingsScreen(
                             isFocused = laidRow.isFocused,
                             isInViewport = laidRow.isInViewport,
                             actionButton = btn,
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck,
                             duplicateWarning = dupList?.takeIf { it.isNotEmpty() }?.let { "Shared: ${it.joinToString()}" }
                         )
                     )
@@ -1056,7 +1110,9 @@ class SettingsScreen(
                             visualBounds = vb,
                             isFocused = laidRow.isFocused,
                             isInViewport = laidRow.isInViewport,
-                            actionButton = btn
+                            actionButton = btn,
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck
                         )
                     )
                 }
@@ -1080,6 +1136,8 @@ class SettingsScreen(
                             isFocused = laidRow.isFocused,
                             isInViewport = laidRow.isInViewport,
                             actionButton = btn,
+                            isLocked = rowStruck,
+                            isStrikethrough = rowStruck,
                             colorSwatchHex = rawColor
                         )
                     )
@@ -1093,38 +1151,26 @@ class SettingsScreen(
             fovSliderRect.setEmpty()
         }
 
-        // Optional confirmation or permission prompt buttons
+        // Optional confirmation dialog
         var confirmMessage: String? = null
         var confirmAcceptSnap: UiButton? = null
         var confirmCancelSnap: UiButton? = null
-        var permSummary: String? = null
-        var permApproveSnap: UiButton? = null
-        var permDenySnap: UiButton? = null
 
         if (pendingConfirm != null) {
-            val bannerTop = footerTop - 64f
-            val btnW = 160f
+            val bannerTop = footerTop - 60f
+            val btnW = 140f
             val btnH = 48f
-            confirmAcceptButton.rect.set(w * 0.5f - btnW - 12f, bannerTop, w * 0.5f - 12f, bannerTop + btnH)
-            confirmCancelButton.rect.set(w * 0.5f + 12f, bannerTop, w * 0.5f + btnW + 12f, bannerTop + btnH)
+            confirmAcceptButton.rect.set(titleCenterX - btnW - 8f, bannerTop, titleCenterX - 8f, bannerTop + btnH)
+            confirmCancelButton.rect.set(titleCenterX + 8f, bannerTop, titleCenterX + btnW + 8f, bannerTop + btnH)
             confirmMessage = pendingConfirm.confirmationMessage ?: "Confirm ${pendingConfirm.label}?"
             confirmAcceptSnap = confirmAcceptButton.copyForSnapshot().apply { isHovered = false }
             confirmCancelSnap = confirmCancelButton.copyForSnapshot().apply { isHovered = false }
             newInteractive.add(confirmAcceptSnap)
             newInteractive.add(confirmCancelSnap)
-        } else if (pendingPerm != null) {
-            val bannerTop = footerTop - 62f
-            val btnW = 160f
-            val btnH = 48f
-            permApproveButton.rect.set(w * 0.5f - btnW - 12f, bannerTop, w * 0.5f - 12f, bannerTop + btnH)
-            permDenyButton.rect.set(w * 0.5f + 12f, bannerTop, w * 0.5f + btnW + 12f, bannerTop + btnH)
-            permSummary = pendingPerm.userPromptSummary.take(64)
-            permApproveSnap = permApproveButton.copyForSnapshot().apply { isHovered = false }
-            permDenySnap = permDenyButton.copyForSnapshot().apply { isHovered = false }
-            newInteractive.add(permApproveSnap)
-            newInteractive.add(permDenySnap)
         }
 
+        newInteractive.add(applyBtnSnapshot)
+        newInteractive.add(undoBtnSnapshot)
         newInteractive.add(backBtnSnapshot)
 
         val publishedInteractive = newInteractive.toList()
@@ -1151,11 +1197,10 @@ class SettingsScreen(
             confirmMessage = confirmMessage,
             confirmAcceptButton = confirmAcceptSnap,
             confirmCancelButton = confirmCancelSnap,
-            permSummary = permSummary,
-            permApproveButton = permApproveSnap,
-            permDenyButton = permDenySnap,
             statusBannerText = banner,
             restartBannerText = restartBanner,
+            applyButton = applyBtnSnapshot,
+            undoButton = undoBtnSnapshot,
             backButton = backBtnSnapshot,
             interactiveButtons = publishedInteractive,
             dropdownSnapshot = settingsUiController.dropdownState.snapshot()
@@ -1165,13 +1210,13 @@ class SettingsScreen(
     fun clearHoverStates() {
         synchronized(layoutLock) {
             renderSnapshot.interactiveButtons.forEach { it.isHovered = false }
+            applyButton.isHovered = false
+            undoButton.isHovered = false
             backButton.isHovered = false
             fovMinusButton.isHovered = false
             fovPlusButton.isHovered = false
             confirmAcceptButton.isHovered = false
             confirmCancelButton.isHovered = false
-            permApproveButton.isHovered = false
-            permDenyButton.isHovered = false
             activePointerId = null
             activeSliderSettingId = null
             activeVarianceHandle = null
@@ -1267,6 +1312,10 @@ class SettingsScreen(
                             row.sliderTrackRect.contains(x, y)
                     }
                     if (sliderRow != null) {
+                        if (checkStrikeThroughAndNotify(sliderRow.definition.id)) {
+                            activePointerId = null
+                            return true
+                        }
                         activeSliderSettingId = sliderRow.definition.id
                         if (sliderRow.definition.controlType == SettingControlType.VARIANCE) {
                             val midFrac = (sliderRow.sliderFraction + sliderRow.varianceMaxFraction) * 0.5f
@@ -1497,41 +1546,45 @@ class SettingsScreen(
                 cancelPendingAction()
                 true
             }
-            key == "perm_approve" -> {
-                val pm = engine.luaModRuntimeOrNull()?.permissionManager
-                val pending = pm?.getPendingApprovalRecords()?.firstOrNull()
-                if (pending != null) {
-                    pm.approveModPermissions(pending.modId)
-                    synchronized(layoutLock) {
-                        statusBannerText = "Approved permissions for ${pending.displayName}"
-                        rebuildLayoutLocked()
-                    }
+            key == "settings_apply" -> {
+                synchronized(layoutLock) {
+                    undoBaselineSettings = engine.currentSettings.copy()
+                    engine.settingsManager.saveSettings(engine.currentSettings)
+                    statusBannerText = "Settings applied."
+                    rebuildLayoutLocked()
                 }
                 true
             }
-            key == "perm_deny" -> {
-                val pm = engine.luaModRuntimeOrNull()?.permissionManager
-                val pending = pm?.getPendingApprovalRecords()?.firstOrNull()
-                if (pending != null) {
-                    pm.denyModPermissions(pending.modId)
+            key == "settings_undo" -> {
+                val baseline = synchronized(layoutLock) { undoBaselineSettings }
+                if (baseline != null) {
+                    engine.applySettings(baseline)
+                    engine.settingsManager.saveSettings(baseline)
                     synchronized(layoutLock) {
-                        statusBannerText = "Denied permissions for ${pending.displayName}"
+                        statusBannerText = "Reverted changes."
                         rebuildLayoutLocked()
                     }
                 }
                 true
             }
             key.startsWith("slider_minus:") -> {
-                stepSlider(key.removePrefix("slider_minus:"), -1)
+                val settingId = key.removePrefix("slider_minus:")
+                if (!checkStrikeThroughAndNotify(settingId)) {
+                    stepSlider(settingId, -1)
+                }
                 true
             }
             key.startsWith("slider_plus:") -> {
-                stepSlider(key.removePrefix("slider_plus:"), +1)
+                val settingId = key.removePrefix("slider_plus:")
+                if (!checkStrikeThroughAndNotify(settingId)) {
+                    stepSlider(settingId, +1)
+                }
                 true
             }
             key.startsWith("edit_num:") -> {
                 val settingId = key.removePrefix("edit_num:")
                 val def = registry.getSetting(settingId) ?: return false
+                if (checkStrikeThroughAndNotify(settingId)) return true
                 val min = def.min ?: 0.0
                 val max = def.max ?: 100.0
                 val cur = (registry.getValue(settingId) as? Number)?.toDouble() ?: (def.defaultValue as? Number)?.toDouble() ?: min
@@ -1553,6 +1606,7 @@ class SettingsScreen(
                 val isMin = key.startsWith("edit_var_min:")
                 val settingId = key.removePrefix(if (isMin) "edit_var_min:" else "edit_var_max:")
                 val def = registry.getSetting(settingId) ?: return false
+                if (checkStrikeThroughAndNotify(settingId)) return true
                 val min = def.min ?: 0.0
                 val max = def.max ?: 100.0
                 val (curMin, curMax) = parseVariancePair(registry.getValue(settingId)?.toString(), min, max)
@@ -1573,6 +1627,7 @@ class SettingsScreen(
             key.startsWith("dropdown:") -> {
                 val settingId = key.removePrefix("dropdown:")
                 val def = registry.getSetting(settingId) ?: return false
+                if (checkStrikeThroughAndNotify(settingId)) return true
                 synchronized(layoutLock) {
                     val rowSnap = renderSnapshot.rows.firstOrNull { it.definition.id == settingId } ?: return false
                     val anchorRect = rowSnap.actionButton?.rect ?: rowSnap.rowRect
@@ -1600,6 +1655,7 @@ class SettingsScreen(
             key.startsWith("keybind:") -> {
                 val settingId = key.removePrefix("keybind:")
                 val def = registry.getSetting(settingId) ?: return false
+                if (checkStrikeThroughAndNotify(settingId)) return true
                 val hwPresent = def.keybindDevice?.let { settingsUiController.hardwarePresence.isPresent(it) } ?: true
                 onInputRequest?.invoke(
                     SettingsInputRequest.KeybindCapture(
@@ -1615,6 +1671,7 @@ class SettingsScreen(
             key.startsWith("textfield:") -> {
                 val settingId = key.removePrefix("textfield:")
                 val def = registry.getSetting(settingId) ?: return false
+                if (checkStrikeThroughAndNotify(settingId)) return true
                 if (!def.isTextFieldAllowed) return false
                 onInputRequest?.invoke(
                     SettingsInputRequest.TextValue(
@@ -1628,6 +1685,7 @@ class SettingsScreen(
             key.startsWith("colorpicker:") -> {
                 val settingId = key.removePrefix("colorpicker:")
                 val def = registry.getSetting(settingId) ?: return false
+                if (checkStrikeThroughAndNotify(settingId)) return true
                 onInputRequest?.invoke(
                     SettingsInputRequest.ColorPicker(
                         settingId = def.id,
@@ -1641,6 +1699,7 @@ class SettingsScreen(
             key.startsWith("control:") -> {
                 val settingId = key.removePrefix("control:")
                 val def = registry.getSetting(settingId) ?: return false
+                if (checkStrikeThroughAndNotify(settingId)) return true
                 when (def.controlType) {
                     SettingControlType.TOGGLE -> {
                         registry.toggleValue(settingId)
@@ -1790,6 +1849,78 @@ class SettingsScreen(
         }
     }
 
+    /**
+     * Resolves the explanatory toast if a TDD-035d SIMD toggle is currently locked/strikethrough,
+     * or returns `null` when it is interactive.
+     */
+    fun resolveSimdLockReason(settingId: String): com.nitrous.tessellate.settings.ui.SettingsToast? {
+        if (settingId == com.nitrous.tessellate.simd.SimdDispatcher.MASTER_SETTING_ID) {
+            val anyCompiled = com.nitrous.tessellate.simd.SimdDispatcher.isAnyKernelCompiledIn()
+            val anySupported = com.nitrous.tessellate.simd.SimdDispatcher.isAnyKernelSupported()
+            if (!anyCompiled) {
+                return com.nitrous.tessellate.settings.ui.SettingsToastCatalog.simdUnavailable(
+                    compiledIn = false,
+                    deviceSupports = false,
+                    cpuRequirement = "arm64-neon"
+                )
+            }
+            if (!anySupported) {
+                return com.nitrous.tessellate.settings.ui.SettingsToastCatalog.simdUnavailable(
+                    compiledIn = true,
+                    deviceSupports = false,
+                    cpuRequirement = "arm64-neon"
+                )
+            }
+            return null
+        }
+        val simdPath = com.nitrous.tessellate.simd.SimdPath.entries.firstOrNull { it.settingId == settingId }
+            ?: return null
+        val cap = (com.nitrous.tessellate.simd.SimdDispatcher.getCapability(simdPath) as com.nitrous.tessellate.api.QueryResult.Ok).value
+        if (!cap.compiledIn || !cap.deviceSupports) {
+            return com.nitrous.tessellate.settings.ui.SettingsToastCatalog.simdUnavailable(
+                compiledIn = cap.compiledIn,
+                deviceSupports = cap.deviceSupports,
+                cpuRequirement = cap.cpuRequirement
+            )
+        }
+        if (!engine.currentSettings.enableSimd) {
+            return com.nitrous.tessellate.settings.ui.SettingsToastCatalog.SIMD_MASTER_OFF
+        }
+        return null
+    }
+
+    /**
+     * Checks both mod-authored strike-through rules (with parent tab/section inheritance) and
+     * TDD-035d SIMD hardware locks. Emits the explanatory toast and returns `true` when blocked.
+     */
+    private fun checkStrikeThroughAndNotify(settingId: String): Boolean {
+        val lockToast = resolveSimdLockReason(settingId)
+        if (lockToast != null) {
+            settingsUiController.showToast(lockToast)
+            synchronized(layoutLock) {
+                statusBannerText = "${lockToast.title}: ${lockToast.body}"
+                rebuildLayoutLocked()
+            }
+            return true
+        }
+        val def = engine.settingsRegistry.getSetting(settingId) ?: return false
+        val cat = engine.settingsRegistry.getCategory(def.categoryId)
+        val tabId = resolveTabForCategory(cat)?.wireId
+        val strike = settingsUiController.strikeThroughManager.getEffectiveStrike(
+            tabId = tabId,
+            sectionId = def.categoryId,
+            settingId = def.id
+        )
+        if (!strike.isStruck) return false
+        val toast = strike.toToast(def.label)
+        settingsUiController.showToast(toast)
+        synchronized(layoutLock) {
+            statusBannerText = "${toast.title}: ${toast.body}"
+            rebuildLayoutLocked()
+        }
+        return true
+    }
+
     private fun stepSlider(settingId: String, direction: Int) {
         val def = engine.settingsRegistry.getSetting(settingId) ?: return
         val min = def.min ?: 0.0
@@ -1827,6 +1958,9 @@ class SettingsScreen(
                             !it.sliderTrackRect.isEmpty &&
                             it.sliderTrackRect.contains(x, y)
                     } ?: return@synchronized null
+                    if (checkStrikeThroughAndNotify(hitRow.definition.id)) {
+                        return@synchronized null
+                    }
                     activeSliderSettingId = hitRow.definition.id
                     if (hitRow.definition.controlType == SettingControlType.VARIANCE) {
                         val mid = (hitRow.sliderFraction + hitRow.varianceMaxFraction) * 0.5f
@@ -1937,22 +2071,24 @@ class SettingsScreen(
             fontRenderer = fontRenderer
         )
 
-        // Screen header
-        fontRenderer.drawTextCentered(
-            shader = shader,
-            orthoMatrix = orthoMatrix,
-            quadVaoId = quadVaoId,
-            text = snap.headerTitle,
-            centerX = snap.titleCenterX,
-            centerY = snap.titleCenterY,
-            scale = snap.titleScale,
-            r = settingsTheme.textPrimary.r,
-            g = settingsTheme.textPrimary.g,
-            b = settingsTheme.textPrimary.b,
-            a = settingsTheme.textPrimary.a
-        )
+        // Optional compact header only on Debug Options (RSO has no oversized SETTINGS title)
+        if (snap.headerTitle.isNotEmpty()) {
+            fontRenderer.drawTextCentered(
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                text = snap.headerTitle,
+                centerX = snap.titleCenterX,
+                centerY = snap.titleCenterY,
+                scale = 1,
+                r = settingsTheme.textSecondary.r,
+                g = settingsTheme.textSecondary.g,
+                b = settingsTheme.textSecondary.b,
+                a = settingsTheme.textSecondary.a
+            )
+        }
 
-        // Top Search Bar
+        // Compact Search Bar above frame
         charcoal?.renderSearchBar(
             rect = snap.searchBarRect,
             clearRect = snap.searchClearRect,
@@ -1965,23 +2101,25 @@ class SettingsScreen(
             fontRenderer = fontRenderer
         )
 
-        // Left Rail Tab entries
+        // Left Rail Tab entries (19px visual height inside 48dp touch bounds; hover != focus!)
         val railRect = uiSnap.partition.railRect
         if (!uiSnap.partition.isRailCollapsed && charcoal != null) {
             for ((entry, tabBtn) in snap.tabEntriesWithButtons) {
                 if (entry.bounds.bottom <= railRect.y || entry.bounds.y >= railRect.bottom) continue
+                val clippedY = maxOf(entry.bounds.y, railRect.y + 2)
+                val clippedH = (minOf(entry.bounds.bottom, railRect.bottom - 2) - clippedY).coerceAtLeast(0)
+                val visualTabRect = CharcoalSettingsRenderer.centerVisualVertically(
+                    Dim2i(entry.bounds.x + 2, clippedY, (entry.bounds.width - 4).coerceAtLeast(1), clippedH),
+                    CharcoalSettingsRenderer.VISUAL_TAB_HEIGHT
+                )
                 charcoal.renderTabEntry(
                     label = entry.label,
-                    rect = Dim2i(
-                        entry.bounds.x + 6,
-                        maxOf(entry.bounds.y, railRect.y + 4),
-                        (entry.bounds.width - 12).coerceAtLeast(1),
-                        (minOf(entry.bounds.bottom, railRect.bottom - 4) - maxOf(entry.bounds.y, railRect.y + 4)).coerceAtLeast(0)
-                    ),
+                    rect = visualTabRect,
                     isSelected = entry.isSelected,
                     isLocked = entry.isLocked,
                     isStrikethrough = entry.isStrikethrough,
-                    isFocused = tabBtn.isHovered,
+                    isHovered = tabBtn.isHovered,
+                    isFocused = false,
                     theme = settingsTheme,
                     shader = shader,
                     orthoMatrix = orthoMatrix,
@@ -2042,6 +2180,7 @@ class SettingsScreen(
                 val labelText = CharcoalSettingsRenderer.clipTextToWidth(fontRenderer, def.label, maxLabelW, bFontScale)
                 val labelX = vb.x + 16f
                 val labelY = vb.centerY - fontRenderer.measureHeight(bFontScale) * 0.5f
+                val labelColor = if (row.isLocked) settingsTheme.textDisabled else settingsTheme.textPrimary
                 fontRenderer.drawText(
                     shader = shader,
                     orthoMatrix = orthoMatrix,
@@ -2050,11 +2189,15 @@ class SettingsScreen(
                     x = labelX,
                     y = labelY,
                     scale = bFontScale,
-                    r = settingsTheme.textPrimary.r,
-                    g = settingsTheme.textPrimary.g,
-                    b = settingsTheme.textPrimary.b,
-                    a = settingsTheme.textPrimary.a
+                    r = labelColor.r,
+                    g = labelColor.g,
+                    b = labelColor.b,
+                    a = labelColor.a
                 )
+                if (row.isStrikethrough && charcoal != null) {
+                    val strikeW = fontRenderer.measureWidth(labelText, bFontScale).toInt().coerceAtLeast(16)
+                    charcoal.drawFill(Dim2i(labelX.toInt(), vb.centerY, strikeW, 1), settingsTheme.textDisabled)
+                }
             }
 
             if (charcoal == null) {
@@ -2069,16 +2212,16 @@ class SettingsScreen(
             when (def.controlType) {
                 SettingControlType.SLIDER -> {
                     row.minusButton?.let { btn ->
-                        charcoal.renderCharcoalButton(
+                        charcoal.renderSubtleGlyphButton(
                             rect = rectToDim(btn.rect),
-                            label = btn.label,
+                            glyph = btn.label,
                             isHovered = btn.isHovered,
+                            isFocused = false,
                             theme = settingsTheme,
                             shader = shader,
                             orthoMatrix = orthoMatrix,
                             quadVaoId = quadVaoId,
-                            fontRenderer = fontRenderer,
-                            fontScale = bFontScale
+                            fontRenderer = fontRenderer
                         )
                     }
                     charcoal.renderSliderTrack(
@@ -2090,32 +2233,32 @@ class SettingsScreen(
                         orthoMatrix = orthoMatrix,
                         quadVaoId = quadVaoId,
                         fontRenderer = fontRenderer,
-                        fontScale = bFontScale
+                        fontScale = 1
                     )
                     row.valueEditButton?.let { btn ->
-                        charcoal.renderCharcoalButton(
+                        charcoal.renderSubtleGlyphButton(
                             rect = rectToDim(btn.rect),
-                            label = btn.label,
+                            glyph = btn.label,
                             isHovered = btn.isHovered,
+                            isFocused = false,
                             theme = settingsTheme,
                             shader = shader,
                             orthoMatrix = orthoMatrix,
                             quadVaoId = quadVaoId,
-                            fontRenderer = fontRenderer,
-                            fontScale = (bFontScale - 1).coerceAtLeast(1)
+                            fontRenderer = fontRenderer
                         )
                     }
                     row.plusButton?.let { btn ->
-                        charcoal.renderCharcoalButton(
+                        charcoal.renderSubtleGlyphButton(
                             rect = rectToDim(btn.rect),
-                            label = btn.label,
+                            glyph = btn.label,
                             isHovered = btn.isHovered,
+                            isFocused = false,
                             theme = settingsTheme,
                             shader = shader,
                             orthoMatrix = orthoMatrix,
                             quadVaoId = quadVaoId,
-                            fontRenderer = fontRenderer,
-                            fontScale = bFontScale
+                            fontRenderer = fontRenderer
                         )
                     }
                 }
@@ -2167,6 +2310,7 @@ class SettingsScreen(
                             rect = rectToDim(btn.rect),
                             enabled = row.toggleState,
                             isHovered = btn.isHovered,
+                            isLocked = row.isLocked,
                             theme = settingsTheme,
                             shader = shader,
                             orthoMatrix = orthoMatrix,
@@ -2279,13 +2423,10 @@ class SettingsScreen(
             )
         }
 
-        // Confirmation dialog / Mod permission prompt / Status banner
+        // Confirmation dialog / Status banner
         val confirmMsg = snap.confirmMessage
         val confirmAccept = snap.confirmAcceptButton
         val confirmCancel = snap.confirmCancelButton
-        val permSummary = snap.permSummary
-        val permApprove = snap.permApproveButton
-        val permDeny = snap.permDenyButton
         val banner = snap.statusBannerText
 
         if (confirmMsg != null && confirmAccept != null && confirmCancel != null) {
@@ -2295,40 +2436,19 @@ class SettingsScreen(
                 quadVaoId = quadVaoId,
                 text = confirmMsg,
                 centerX = snap.titleCenterX,
-                centerY = confirmAccept.rect.top - 16f,
-                scale = 2,
+                centerY = confirmAccept.rect.top - 12f,
+                scale = 1,
                 r = settingsTheme.warning.r,
                 g = settingsTheme.warning.g,
                 b = settingsTheme.warning.b,
                 a = 1f
             )
             if (charcoal != null) {
-                charcoal.renderCharcoalButton(rectToDim(confirmAccept.rect), confirmAccept.label, accentFill = true, theme = settingsTheme, shader = shader, orthoMatrix = orthoMatrix, quadVaoId = quadVaoId, fontRenderer = fontRenderer)
-                charcoal.renderCharcoalButton(rectToDim(confirmCancel.rect), confirmCancel.label, theme = settingsTheme, shader = shader, orthoMatrix = orthoMatrix, quadVaoId = quadVaoId, fontRenderer = fontRenderer)
+                charcoal.renderCharcoalButton(CharcoalSettingsRenderer.centerVisualVertically(rectToDim(confirmAccept.rect), 24), confirmAccept.label, accentFill = true, theme = settingsTheme, shader = shader, orthoMatrix = orthoMatrix, quadVaoId = quadVaoId, fontRenderer = fontRenderer, fontScale = 1)
+                charcoal.renderCharcoalButton(CharcoalSettingsRenderer.centerVisualVertically(rectToDim(confirmCancel.rect), 24), confirmCancel.label, drawPermanentBorder = true, theme = settingsTheme, shader = shader, orthoMatrix = orthoMatrix, quadVaoId = quadVaoId, fontRenderer = fontRenderer, fontScale = 1)
             } else {
                 drawButtonFn(confirmAccept, bFontScale)
                 drawButtonFn(confirmCancel, bFontScale)
-            }
-        } else if (permSummary != null && permApprove != null && permDeny != null) {
-            fontRenderer.drawTextCentered(
-                shader = shader,
-                orthoMatrix = orthoMatrix,
-                quadVaoId = quadVaoId,
-                text = permSummary,
-                centerX = snap.titleCenterX,
-                centerY = permApprove.rect.top - 16f,
-                scale = 2,
-                r = settingsTheme.warning.r,
-                g = settingsTheme.warning.g,
-                b = settingsTheme.warning.b,
-                a = 1f
-            )
-            if (charcoal != null) {
-                charcoal.renderCharcoalButton(rectToDim(permApprove.rect), permApprove.label, accentFill = true, theme = settingsTheme, shader = shader, orthoMatrix = orthoMatrix, quadVaoId = quadVaoId, fontRenderer = fontRenderer)
-                charcoal.renderCharcoalButton(rectToDim(permDeny.rect), permDeny.label, theme = settingsTheme, shader = shader, orthoMatrix = orthoMatrix, quadVaoId = quadVaoId, fontRenderer = fontRenderer)
-            } else {
-                drawButtonFn(permApprove, bFontScale)
-                drawButtonFn(permDeny, bFontScale)
             }
         } else if (!banner.isNullOrBlank()) {
             val isRestartNotice = snap.restartBannerText != null && banner.contains(ModRegistry.RESTART_REQUIRED_BANNER)
@@ -2336,10 +2456,10 @@ class SettingsScreen(
                 shader = shader,
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
-                text = banner.take(64),
+                text = banner.take(72),
                 centerX = snap.titleCenterX,
-                centerY = snap.backButton.rect.top - 16f,
-                scale = 2,
+                centerY = snap.backButton.rect.top - 12f,
+                scale = 1,
                 r = if (isRestartNotice) settingsTheme.warning.r else settingsTheme.accent.r,
                 g = if (isRestartNotice) settingsTheme.warning.g else settingsTheme.accent.g,
                 b = if (isRestartNotice) settingsTheme.warning.b else settingsTheme.accent.b,
@@ -2347,10 +2467,33 @@ class SettingsScreen(
             )
         }
 
-        // Charcoal Back button (never green UI_GUI_WIDGETS)
+        // RSO bottom bar: Apply / Undo / Close (24px compact visual buttons inside 48dp hitboxes)
         if (charcoal != null) {
             charcoal.renderCharcoalButton(
-                rect = rectToDim(snap.backButton.rect),
+                rect = CharcoalSettingsRenderer.centerVisualVertically(rectToDim(snap.applyButton.rect), 24),
+                label = snap.applyButton.label,
+                isHovered = snap.applyButton.isHovered,
+                accentFill = true,
+                theme = settingsTheme,
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                fontRenderer = fontRenderer,
+                fontScale = 1
+            )
+            charcoal.renderCharcoalButton(
+                rect = CharcoalSettingsRenderer.centerVisualVertically(rectToDim(snap.undoButton.rect), 24),
+                label = snap.undoButton.label,
+                isHovered = snap.undoButton.isHovered,
+                theme = settingsTheme,
+                shader = shader,
+                orthoMatrix = orthoMatrix,
+                quadVaoId = quadVaoId,
+                fontRenderer = fontRenderer,
+                fontScale = 1
+            )
+            charcoal.renderCharcoalButton(
+                rect = CharcoalSettingsRenderer.centerVisualVertically(rectToDim(snap.backButton.rect), 24),
                 label = snap.backButton.label,
                 isHovered = snap.backButton.isHovered,
                 theme = settingsTheme,
@@ -2358,15 +2501,17 @@ class SettingsScreen(
                 orthoMatrix = orthoMatrix,
                 quadVaoId = quadVaoId,
                 fontRenderer = fontRenderer,
-                fontScale = bFontScale
+                fontScale = 1
             )
         } else {
+            drawButtonFn(snap.applyButton, bFontScale)
+            drawButtonFn(snap.undoButton, bFontScale)
             drawButtonFn(snap.backButton, bFontScale)
         }
 
-        // Active TDD-034.5 Toast overlay
+        // Fallback inline toast only when root SlidingToastOverlayController is not attached
         val activeToast = settingsUiController.activeToast
-        if (charcoal != null && activeToast != null) {
+        if (charcoal != null && activeToast != null && onSlidingToastEnqueued == null) {
             charcoal.renderToast(
                 toast = activeToast,
                 frame = snap.frameBounds,

@@ -12,10 +12,10 @@ import com.nitrous.tessellate.core.TessellateEngine
 import com.nitrous.tessellate.math.Matrix4
 import com.nitrous.tessellate.graphics.Shader
 import com.nitrous.tessellate.item.ItemStack
-import com.nitrous.tessellate.modding.ModApprovalStatus
-import com.nitrous.tessellate.modding.ModCodeInspector
-import com.nitrous.tessellate.modding.ModPermissions
-import com.nitrous.tessellate.modding.PermissionsYmlParser
+import com.nitrous.tessellate.api.ApiResultCode
+import com.nitrous.tessellate.api.SettingsCode
+import com.nitrous.tessellate.modding.ModCapabilities
+import com.nitrous.tessellate.modding.ModManifestPermissions
 import com.nitrous.tessellate.registry.AndroidRegistryBootstrap
 import com.nitrous.tessellate.save.WorldSaveManager
 import com.nitrous.tessellate.settings.GameSettings
@@ -25,6 +25,7 @@ import com.nitrous.tessellate.settings.SettingControlType
 import com.nitrous.tessellate.settings.SettingDefinition
 import com.nitrous.tessellate.settings.SettingScreenTarget
 import com.nitrous.tessellate.settings.SettingsManager
+import com.nitrous.tessellate.settings.SettingsTabId
 import com.nitrous.tessellate.settings.VanillaSettingsRegistrar
 import com.nitrous.tessellate.ui.BitmapFontRenderer
 import com.nitrous.tessellate.world.BlockPos
@@ -254,7 +255,7 @@ class Tdd016SettingsAndModdingTest {
             assertTrue(engine.settingsRegistry.setValue("tessellate:fov", 100.0).isValid)
             assertTrue(engine.settingsRegistry.setValue("tessellate:render_distance", 8).isValid)
             assertTrue(engine.settingsRegistry.setValue("tessellate:invert_y", true).isValid)
-            assertTrue(engine.settingsRegistry.setValue("tessellate:enable_debug_options", true).isValid)
+            assertTrue(engine.settingsRegistry.setValue("tessellate:misc_show_debug_tab", true).isValid)
             assertEquals(100f, engine.camera.fovDegrees, 1e-4f)
 
             engine.openSettingsFrom(AppState.MENU)
@@ -271,7 +272,7 @@ class Tdd016SettingsAndModdingTest {
             assertEquals(defaults.fov, engine.camera.fovDegrees, 1e-4f)
             assertEquals(defaults.renderDistance, engine.currentSettings.renderDistance)
             assertEquals(defaults.invertYAxis, engine.currentSettings.invertYAxis)
-            assertEquals(defaults.enableDebugOptions, engine.currentSettings.enableDebugOptions)
+            assertEquals(defaults.showDebugTab, engine.currentSettings.showDebugTab)
         } finally {
             engine.worldScene.destroySession()
         }
@@ -287,23 +288,24 @@ class Tdd016SettingsAndModdingTest {
         awaitJob(engine.initialSettingsLoadJob)
         engine.onSurfaceChanged(1920, 1080)
         try {
-            // Acceptance 7: Hidden when disabled & direct navigation guarded
+            // Acceptance 7: Hidden when disabled, old button removed, & direct navigation guarded
             engine.openSettingsFrom(AppState.MENU)
             val screen = engine.uiRenderer.settingsScreen
             screen.selectCategory(VanillaSettingsRegistrar.CAT_GENERAL)
             assertFalse(screen.getVisibleRows().any { it.definition.id == "tessellate:open_debug_options" })
+            assertFalse(screen.getVisibleRows().any { it.definition.id == "tessellate:enable_debug_options" })
             engine.setAppState(AppState.DEBUG_OPTIONS)
             assertEquals(AppState.SETTINGS, engine.currentAppState)
 
-            // Acceptance 8: Toggle Enable Debug Options ON -> Debug Options button appears & navigates
-            val enableRow = screen.getVisibleRows().first { it.definition.id == "tessellate:enable_debug_options" }
+            // Acceptance 8: Toggle Show Debug tab ON in Miscellaneous -> dynamic Debug tab appears & navigates
+            assertTrue(screen.handleDynamicActionKey("tab:miscellaneous"))
+            val enableRow = screen.getVisibleRows().first { it.definition.id == "tessellate:misc_show_debug_tab" }
             tapButton(engine, enableRow.actionButton!!.rect.centerX(), enableRow.actionButton!!.rect.centerY(), SystemClock.uptimeMillis())
-            assertTrue(engine.currentSettings.enableDebugOptions)
+            assertTrue(engine.currentSettings.showDebugTab)
+            assertTrue(screen.settingsUiController.getVisibleTabs().any { it.tabId == SettingsTabId.DEBUG })
 
-            val openDebugRow = screen.getVisibleRows().firstOrNull { it.definition.id == "tessellate:open_debug_options" }
-            assertNotNull("Enabling Debug Options must reveal the Debug Options button", openDebugRow)
-            tapButton(engine, openDebugRow!!.actionButton!!.rect.centerX(), openDebugRow.actionButton!!.rect.centerY(), SystemClock.uptimeMillis() + 100)
-            assertEquals(AppState.DEBUG_OPTIONS, engine.currentAppState)
+            assertTrue(screen.handleDynamicActionKey("tab:debug"))
+            assertEquals(SettingsTabId.DEBUG, screen.settingsUiController.activeTab)
 
             // Acceptance 9: Toggle Show Debug HUD OFF/ON
             val debugHudRow = screen.getVisibleRows().first { it.definition.id == "tessellate:debug_hud" }
@@ -317,9 +319,9 @@ class Tdd016SettingsAndModdingTest {
             tapButton(engine, hitboxRow.actionButton!!.rect.centerX(), hitboxRow.actionButton!!.rect.centerY(), SystemClock.uptimeMillis() + 300)
             assertTrue(engine.worldScene.worldRenderer.showHitboxes)
 
-            // Back returns from DEBUG_OPTIONS -> SETTINGS
+            // Back returns from SETTINGS -> MENU
             tapButton(engine, screen.backButton.rect.centerX(), screen.backButton.rect.centerY(), SystemClock.uptimeMillis() + 400)
-            assertEquals(AppState.SETTINGS, engine.currentAppState)
+            assertEquals(AppState.MENU, engine.currentAppState)
         } finally {
             engine.worldScene.destroySession()
         }
@@ -332,7 +334,7 @@ class Tdd016SettingsAndModdingTest {
         engine.onSurfaceChanged(1920, 1080)
         try {
             engine.startWorldSession(WorldSession("CheatWorld", GameMode.SURVIVAL, WorldType.FLAT, 7L))
-            engine.settingsRegistry.setValue("tessellate:enable_debug_options", true)
+            engine.settingsRegistry.setValue("tessellate:misc_show_debug_tab", true)
             engine.setAppState(AppState.DEBUG_OPTIONS)
 
             val screen = engine.uiRenderer.settingsScreen
@@ -384,7 +386,7 @@ class Tdd016SettingsAndModdingTest {
         try {
             engine.startWorldSession(WorldSession("DebugActionsWorld", GameMode.SURVIVAL, WorldType.FLAT, 123L))
             val player = engine.worldScene.player
-            engine.settingsRegistry.setValue("tessellate:enable_debug_options", true)
+            engine.settingsRegistry.setValue("tessellate:misc_show_debug_tab", true)
             engine.setAppState(AppState.DEBUG_OPTIONS)
 
             val screen = engine.uiRenderer.settingsScreen
@@ -452,93 +454,53 @@ class Tdd016SettingsAndModdingTest {
     // =========================================================================
 
     @Test
-    fun `acceptance 16-18 Lua mods register categories, custom references, and callback settings rendered in UI`() {
+    fun `acceptance 16-18 Lua mods register sections and closed 034_5 settings rendered in UI`() {
         val engine = TessellateEngine(context)
         awaitJob(engine.initialSettingsLoadJob)
         engine.onSurfaceChanged(1920, 1080)
         try {
             val lua = """
-                Weather = { intensity = 50, mode = "rain", enabled = true, strikes = 0 }
+                local secRes = settings.registerSection('{"id":"weather","name":"Weather Mod","order":50,"settings":[{"id":"weather_intensity","type":"slider","label":"Weather Intensity","min":0,"max":100,"step":5,"default":50},{"id":"weather_mode","type":"cycling","label":"Weather Mode","default":"rain","options":[{"value":"clear","label":"Clear"},{"value":"rain","label":"Rain"},{"value":"storm","label":"Storm"}]}]}')
+                assert(secRes.ok, secRes.detail or "registerSection failed")
 
-                Settings.registerCategory("example:weather", { label = "Weather Mod", order = 50 })
-
-                Settings.register("example:weather_intensity", {
-                    type = "slider",
-                    label = "Weather Intensity",
-                    category = "example:weather",
-                    min = 0,
-                    max = 100,
-                    step = 5,
-                    default = 50,
-                    get = function()
-                        return Weather.intensity
-                    end,
-                    set = function(value)
-                        Weather.intensity = value
-                    end
-                })
-
-                Settings.registerReference("example:weather_mode_ref", {
-                    type = "string",
-                    get = function() return Weather.mode end,
-                    set = function(v) Weather.mode = v end
-                })
-
-                Settings.register("example:weather_mode", {
-                    type = "selector",
-                    label = "Weather Mode",
-                    category = "example:weather",
-                    reference = "example:weather_mode_ref",
-                    default = "rain",
-                    options = {
-                        { value = "clear", label = "Clear" },
-                        { value = "rain", label = "Rain" },
-                        { value = "storm", label = "Storm" }
-                    }
-                })
-
-                Settings.registerReference("example:lightning_action", {
-                    type = "action",
-                    action = function()
-                        Weather.strikes = Weather.strikes + 1
-                        return "Strikes: " .. tostring(Weather.strikes)
-                    end
-                })
-
-                Settings.register("example:trigger_lightning", {
-                    type = "button",
-                    label = "Trigger Lightning",
-                    category = "example:weather",
-                    reference = "example:lightning_action"
-                })
+                local setRes = settings.registerSetting('{"section":"weather","id":"weather_enabled","type":"toggle","label":"Weather Enabled","default":true}')
+                assert(setRes.ok, setRes.detail or "registerSetting failed")
             """.trimIndent()
 
-            val result = engine.luaModRuntime.loadMod("example_weather", lua, displayName = "Weather Mod")
+            val result = engine.luaModRuntime.loadMod(
+                modId = "example_weather",
+                luaSource = lua,
+                displayName = "Weather Mod",
+                manifestPermissions = ModManifestPermissions(
+                    capabilities = setOf(ModCapabilities.SETTINGS_REGISTER_OWN)
+                )
+            )
             assertTrue("Mod load must succeed without errors: ${result.errors}", result.success)
             assertEquals(3, result.registeredSettings.size)
-            assertTrue(engine.settingsRegistry.references.isModReference("example:weather_mode_ref"))
+            assertTrue(engine.settingsRegistry.references.isModReference("example_weather:setting.weather_mode"))
             assertTrue(engine.settingsRegistry.references.isVanillaReference("Camera3D.fov"))
 
             // Interact via SettingsRegistry & UI SettingsScreen
             engine.openSettingsFrom(AppState.MENU)
             val screen = engine.uiRenderer.settingsScreen
-            val weatherCat = screen.getCategoryTabs().firstOrNull { it.id == "example:weather" }
-            assertNotNull("Custom mod category tab must be rendered in UI", weatherCat)
-            screen.selectCategory("example:weather")
+            val weatherCat = screen.getCategoryTabs().firstOrNull { it.id == "example_weather:weather" }
+            assertNotNull("Custom mod section tab must be rendered in UI", weatherCat)
+            screen.selectCategory("example_weather:weather")
 
-            // Adjust slider through registry -> Lua Weather.intensity updates & persists!
-            assertTrue(engine.settingsRegistry.setValue("example:weather_intensity", 85).isValid)
-            assertEquals(85, engine.luaModRuntime.evalInMod("example_weather", "return Weather.intensity").toint())
+            // Adjust slider through registry -> updates value in backing store
+            assertTrue(engine.settingsRegistry.setValue("example_weather:weather_intensity", 85).isValid)
+            assertEquals(85.0, (engine.settingsRegistry.getValue("example_weather:weather_intensity") as Number).toDouble(), 1e-4)
 
-            // Cycle selector through UI button -> Lua Weather.mode updates to "storm"
-            val modeRow = screen.getVisibleRows().first { it.definition.id == "example:weather_mode" }
+            // Cycle cycling control through UI button -> updates to "storm"
+            val modeRow = screen.getVisibleRows().first { it.definition.id == "example_weather:weather_mode" }
             tapButton(engine, modeRow.actionButton!!.rect.centerX(), modeRow.actionButton!!.rect.centerY(), SystemClock.uptimeMillis())
-            assertEquals("storm", engine.luaModRuntime.evalInMod("example_weather", "return Weather.mode").tojstring())
+            assertEquals("storm", engine.settingsRegistry.getValue("example_weather:weather_mode"))
 
-            // Click Lua action button in UI
-            val btnRow = screen.getVisibleRows().first { it.definition.id == "example:trigger_lightning" }
-            tapButton(engine, btnRow.actionButton!!.rect.centerX(), btnRow.actionButton!!.rect.centerY(), SystemClock.uptimeMillis() + 50)
-            assertEquals(1, engine.luaModRuntime.evalInMod("example_weather", "return Weather.strikes").toint())
+            // Toggle registered via registerSetting works in UI
+            val enabledRow = screen.getVisibleRows().first { it.definition.id == "example_weather:weather_enabled" }
+            assertEquals(true, engine.settingsRegistry.getValue("example_weather:weather_enabled"))
+            tapButton(engine, enabledRow.actionButton!!.rect.centerX(), enabledRow.actionButton!!.rect.centerY(), SystemClock.uptimeMillis() + 50)
+            assertEquals(false, engine.settingsRegistry.getValue("example_weather:weather_enabled"))
         } finally {
             engine.worldScene.destroySession()
         }
@@ -578,137 +540,72 @@ class Tdd016SettingsAndModdingTest {
             assertFalse(typeMismatch.isValid)
             assertTrue(typeMismatch.errorMessage!!.contains("incompatible"))
 
-            // Invalid Lua registration inside mod returns actionable error
+            // Invalid slider bounds in lowercase settings.registerSection return SettingsCode.INVALID_SETTING
             val badLua = engine.luaModRuntime.loadMod(
-                "broken_mod",
-                """
-                Settings.register("broken:slider_no_bounds", {
-                    type = "slider",
-                    label = "Bad Slider",
-                    get = function() return 1 end,
-                    set = function(v) end
-                })
-                """.trimIndent()
+                modId = "broken_mod",
+                luaSource = """
+                BadRes = settings.registerSection('{"id":"bad_sec","name":"Bad","settings":[{"id":"slider_no_bounds","type":"slider","label":"Bad Slider"}]}')
+                """.trimIndent(),
+                manifestPermissions = ModManifestPermissions(
+                    capabilities = setOf(ModCapabilities.SETTINGS_REGISTER_OWN)
+                )
             )
-            assertFalse(badLua.success)
-            assertTrue(badLua.errors.any { it.contains("min < max") })
+            assertTrue(badLua.success)
+            assertFalse(engine.luaModRuntime.evalInMod("broken_mod", "return BadRes.ok").toboolean())
+            assertEquals(
+                SettingsCode.INVALID_SETTING.code,
+                engine.luaModRuntime.evalInMod("broken_mod", "return BadRes.code").toint()
+            )
+            assertNull(engine.settingsRegistry.getSetting("broken_mod:slider_no_bounds"))
         } finally {
             engine.worldScene.destroySession()
         }
     }
 
     @Test
-    fun `acceptance 20-21 mod permissions inspect code + permissions yml, block unauthorized calls, and isolate mods`() {
+    fun `acceptance 20-21 legacy capitalized APIs removed, capabilities enforce access, and mods are isolated`() {
         val engine = TessellateEngine(context)
         awaitJob(engine.initialSettingsLoadJob)
         engine.onSurfaceChanged(1920, 1080)
         try {
-            // Code inspector & permissions.yml parser detect declared + undeclared protected APIs & sandbox escapes
-            val parsedYml = PermissionsYmlParser.parse(
-                """
-                mod_id: cheat_helper
-                name: Cheat Helper
-                permissions:
-                  - player.cheats
-                """.trimIndent()
-            )
-            assertEquals("Cheat Helper", parsedYml.displayName)
-            assertEquals(setOf(ModPermissions.PLAYER_CHEATS), parsedYml.permissions)
-
-            val modSource = """
-                Helper = { flyAttempts = 0, cmdError = "", overwriteError = "" }
-                function Helper.tryFly()
-                    Player.setFlying(true)
-                end
-                function Helper.tryUndeclaredCommand()
-                    local ok, err = pcall(function() Commands.execute("/clear") end)
-                    if not ok then Helper.cmdError = tostring(err) end
-                end
-                function Helper.tryOverwriteVanilla()
-                    local ok, err = pcall(function()
-                        Settings.registerReference("tessellate:fov", { type = "number", value = 90 })
-                    end)
-                    if not ok then Helper.overwriteError = tostring(err) end
-                end
-                Helper.tryOverwriteVanilla()
-            """.trimIndent()
-
-            val inspection = ModCodeInspector.inspect(modSource)
-            assertTrue(inspection.detectedPermissions.contains(ModPermissions.PLAYER_CHEATS))
-            assertTrue(inspection.detectedPermissions.contains(ModPermissions.COMMANDS_EXECUTE))
-
-            val loadRes = engine.luaModRuntime.loadMod(
-                modId = "cheat_helper",
-                luaSource = modSource,
-                permissionsYml = """
-                    name: Cheat Helper
-                    permissions:
-                      - player.cheats
-                """.trimIndent(),
-                autoApproveDeclared = false
-            )
-            val record = loadRes.permissionRecord
-            assertEquals(ModApprovalStatus.PENDING_USER_APPROVAL, record.status)
-            assertTrue(record.missingDeclaredPermissions.contains(ModPermissions.COMMANDS_EXECUTE))
-            assertFalse(engine.luaModRuntime.evalInMod("cheat_helper", "return Helper.overwriteError").tojstring().isBlank())
-
-            // Before user approval: calling Player.setFlying throws SecurityException
-            assertFalse(engine.worldScene.player.isFlying)
-            val deniedCall = runCatching { engine.luaModRuntime.evalInMod("cheat_helper", "Helper.tryFly()") }
-            assertTrue("Protected API must fail before user approval", deniedCall.isFailure)
-            assertFalse(engine.worldScene.player.isFlying)
-
-            // Verify user prompt appears in SettingsScreen & user approving via UI grants declared permissions
-            engine.openSettingsFrom(AppState.MENU)
-            val pending = engine.luaModRuntime.permissionManager.getPendingApprovalRecords()
-            assertEquals(1, pending.size)
-            assertTrue(engine.uiRenderer.settingsScreen.handleDynamicActionKey("perm_approve"))
-
-            // Now declared permission player.cheats succeeds, while undeclared commands.execute STILL fails!
-            engine.luaModRuntime.evalInMod("cheat_helper", "Helper.tryFly()")
-            assertTrue("Approved declared permission must allow Player.setFlying", engine.worldScene.player.isFlying)
-            engine.luaModRuntime.evalInMod("cheat_helper", "Helper.tryUndeclaredCommand()")
-            val cmdErr = engine.luaModRuntime.evalInMod("cheat_helper", "return Helper.cmdError").tojstring()
-            assertTrue("Undeclared permission must stay denied even after approving declared ones", cmdErr.contains("Permission denied"))
-
-            // Acceptance 21: Load second isolated mod -> no permission leakage & no cross-mod setting overwrites
+            // Load mod with ONLY settings.register.own (no settings.register.vanilla, no settings.modify)
             val modB = engine.luaModRuntime.loadMod(
                 modId = "mod_b",
                 luaSource = """
-                    ModB = { flyErr = "", overwriteSettingErr = "" }
-                    local ok1, e1 = pcall(function() Player.setFlying(false) end)
-                    if not ok1 then ModB.flyErr = tostring(e1) end
-                    local ok2, e2 = pcall(function() Settings.set("tessellate:fov", 77) end)
-                    if not ok2 then ModB.overwriteSettingErr = tostring(e2) end
-
-                    Settings.register("shared:opt", {
-                        type = "toggle",
-                        label = "Mod B Opt",
-                        default = true,
-                        get = function() return true end,
-                        set = function(v) end
-                    })
+                    LegacyCheck = (Settings == nil and Commands == nil and Player == nil and World == nil and Renderer == nil and System == nil)
+                    VanillaRes = settings.registerSection('{"tab":"graphics","id":"van_sec","name":"Nope","settings":[]}')
+                    OwnRes = settings.registerSection('{"id":"own_sec","name":"Mod B","settings":[{"id":"opt","type":"toggle","label":"Mod B Opt","default":true}]}')
+                    local okSet, errSet = pcall(function() settings.set("tessellate:fov", 77) end)
+                    ModifyOk = okSet
+                    ModifyErr = tostring(errSet or "")
                 """.trimIndent(),
-                autoApproveDeclared = true
+                manifestPermissions = ModManifestPermissions(
+                    capabilities = setOf(ModCapabilities.SETTINGS_REGISTER_OWN)
+                )
             )
             assertTrue(modB.success)
-            assertTrue(engine.luaModRuntime.evalInMod("mod_b", "return ModB.flyErr").tojstring().contains("Permission denied"))
-            assertTrue(engine.luaModRuntime.evalInMod("mod_b", "return ModB.overwriteSettingErr").tojstring().contains("Permission denied"))
+            assertTrue("Capitalized legacy globals must be nil", engine.luaModRuntime.evalInMod("mod_b", "return LegacyCheck").toboolean())
+            assertEquals(ApiResultCode.NO_PERMISSION.code, engine.luaModRuntime.evalInMod("mod_b", "return VanillaRes.code").toint())
+            assertTrue(engine.luaModRuntime.evalInMod("mod_b", "return OwnRes.ok").toboolean())
+            assertFalse(engine.luaModRuntime.evalInMod("mod_b", "return ModifyOk").toboolean())
+            assertTrue(engine.luaModRuntime.evalInMod("mod_b", "return ModifyErr").tojstring().contains("Permission Denied"))
 
+            // Acceptance 21: Mod C cannot register into Mod B's section or island
             val modC = engine.luaModRuntime.loadMod(
                 modId = "mod_c",
                 luaSource = """
-                    Settings.register("shared:opt", {
-                        type = "toggle",
-                        label = "Mod C Hijack",
-                        default = false,
-                        get = function() return false end,
-                        set = function(v) end
-                    })
-                """.trimIndent()
+                    HijackSec = settings.registerSetting('{"section":"mod_b:own_sec","id":"hijack","type":"toggle","label":"Hijack","default":false}')
+                    HijackIsland = settings.registerSection('{"island":"mod_b","id":"sneaky","name":"Sneaky","settings":[]}')
+                """.trimIndent(),
+                manifestPermissions = ModManifestPermissions(
+                    capabilities = setOf(ModCapabilities.SETTINGS_REGISTER_OWN)
+                )
             )
-            assertFalse("Mod C must not overwrite setting 'shared:opt' owned by Mod B", modC.success)
-            assertEquals("Mod B Opt", engine.settingsRegistry.getSetting("shared:opt")?.label)
+            assertTrue(modC.success)
+            assertEquals(SettingsCode.OWNER_MISMATCH.code, engine.luaModRuntime.evalInMod("mod_c", "return HijackSec.code").toint())
+            assertEquals(SettingsCode.OWNER_MISMATCH.code, engine.luaModRuntime.evalInMod("mod_c", "return HijackIsland.code").toint())
+            assertEquals("Mod B Opt", engine.settingsRegistry.getSetting("mod_b:opt")?.label)
+            assertNull(engine.settingsRegistry.getSetting("mod_c:hijack"))
 
             // Sandbox check: luajava and dofile are stripped
             assertTrue(engine.luaModRuntime.evalInMod("mod_b", "return luajava == nil and dofile == nil and loadfile == nil").toboolean())
@@ -793,7 +690,7 @@ class Tdd016SettingsAndModdingTest {
             assertFalse("NanoTime Profiler must default to OFF", engine.currentSettings.enableNanoTimeProfiler)
             assertFalse(engine.worldScene.profiler.enabled)
 
-            engine.settingsRegistry.setValue("tessellate:enable_debug_options", true)
+            engine.settingsRegistry.setValue("tessellate:misc_show_debug_tab", true)
             engine.setAppState(AppState.DEBUG_OPTIONS)
             val screen = engine.uiRenderer.settingsScreen
             screen.selectCategory(VanillaSettingsRegistrar.CAT_DEBUG_RENDERING)
@@ -982,7 +879,7 @@ class Tdd016SettingsAndModdingTest {
                 engine.settingsRegistry.setValue("tessellate:fov", 35.0 + (i % 15) * 5.0, persist = true)
                 engine.settingsRegistry.setValue("tessellate:ui_scale", if (i % 2 == 0) 0.8 else 1.2, persist = true)
                 engine.settingsRegistry.toggleValue("tessellate:view_bobbing")
-                engine.settingsRegistry.toggleValue("tessellate:enable_debug_options")
+                engine.settingsRegistry.toggleValue("tessellate:misc_show_debug_tab")
                 engine.settingsRegistry.setValue("tessellate:render_distance", 2 + (i % 5), persist = true)
                 screen.triggerButtonSetting(
                     engine.settingsRegistry.getSetting("tessellate:clear_cache")!!

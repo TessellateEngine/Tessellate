@@ -19,6 +19,7 @@ object VanillaSettingsRegistrar {
     const val CAT_CONTROLS_MOUSE = "controls_mouse"
     const val CAT_CONTROLS_CONTROLLER = "controls_controller"
     const val CAT_CULLING = "culling"
+    const val CAT_AUDIO = "audio"
     const val CAT_GENERAL = "general"
     const val CAT_EXPERIMENTS = "experiments"
     const val CAT_DEBUG_RENDERING = "debug_rendering"
@@ -104,6 +105,15 @@ object VanillaSettingsRegistrar {
                 screen = SettingScreenTarget.SETTINGS,
                 order = 50,
                 tabId = SettingsTabId.CULLING
+            )
+        )
+        registry.registerCategory(
+            SettingCategory(
+                id = CAT_AUDIO,
+                label = "Audio",
+                screen = SettingScreenTarget.SETTINGS,
+                order = 55,
+                tabId = SettingsTabId.AUDIO
             )
         )
         registry.registerCategory(
@@ -286,25 +296,6 @@ object VanillaSettingsRegistrar {
             ReferenceActionResult(true, "Settings reset to defaults")
         }
 
-        refs.registerProperty(
-            id = "App.enableDebugOptions",
-            valueType = ReferenceValueType.BOOLEAN,
-            getter = { engine.currentSettings.enableDebugOptions },
-            setter = { raw ->
-                val v = raw as Boolean
-                engine.updateAndPersistSettings { it.copy(enableDebugOptions = v) }
-            }
-        )
-
-        refs.registerAction(id = "App.openDebugOptions") {
-            if (!engine.currentSettings.enableDebugOptions) {
-                ReferenceActionResult(false, "Debug Options are disabled")
-            } else {
-                engine.setAppState(AppState.DEBUG_OPTIONS)
-                ReferenceActionResult(true, "Opened Debug Options")
-            }
-        }
-
         // Debug Options References
         refs.registerProperty(
             id = "Hud.showDebug",
@@ -478,6 +469,76 @@ object VanillaSettingsRegistrar {
             }
         }
 
+        refs.registerAction(id = "Audio.runBenchmark") {
+            try {
+                engine.requestBenchmarkRecalibration(com.nitrous.tessellate.audio.BenchmarkScope.AUDIO_ONLY)
+                ReferenceActionResult(true, "Audio benchmark consent prompt opened")
+            } catch (e: IllegalStateException) {
+                ReferenceActionResult(false, e.message ?: "Exit the world before running audio benchmark")
+            }
+        }
+
+        refs.registerAction(id = "Benchmark.runEverything") {
+            try {
+                engine.requestBenchmarkRecalibration(com.nitrous.tessellate.audio.BenchmarkScope.EVERYTHING)
+                ReferenceActionResult(true, "Everything benchmark consent prompt opened")
+            } catch (e: IllegalStateException) {
+                ReferenceActionResult(false, e.message ?: "Exit the world before running benchmark")
+            }
+        }
+
+        // --- TDD-035e §4: Audio Tab references (preserves existing soundVolume value) ---
+        refs.registerProperty(
+            id = "Audio.masterVolume",
+            valueType = ReferenceValueType.NUMBER,
+            getter = { engine.currentSettings.soundVolume.toDouble() },
+            setter = { raw ->
+                val v = ((raw as Number).toFloat()).coerceIn(GameSettings.MIN_SOUND_VOLUME, GameSettings.MAX_SOUND_VOLUME)
+                engine.updateAndPersistSettings { it.copy(soundVolume = v) }
+                engine.audioManager.setMasterVolume(v)
+            }
+        )
+        for (cat in com.nitrous.tessellate.audio.SoundCategory.entries) {
+            refs.registerProperty(
+                id = "Audio.category.${cat.wireName}",
+                valueType = ReferenceValueType.NUMBER,
+                getter = { engine.audioManager.getCategoryVolume(cat).toDouble() },
+                setter = { raw ->
+                    val v = ((raw as Number).toFloat()).coerceIn(0f, 1f)
+                    engine.audioManager.setCategoryVolume(cat, v)
+                }
+            )
+        }
+        refs.registerProperty(
+            id = "Audio.atcEnabled",
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.audioManager.atcSystem.isEnabled() },
+            setter = { raw ->
+                engine.audioManager.atcSystem.setEnabled(raw as Boolean)
+            }
+        )
+        refs.registerProperty(
+            id = "Audio.voiceBudget",
+            valueType = ReferenceValueType.NUMBER,
+            getter = { engine.audioManager.getVoiceBudget().maxVoices.toDouble() },
+            setter = { raw ->
+                engine.audioManager.setVoiceBudget((raw as Number).toInt().coerceIn(16, 256))
+            }
+        )
+        refs.registerProperty(
+            id = "Audio.resamplingQuality",
+            valueType = ReferenceValueType.STRING,
+            getter = { engine.audioManager.getResamplingQuality().name.lowercase() },
+            setter = { raw ->
+                val q = if (raw.toString().equals("cubic", ignoreCase = true)) {
+                    com.nitrous.tessellate.audio.ResamplingQuality.CUBIC
+                } else {
+                    com.nitrous.tessellate.audio.ResamplingQuality.LINEAR
+                }
+                engine.audioManager.setResamplingQuality(q)
+            }
+        )
+
         refs.registerProperty(
             id = "Hud.frequencyHz",
             valueType = ReferenceValueType.NUMBER,
@@ -519,6 +580,53 @@ object VanillaSettingsRegistrar {
                 engine.updateAndPersistSettings { it.copy(enableChunkSubDataUpload = v) }
             }
         )
+
+        refs.registerProperty(
+            id = com.nitrous.tessellate.simd.SimdDispatcher.MASTER_REFERENCE_ID,
+            valueType = ReferenceValueType.BOOLEAN,
+            getter = { engine.currentSettings.enableSimd },
+            setter = { raw ->
+                val v = raw as Boolean
+                if (v) {
+                    val res = com.nitrous.tessellate.simd.SimdDispatcher.enable(null)
+                    if (res.isOk) {
+                        engine.updateAndPersistSettings { it.copy(enableSimd = true) }
+                    }
+                } else {
+                    com.nitrous.tessellate.simd.SimdDispatcher.disable(null)
+                    engine.updateAndPersistSettings { it.copy(enableSimd = false) }
+                }
+            }
+        )
+
+        for (simdPath in com.nitrous.tessellate.simd.SimdPath.entries) {
+            refs.registerProperty(
+                id = simdPath.referenceId,
+                valueType = ReferenceValueType.BOOLEAN,
+                getter = {
+                    when (simdPath) {
+                        com.nitrous.tessellate.simd.SimdPath.MESHING_VISIBILITY_MASKS -> engine.currentSettings.simdMeshingVisibilityMasks
+                        com.nitrous.tessellate.simd.SimdPath.DIRECT_SKYLIGHT_INIT -> engine.currentSettings.simdDirectSkylightInit
+                        com.nitrous.tessellate.simd.SimdPath.AUDIO_BULK_PROCESSING -> engine.currentSettings.simdAudioBulkProcessing
+                        com.nitrous.tessellate.simd.SimdPath.BATCHED_FRUSTUM_TESTS -> engine.currentSettings.simdBatchedFrustumTests
+                        com.nitrous.tessellate.simd.SimdPath.BATCHED_TERRAIN_NOISE -> engine.currentSettings.simdBatchedTerrainNoise
+                    }
+                },
+                setter = { raw ->
+                    val v = raw as Boolean
+                    com.nitrous.tessellate.simd.SimdDispatcher.setPathEnabled(simdPath, v)
+                    engine.updateAndPersistSettings { cur ->
+                        when (simdPath) {
+                            com.nitrous.tessellate.simd.SimdPath.MESHING_VISIBILITY_MASKS -> cur.copy(simdMeshingVisibilityMasks = v)
+                            com.nitrous.tessellate.simd.SimdPath.DIRECT_SKYLIGHT_INIT -> cur.copy(simdDirectSkylightInit = v)
+                            com.nitrous.tessellate.simd.SimdPath.AUDIO_BULK_PROCESSING -> cur.copy(simdAudioBulkProcessing = v)
+                            com.nitrous.tessellate.simd.SimdPath.BATCHED_FRUSTUM_TESTS -> cur.copy(simdBatchedFrustumTests = v)
+                            com.nitrous.tessellate.simd.SimdPath.BATCHED_TERRAIN_NOISE -> cur.copy(simdBatchedTerrainNoise = v)
+                        }
+                    }
+                }
+            )
+        }
 
         refs.registerProperty(
             id = "Hud.enableUiFrequencyDecoupling",
@@ -834,34 +942,111 @@ object VanillaSettingsRegistrar {
             )
         )
 
+        // --- TDD-035e §4: Audio Tab settings ---
         registry.registerSetting(
             SettingDefinition(
-                id = "tessellate:enable_debug_options",
-                label = "Enable Debug Options",
-                description = "Reveals Debug Options in General Settings",
-                controlType = SettingControlType.TOGGLE,
-                referenceId = "App.enableDebugOptions",
-                defaultValue = defaults.enableDebugOptions,
-                categoryId = CAT_GENERAL,
+                id = "tessellate:sound_volume",
+                label = "Master Volume",
+                description = "Controls overall audio output volume",
+                controlType = SettingControlType.SLIDER,
+                referenceId = "Audio.masterVolume",
+                defaultValue = defaults.soundVolume.toDouble(),
+                categoryId = CAT_AUDIO,
+                min = GameSettings.MIN_SOUND_VOLUME.toDouble(),
+                max = GameSettings.MAX_SOUND_VOLUME.toDouble(),
+                step = 0.05,
                 screen = SettingScreenTarget.SETTINGS,
-                order = 50
+                order = 10,
+                precision = 2,
+                valueFormatter = { v -> "${(((v as? Number)?.toDouble() ?: 1.0) * 100.0).roundToInt()}%" }
+            )
+        )
+        var audioCatOrder = 20
+        for (cat in com.nitrous.tessellate.audio.SoundCategory.entries) {
+            val label = "${cat.wireName.replaceFirstChar { it.uppercase() }} Volume"
+            registry.registerSetting(
+                SettingDefinition(
+                    id = "tessellate:audio_volume_${cat.wireName}",
+                    label = label,
+                    description = "Adjusts ${cat.wireName} category gain",
+                    controlType = SettingControlType.SLIDER,
+                    referenceId = "Audio.category.${cat.wireName}",
+                    defaultValue = 1.0,
+                    categoryId = CAT_AUDIO,
+                    min = 0.0,
+                    max = 1.0,
+                    step = 0.05,
+                    screen = SettingScreenTarget.SETTINGS,
+                    order = audioCatOrder,
+                    precision = 2,
+                    valueFormatter = { v -> "${(((v as? Number)?.toDouble() ?: 1.0) * 100.0).roundToInt()}%" }
+                )
+            )
+            audioCatOrder += 10
+        }
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:audio_atc_enabled",
+                label = "Audibility Culling (ATC)",
+                description = "Culls inaudible voices to conserve CPU budget",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = "Audio.atcEnabled",
+                defaultValue = true,
+                categoryId = CAT_AUDIO,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 60
+            )
+        )
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:audio_voice_budget",
+                label = "Voice Budget",
+                description = "Maximum concurrent active audio voices",
+                controlType = SettingControlType.SLIDER,
+                referenceId = "Audio.voiceBudget",
+                defaultValue = 64.0,
+                categoryId = CAT_AUDIO,
+                min = 16.0,
+                max = 256.0,
+                step = 16.0,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 70,
+                valueFormatter = { v -> "${(v as? Number)?.toDouble()?.roundToInt() ?: 64} voices" }
+            )
+        )
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:audio_sample_rate_mode",
+                label = "Resampling Quality",
+                description = "Linear saves CPU; Cubic improves pitch clarity",
+                controlType = SettingControlType.CYCLING,
+                referenceId = "Audio.resamplingQuality",
+                defaultValue = "linear",
+                categoryId = CAT_AUDIO,
+                options = listOf(
+                    SelectorOption("linear", "Linear"),
+                    SelectorOption("cubic", "Cubic")
+                ),
+                screen = SettingScreenTarget.SETTINGS,
+                order = 80
+            )
+        )
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:audio_run_benchmark",
+                label = "Benchmark Audio Paths",
+                description = "Runs audio calibration using the unified benchmark flow (main menu only)",
+                controlType = SettingControlType.BUTTON,
+                referenceId = "Audio.runBenchmark",
+                categoryId = CAT_AUDIO,
+                persist = false,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 90
             )
         )
 
-        registry.registerSetting(
-            SettingDefinition(
-                id = "tessellate:open_debug_options",
-                label = "Debug Options",
-                description = "Opens advanced rendering and cheat tools",
-                controlType = SettingControlType.BUTTON,
-                referenceId = "App.openDebugOptions",
-                categoryId = CAT_GENERAL,
-                persist = false,
-                screen = SettingScreenTarget.SETTINGS,
-                order = 60,
-                visibleWhen = { engine.currentSettings.enableDebugOptions }
-            )
-        )
+        // TDD-035e §5 Debug dedup: legacy "Debug Options" button removed from General.
+        // Dynamic Debug tab is gated solely by Miscellaneous -> "Show Debug tab".
 
         // --- Debug Options: Debug Rendering ---
         registry.registerSetting(
@@ -1110,8 +1295,11 @@ object VanillaSettingsRegistrar {
             getter = { engine.currentSettings.showDebugTab },
             setter = { raw ->
                 val v = raw as Boolean
-                engine.updateAndPersistSettings { it.copy(showDebugTab = v) }
+                engine.updateAndPersistSettings { it.copy(showDebugTab = v, enableDebugOptions = v) }
                 engine.uiRenderer.settingsScreen.settingsUiController.setShowDebugTab(v, emitToastNotification = true)
+                if (!v && engine.currentAppState == AppState.DEBUG_OPTIONS) {
+                    engine.setAppState(AppState.SETTINGS)
+                }
             }
         )
 
@@ -1184,6 +1372,20 @@ object VanillaSettingsRegistrar {
                 categoryId = catMisc,
                 screen = SettingScreenTarget.SETTINGS,
                 order = 20
+            )
+        )
+
+        registry.registerSetting(
+            SettingDefinition(
+                id = "tessellate:misc_everything_benchmark",
+                label = "Run Everything Benchmark",
+                description = "Benchmarks eligible audio, SIMD, lighting, tick & culling paths (main menu only)",
+                controlType = SettingControlType.BUTTON,
+                referenceId = "Benchmark.runEverything",
+                categoryId = catMisc,
+                persist = false,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 30
             )
         )
 
@@ -1327,6 +1529,46 @@ object VanillaSettingsRegistrar {
                 order = 70
             )
         )
+
+        // --- TDD-035d: SIMD Experiments Master Gate + Per-Path Toggles ---
+        registry.registerSetting(
+            SettingDefinition(
+                id = com.nitrous.tessellate.simd.SimdDispatcher.MASTER_SETTING_ID,
+                label = "Enable SIMD",
+                description = "Unlocks per-path ARM64 NEON batch acceleration toggles (benchmark-gated)",
+                controlType = SettingControlType.TOGGLE,
+                referenceId = com.nitrous.tessellate.simd.SimdDispatcher.MASTER_REFERENCE_ID,
+                defaultValue = defaults.enableSimd,
+                categoryId = CAT_EXPERIMENTS,
+                screen = SettingScreenTarget.SETTINGS,
+                order = 80
+            )
+        )
+
+        var simdOrder = 90
+        for (simdPath in com.nitrous.tessellate.simd.SimdPath.entries) {
+            val defaultVal = when (simdPath) {
+                com.nitrous.tessellate.simd.SimdPath.MESHING_VISIBILITY_MASKS -> defaults.simdMeshingVisibilityMasks
+                com.nitrous.tessellate.simd.SimdPath.DIRECT_SKYLIGHT_INIT -> defaults.simdDirectSkylightInit
+                com.nitrous.tessellate.simd.SimdPath.AUDIO_BULK_PROCESSING -> defaults.simdAudioBulkProcessing
+                com.nitrous.tessellate.simd.SimdPath.BATCHED_FRUSTUM_TESTS -> defaults.simdBatchedFrustumTests
+                com.nitrous.tessellate.simd.SimdPath.BATCHED_TERRAIN_NOISE -> defaults.simdBatchedTerrainNoise
+            }
+            registry.registerSetting(
+                SettingDefinition(
+                    id = simdPath.settingId,
+                    label = simdPath.displayName,
+                    description = simdPath.description,
+                    controlType = SettingControlType.TOGGLE,
+                    referenceId = simdPath.referenceId,
+                    defaultValue = defaultVal,
+                    categoryId = CAT_EXPERIMENTS,
+                    screen = SettingScreenTarget.SETTINGS,
+                    order = simdOrder
+                )
+            )
+            simdOrder += 10
+        }
 
         // --- TDD-034.5: Hardware-gated Keybinds for Keyboard, Mouse, and Controller ---
         registerKeybindSetting(

@@ -510,8 +510,8 @@ class Tdd0325ModdingRuntimeExpansionTest {
             )
         )
         assertFalse(
-            "Protected security flag enable_debug_options must not be mod-editable",
-            rt.evalInMod("settings_ordinary", "return pcall(function() settings.set('tessellate:enable_debug_options', true) end)").toboolean()
+            "Protected security flag misc_show_debug_tab must not be mod-editable",
+            rt.evalInMod("settings_ordinary", "return pcall(function() settings.set('tessellate:misc_show_debug_tab', true) end)").toboolean()
         )
         assertFalse(
             "Protected cheat command debug_flight must not be mod-editable",

@@ -340,7 +340,7 @@ class Tdd033AudioInfrastructureTest {
             "local x = 1",
             manifestPermissions = ModManifestPermissions(
                 capabilities = setOf(
-                    ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE,
+                    ModCapabilities.AUDIO_ATC_OBSERVE,
                     ModCapabilities.ENGINE_AUDIO_VOICE_BUDGET_CONFIGURE
                 )
             ),
@@ -350,8 +350,11 @@ class Tdd033AudioInfrastructureTest {
 
         // Attempting to call mod.manifest({ type = "engine" }) from locked disk manifest fails to elevate
         rt.evalInMod("sneaky_content_mod", "mod.manifest({ id = 'sneaky_content_mod', type = 'engine' })")
+        // Downgraded audio.atc.observe (Self/Normal) is allowed to observe voice budget
+        assertTrue(rt.evalInMod("sneaky_content_mod", "return audio.getVoiceBudget().maxVoices").toint() > 0)
+        // But engine-tier audio.setVoiceBudget MUST still be denied for type != "engine"
         try {
-            rt.evalInMod("sneaky_content_mod", "return audio.getVoiceBudget()")
+            rt.evalInMod("sneaky_content_mod", "return audio.setVoiceBudget(32)")
             fail("Expected PermissionDeniedLuaError when content mod calls engine.audio API")
         } catch (e: PermissionDeniedLuaError) {
             assertTrue(e.message!!.contains("engine"))
@@ -367,7 +370,7 @@ class Tdd033AudioInfrastructureTest {
                 name = "Audio Overhaul",
                 type = "engine",
                 capabilities = {
-                    "engine.audio.atc.observe",
+                    "audio.atc.observe",
                     "engine.audio.atc.configure",
                     "engine.audio.atc.override",
                     "engine.audio.voice_budget.configure",
@@ -486,7 +489,7 @@ class Tdd033AudioInfrastructureTest {
             """
             {
               "permissions": [
-                { "id": "engine.audio.atc.observe", "reason": "Inspect voice allocation." }
+                { "id": "audio.atc.observe", "reason": "Inspect voice allocation." }
               ]
             }
             """.trimIndent(),
@@ -495,7 +498,7 @@ class Tdd033AudioInfrastructureTest {
         File(modDir, "init.lua").writeText("budget = audio.getVoiceBudget()", Charsets.UTF_8)
 
         val reg = ModRegistry(context, engine.luaModRuntime, modsDir = modsDir)
-        reg.consentStore.recordConsent("example.engine_manifest", setOf(ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE))
+        reg.consentStore.recordConsent("example.engine_manifest", setOf(ModCapabilities.AUDIO_ATC_OBSERVE))
         val loaded = reg.initializeAndLoadAll()
         val entry = loaded.first { it.manifest.id == "example.engine_manifest" }
         assertTrue("Engine manifest mod should load cleanly: ${entry.errorMessage}", entry.isLoadedInSession)

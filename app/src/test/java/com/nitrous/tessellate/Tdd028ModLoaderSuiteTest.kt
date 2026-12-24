@@ -14,7 +14,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.nitrous.tessellate.core.AppState
 import com.nitrous.tessellate.core.TessellateEngine
 import com.nitrous.tessellate.logging.TessellateLogcatReader
+import com.nitrous.tessellate.modding.ModCapabilities
 import com.nitrous.tessellate.modding.ModConfigStore
+import com.nitrous.tessellate.modding.ModConsentStore
 import com.nitrous.tessellate.modding.ModPackageFormat
 import com.nitrous.tessellate.modding.ModRegistry
 import com.nitrous.tessellate.modding.ModScanner
@@ -79,6 +81,7 @@ class Tdd028aModLoaderBackendTest {
         modsDir.deleteRecursively()
         modsStateFile.delete()
         File(baseFilesDir, "${ModRegistry.MODS_STATE_FILE_NAME}.tmp").delete()
+        File(baseFilesDir, ModConsentStore.CONSENTS_FILE_NAME).delete()
         File(baseFilesDir, "settings.json").delete()
     }
 
@@ -305,15 +308,16 @@ class Tdd028aModLoaderBackendTest {
               - mod_b
             """.trimIndent()
         )
+        File(modADir, "Permissions.json").writeText(
+            """{"capabilities": ["settings.register.own"]}"""
+        )
+        ModConsentStore(File(baseFilesDir, ModConsentStore.CONSENTS_FILE_NAME)).apply {
+            recordConsent("mod_a", setOf(ModCapabilities.SETTINGS_REGISTER_OWN))
+        }
         File(modADir, "init.lua").writeText(
             """
-            Settings.register("mod_a:ready", {
-                type = "toggle",
-                label = "Mod A Ready",
-                default = true,
-                get = function() return true end,
-                set = function(v) end
-            })
+            local res = settings.registerSection('{"id":"general","name":"Mod A","settings":[{"id":"ready","type":"toggle","label":"Mod A Ready","default":true}]}')
+            assert(res.ok, res.detail or "mod_a registerSection failed")
             """.trimIndent()
         )
 
@@ -370,17 +374,17 @@ class Tdd028aModLoaderBackendTest {
                     version: 1.0.0
                     author: CoreTeam
                 """.trimIndent(),
+                "Permissions.json" to """{"capabilities": ["settings.register.own"]}""",
                 "init.lua" to """
-                    Settings.register("mod_b:core", {
-                        type = "toggle",
-                        label = "Mod B Core",
-                        default = true,
-                        get = function() return true end,
-                        set = function(v) end
-                    })
+                    local res = settings.registerSection('{"id":"core_sec","name":"Mod B","settings":[{"id":"core","type":"toggle","label":"Mod B Core","default":true}]}')
+                    assert(res.ok, res.detail or "mod_b registerSection failed")
                 """.trimIndent()
             )
         )
+
+        ModConsentStore(File(baseFilesDir, ModConsentStore.CONSENTS_FILE_NAME)).apply {
+            recordConsent("mod_b", setOf(ModCapabilities.SETTINGS_REGISTER_OWN))
+        }
 
         val bootBothEnabled = TessellateEngine(context)
         awaitJob(bootBothEnabled.initialSettingsLoadJob)
@@ -434,16 +438,17 @@ class Tdd028aModLoaderBackendTest {
             author: Tester
             """.trimIndent()
         )
+        File(modDir, "Permissions.json").writeText(
+            """{"capabilities": ["settings.register.own"]}"""
+        )
+        ModConsentStore(File(baseFilesDir, ModConsentStore.CONSENTS_FILE_NAME)).apply {
+            recordConsent("sample_mod", setOf(ModCapabilities.SETTINGS_REGISTER_OWN))
+        }
         File(modDir, "init.lua").writeText(
             """
             SampleFlag = "active_this_session"
-            Settings.register("sample_mod:flag", {
-                type = "toggle",
-                label = "Sample Flag",
-                default = true,
-                get = function() return true end,
-                set = function(v) end
-            })
+            local res = settings.registerSection('{"id":"main","name":"Sample","settings":[{"id":"flag","type":"toggle","label":"Sample Flag","default":true}]}')
+            assert(res.ok, res.detail or "sample_mod registerSection failed")
             """.trimIndent()
         )
 
@@ -1106,7 +1111,7 @@ class Tdd028cLoggingAndSharingTest {
             assertEquals(500, engine.logcatReader.bufferCapacity)
             assertFalse(engine.logcatReader.verboseLoggingEnabled)
 
-            assertTrue(engine.settingsRegistry.setValue("tessellate:enable_debug_options", true).isValid)
+            assertTrue(engine.settingsRegistry.setValue("tessellate:misc_show_debug_tab", true).isValid)
             engine.setAppState(AppState.DEBUG_OPTIONS)
 
             val screen = engine.uiRenderer.settingsScreen

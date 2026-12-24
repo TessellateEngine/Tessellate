@@ -236,7 +236,7 @@ class Tdd0335PartAIntegrationTest {
                 name = "ATC Floor Test",
                 type = "engine",
                 capabilities = {
-                    "engine.audio.atc.observe",
+                    "audio.atc.observe",
                     "engine.audio.atc.configure",
                     "audio.play",
                     "audio.query"

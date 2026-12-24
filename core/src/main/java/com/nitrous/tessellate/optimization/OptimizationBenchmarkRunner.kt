@@ -99,4 +99,51 @@ object OptimizationBenchmarkEvaluator {
                 .append(" | Meshes: ").append(snapshot.meshCount?.toString() ?: "N/A").append('\n')
         }
     }
+
+    /**
+     * Everything-benchmark path inventory (TDD-035d §3.5 / TDD-035e §2.6).
+     * Delegates to [com.nitrous.tessellate.audio.BenchmarkPathCatalog] so all benchmark flows share one catalog.
+     */
+    fun listEverythingBenchmarkPaths(): List<String> =
+        com.nitrous.tessellate.audio.BenchmarkPathCatalog.ELIGIBLE_PATHS.map { it.id }
+
+    fun evaluateSimdPath(
+        path: com.nitrous.tessellate.simd.SimdPath,
+        scalarMicros: Double,
+        nativeMicros: Double,
+        parityOk: Boolean,
+        minImprovementPct: Double = 2.0
+    ): OptimizationEvaluationRecord {
+        if (!parityOk) {
+            return OptimizationEvaluationRecord(
+                id = "simd.${path.wireId}",
+                title = path.displayName,
+                verdict = OptimizationVerdict.REJECTED,
+                metricSummary = "parity=FAIL",
+                rationale = "Rejected: native SIMD output diverged from scalar Kotlin reference."
+            )
+        }
+        val improvementPct = if (scalarMicros > 0.0) {
+            ((scalarMicros - nativeMicros) / scalarMicros) * 100.0
+        } else {
+            0.0
+        }
+        return if (improvementPct >= minImprovementPct) {
+            OptimizationEvaluationRecord(
+                id = "simd.${path.wireId}",
+                title = path.displayName,
+                verdict = OptimizationVerdict.ACCEPTED,
+                metricSummary = "improvement=${"%.2f".format(improvementPct)}% (${scalarMicros}us -> ${nativeMicros}us)",
+                rationale = "Accepted: native NEON kernel matched scalar parity and beat threshold."
+            )
+        } else {
+            OptimizationEvaluationRecord(
+                id = "simd.${path.wireId}",
+                title = path.displayName,
+                verdict = OptimizationVerdict.REJECTED,
+                metricSummary = "improvement=${"%.2f".format(improvementPct)}% (< ${minImprovementPct}% threshold)",
+                rationale = "Rejected: scalar Kotlin reference is equal or faster on this hardware."
+            )
+        }
+    }
 }

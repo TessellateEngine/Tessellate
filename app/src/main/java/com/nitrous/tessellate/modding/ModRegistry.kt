@@ -119,8 +119,13 @@ class ModRegistry(
             val pkg = pkgById[modId] ?: continue
             val manifest = pkg.manifest ?: continue
             val enabled = persistedStates[modId] ?: true
-            val needsConsent = manifest.permissions.capabilities.isNotEmpty() &&
-                consentStore.requiresConsent(manifest.id, manifest.permissions.capabilities)
+            val needsConsent = (manifest.permissions.capabilities.isNotEmpty() || manifest.permissions.targetedGrants.isNotEmpty()) &&
+                consentStore.requiresConsent(
+                    manifest.id,
+                    manifest.permissions.capabilities,
+                    manifest.permissions.targetedGrants
+                )
+            val pendingEngine = needsConsent && manifest.hasEngineCapabilities()
 
             var luaResult: ModLoadResult? = null
             var finalStatus = if (needsConsent) ModStatus.DISABLED else ModStatus.LOADED
@@ -133,13 +138,13 @@ class ModRegistry(
                     luaResult = rt.loadMod(
                         modId = manifest.id,
                         luaSource = pkg.luaSource,
-                        permissionsYml = pkg.permissionsYml,
                         displayName = manifest.name,
                         autoApproveDeclared = false,
                         manifestPermissions = manifest.permissions,
                         scripts = pkg.discoveredScripts,
                         modType = manifest.type,
-                        manifestTypeLocked = true
+                        manifestTypeLocked = true,
+                        stableIdentity = manifest.effectiveStableIdentity()
                     )
                     if (luaResult.success) {
                         loadedInSession = true
@@ -167,7 +172,8 @@ class ModRegistry(
                 hasConfigJson = pkg.hasConfigJson,
                 configJsonText = pkg.configJsonText,
                 iconBytes = pkg.iconBytes,
-                pendingConsent = needsConsent
+                pendingConsent = needsConsent,
+                pendingEngineConsent = pendingEngine
             )
         }
 
@@ -184,8 +190,13 @@ class ModRegistry(
             }
             val depState = resolution.resultsById[modId]
             val enabled = persistedStates[modId] ?: true
-            val needsConsent = manifest.permissions.capabilities.isNotEmpty() &&
-                consentStore.requiresConsent(manifest.id, manifest.permissions.capabilities)
+            val needsConsent = (manifest.permissions.capabilities.isNotEmpty() || manifest.permissions.targetedGrants.isNotEmpty()) &&
+                consentStore.requiresConsent(
+                    manifest.id,
+                    manifest.permissions.capabilities,
+                    manifest.permissions.targetedGrants
+                )
+            val pendingEngine = needsConsent && manifest.hasEngineCapabilities()
             allResolved.add(
                 LoadedMod(
                     manifest = manifest,
@@ -200,7 +211,8 @@ class ModRegistry(
                     hasConfigJson = pkg.hasConfigJson,
                     configJsonText = pkg.configJsonText,
                     iconBytes = pkg.iconBytes,
-                    pendingConsent = needsConsent
+                    pendingConsent = needsConsent,
+                    pendingEngineConsent = pendingEngine
                 )
             )
         }
@@ -269,16 +281,26 @@ class ModRegistry(
         val cleanId = id.trim()
         val mod = getMod(cleanId) ?: return false
         val caps = mod.manifest.permissions.capabilities
-        consentStore.recordConsent(cleanId, caps)
+        val grants = mod.manifest.permissions.targetedGrants
+        val wasPendingEngine = mod.pendingEngineConsent
+        consentStore.recordConsent(cleanId, caps, grants)
         luaModRuntime?.restoreCapabilities(cleanId, mod.manifest.permissions)
         synchronized(lock) {
             val idx = _mods.indexOfFirst { it.manifest.id == cleanId }
             if (idx >= 0) {
                 val cur = _mods[idx]
-                _mods[idx] = cur.copy(pendingConsent = false)
+                _mods[idx] = cur.copy(pendingConsent = false, pendingEngineConsent = false)
             }
         }
-        return toggleMod(cleanId, true)
+        val toggled = toggleMod(cleanId, true)
+        if (wasPendingEngine) {
+            synchronized(lock) {
+                _pendingRestartModIds.add(cleanId)
+                restartRequired = true
+            }
+            onRestartStateChanged?.invoke()
+        }
+        return toggled
     }
 
     fun denyConsent(id: String): Boolean {
@@ -289,11 +311,20 @@ class ModRegistry(
             val idx = _mods.indexOfFirst { it.manifest.id == cleanId }
             if (idx >= 0) {
                 val cur = _mods[idx]
-                _mods[idx] = cur.copy(pendingConsent = false)
+                _mods[idx] = cur.copy(pendingConsent = false, pendingEngineConsent = false)
             }
         }
         return toggleMod(cleanId, false)
     }
+
+    fun setConsentPersistence(modId: String, persist: Boolean): Boolean {
+        val cleanId = modId.trim()
+        val mod = getMod(cleanId) ?: return false
+        consentStore.setConsentPersistence(cleanId, persist, mod.manifest.permissions.capabilities)
+        return true
+    }
+
+    fun getPendingEngineConsentMod(): LoadedMod? = _mods.firstOrNull { it.pendingEngineConsent }
 
     fun revokeCapability(id: String, capability: String): Boolean {
         val cleanId = id.trim()

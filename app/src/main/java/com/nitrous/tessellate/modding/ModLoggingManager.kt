@@ -8,10 +8,19 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
-enum class ModLogLevel(val label: String) {
-    INFO("INFO"),
-    WARN("WARN"),
-    ERROR("ERROR")
+enum class ModLogLevel(val label: String, val priority: Int) {
+    DEBUG("DEBUG", 0),
+    INFO("INFO", 1),
+    WARN("WARN", 2),
+    ERROR("ERROR", 3),
+    OFF("OFF", 4);
+
+    companion object {
+        fun fromWireName(raw: String?): ModLogLevel? {
+            if (raw.isNullOrBlank()) return null
+            return entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+        }
+    }
 }
 
 data class ModLogWriteResult(
@@ -42,6 +51,27 @@ class ModLoggingManager(
     private val modLocks = ConcurrentHashMap<String, Any>()
     private val liveBuffers = ConcurrentHashMap<String, ArrayDeque<String>>()
     private val rateWindows = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val modMinLevels = ConcurrentHashMap<String, ModLogLevel>()
+    @Volatile
+    private var globalMinLevel: ModLogLevel = ModLogLevel.DEBUG
+
+    fun getLevel(modId: String): ModLogLevel = modMinLevels[modId] ?: ModLogLevel.INFO
+
+    fun getGlobalLevel(): ModLogLevel = globalMinLevel
+
+    fun getEffectiveLevel(modId: String): ModLogLevel {
+        val modLvl = getLevel(modId)
+        val globLvl = globalMinLevel
+        return if (modLvl.priority >= globLvl.priority) modLvl else globLvl
+    }
+
+    fun setLevel(modId: String, level: ModLogLevel) {
+        modMinLevels[modId] = level
+    }
+
+    fun setGlobalLevel(level: ModLogLevel) {
+        globalMinLevel = level
+    }
 
     fun getModLogDirectory(modId: String): File {
         val safeModId = sanitizeModFolderName(modId)
@@ -54,6 +84,14 @@ class ModLoggingManager(
     }
 
     fun writeLog(modId: String, level: ModLogLevel, rawMessage: String): ModLogWriteResult {
+        val configuredModLevel = modMinLevels[modId]
+        val minPriority = maxOf(
+            globalMinLevel.priority,
+            configuredModLevel?.priority ?: ModLogLevel.DEBUG.priority
+        )
+        if (level.priority < minPriority) {
+            return ModLogWriteResult(success = true)
+        }
         val sanitized = sanitizeSingleLine(rawMessage, maxMessageLength)
         val lock = lockFor(modId)
         val now = timeProvider()

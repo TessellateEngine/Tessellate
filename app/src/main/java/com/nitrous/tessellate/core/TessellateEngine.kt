@@ -334,6 +334,56 @@ class TessellateEngine(
         context.getSharedPreferences(AUDIO_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
+    val slidingToastManager: com.nitrous.tessellate.ui.SlidingToastManager by lazy {
+        com.nitrous.tessellate.ui.SlidingToastManager()
+    }
+
+    /**
+     * Collects current device/engine/thermal context for benchmark validity & export (TDD-035e §2.4 & §3).
+     * Missing or unavailable fields remain `null` and serialize explicitly as `"unavailable"`.
+     */
+    fun buildBenchmarkMeasurementContext(): com.nitrous.tessellate.audio.BenchmarkMeasurementContext {
+        val model = android.os.Build.MODEL?.takeIf { it.isNotBlank() }
+        val abis = android.os.Build.SUPPORTED_ABIS?.joinToString(",")?.takeIf { it.isNotBlank() }
+        val appVer = try {
+            com.nitrous.tessellate.BuildConfig.VERSION_NAME.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+        val thermal = try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val pm = context.getSystemService(android.os.PowerManager::class.java)
+                when (pm?.currentThermalStatus) {
+                    android.os.PowerManager.THERMAL_STATUS_NONE -> "NONE"
+                    android.os.PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+                    android.os.PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+                    android.os.PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+                    android.os.PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+                    android.os.PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+                    android.os.PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+                    else -> null
+                }
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        val flags = linkedMapOf(
+            "native_simd" to com.nitrous.tessellate.BuildConfig.HAS_NATIVE_SIMD,
+            "native_oboe" to com.nitrous.tessellate.BuildConfig.HAS_NATIVE_OBOE
+        )
+        return com.nitrous.tessellate.audio.BenchmarkMeasurementContext(
+            deviceModel = model,
+            cpuFeatures = abis,
+            compiledInFlags = flags,
+            appVersion = appVer,
+            engineVersion = "tessellate-035e",
+            tickRateHz = 20,
+            thermalState = thermal
+        )
+    }
+
     val audioBenchmarkController: com.nitrous.tessellate.audio.AudioBenchmarkController by lazy {
         val alreadyOffered = audioPrefs.getBoolean(KEY_FIRST_LAUNCH_BENCHMARK_OFFERED, false)
         com.nitrous.tessellate.audio.AudioBenchmarkController(
@@ -347,7 +397,8 @@ class TessellateEngine(
             onFirstLaunchOfferPersisted = {
                 audioPrefs.edit().putBoolean(KEY_FIRST_LAUNCH_BENCHMARK_OFFERED, true).apply()
             },
-            initialFirstLaunchOffered = alreadyOffered
+            initialFirstLaunchOffered = alreadyOffered,
+            contextProvider = { buildBenchmarkMeasurementContext() }
         )
     }
 
@@ -357,11 +408,18 @@ class TessellateEngine(
     }
 
     /**
-     * Requests a manual audio benchmark recalibration from Debug Settings.
+     * Requests a manual benchmark recalibration using the unified everything-benchmark controller.
      * Strictly throws [IllegalStateException] while inside an active world.
      */
+    fun requestBenchmarkRecalibration(scope: com.nitrous.tessellate.audio.BenchmarkScope = com.nitrous.tessellate.audio.BenchmarkScope.EVERYTHING) {
+        audioBenchmarkController.requestRecalibration(inWorld = isInActiveWorld(), scope = scope)
+    }
+
+    /**
+     * Audio-tab trigger delegating into the single unified benchmark controller (TDD-035e §2.5-2.6).
+     */
     fun requestAudioBenchmarkRecalibration() {
-        audioBenchmarkController.requestRecalibration(inWorld = isInActiveWorld())
+        requestBenchmarkRecalibration(com.nitrous.tessellate.audio.BenchmarkScope.AUDIO_ONLY)
     }
 
     val uiRenderer: TexturedUiRenderer
@@ -430,10 +488,18 @@ class TessellateEngine(
             if (def.isModSetting) {
                 synchronized(settingsLock) {
                     val updatedMap = currentSettings.modValues.toMutableMap()
+                    val updatedOwners = currentSettings.modValueOwners.toMutableMap()
+                    val ownerStableId = def.ownerModId?.let { _luaModRuntime?.getStableIdentity(it) }
                     if (sanitizedValue != null) {
                         updatedMap[def.id] = sanitizedValue.toString()
+                        if (!ownerStableId.isNullOrBlank()) {
+                            updatedOwners[def.id] = ownerStableId
+                        }
                     }
-                    val updated = currentSettings.copy(modValues = updatedMap)
+                    val updated = currentSettings.copy(
+                        modValues = updatedMap,
+                        modValueOwners = updatedOwners
+                    )
                     currentSettings = updated
                     settingsManager.saveSettings(updated)
                 }
@@ -441,7 +507,10 @@ class TessellateEngine(
         }
         settingsRegistry.onResetDefaults = {
             synchronized(settingsLock) {
-                val defaults = GameSettings(modValues = currentSettings.modValues)
+                val defaults = GameSettings(
+                    modValues = currentSettings.modValues,
+                    modValueOwners = currentSettings.modValueOwners
+                )
                 applySettings(defaults)
                 settingsManager.saveSettings(defaults)
             }
@@ -505,8 +574,13 @@ class TessellateEngine(
                 updateStartupStage(StartupStage.SETTINGS_LOADING)
                 applySettings(debugSnapshot)
                 for ((modSettingId, rawVal) in debugSnapshot.modValues) {
-                    if (settingsRegistry.getSetting(modSettingId)?.isModSetting == true) {
-                        settingsRegistry.setValue(modSettingId, rawVal, persist = false)
+                    val def = settingsRegistry.getSetting(modSettingId)
+                    if (def?.isModSetting == true) {
+                        val ownerId = def.ownerModId?.let { _luaModRuntime?.getStableIdentity(it) }
+                        val savedOwner = debugSnapshot.modValueOwners[modSettingId]
+                        if (!ownerId.isNullOrBlank() && savedOwner == ownerId) {
+                            settingsRegistry.setValue(modSettingId, rawVal, persist = false)
+                        }
                     }
                 }
                 startupLifecycleTracker.endStage(
@@ -735,6 +809,33 @@ class TessellateEngine(
             getKeybindManager().loadPersisted(sanitized.keybinds)
         }
 
+        // TDD-035d: install native SIMD bridge (honestly reports compiledIn=false when NDK absent)
+        if (com.nitrous.tessellate.simd.SimdDispatcher.nativeBridge == null) {
+            com.nitrous.tessellate.simd.SimdDispatcher.nativeBridge = com.nitrous.tessellate.simd.NativeSimdBridge
+        }
+        com.nitrous.tessellate.simd.SimdDispatcher.masterEnabled =
+            sanitized.enableSimd && com.nitrous.tessellate.simd.SimdDispatcher.isAnyKernelSupported()
+        com.nitrous.tessellate.simd.SimdDispatcher.setPathEnabled(
+            com.nitrous.tessellate.simd.SimdPath.MESHING_VISIBILITY_MASKS,
+            sanitized.simdMeshingVisibilityMasks
+        )
+        com.nitrous.tessellate.simd.SimdDispatcher.setPathEnabled(
+            com.nitrous.tessellate.simd.SimdPath.DIRECT_SKYLIGHT_INIT,
+            sanitized.simdDirectSkylightInit
+        )
+        com.nitrous.tessellate.simd.SimdDispatcher.setPathEnabled(
+            com.nitrous.tessellate.simd.SimdPath.AUDIO_BULK_PROCESSING,
+            sanitized.simdAudioBulkProcessing
+        )
+        com.nitrous.tessellate.simd.SimdDispatcher.setPathEnabled(
+            com.nitrous.tessellate.simd.SimdPath.BATCHED_FRUSTUM_TESTS,
+            sanitized.simdBatchedFrustumTests
+        )
+        com.nitrous.tessellate.simd.SimdDispatcher.setPathEnabled(
+            com.nitrous.tessellate.simd.SimdPath.BATCHED_TERRAIN_NOISE,
+            sanitized.simdBatchedTerrainNoise
+        )
+
         synchronized(modeLock) {
             worldScene.player.autoJump = sanitized.autoJump
             worldScene.configuredRenderDistance = sanitized.renderDistance
@@ -949,7 +1050,10 @@ class TessellateEngine(
 
     fun resetAllSettingsToDefaults() {
         synchronized(settingsLock) {
-            val defaults = GameSettings(modValues = currentSettings.modValues)
+            val defaults = GameSettings(
+                modValues = currentSettings.modValues,
+                modValueOwners = currentSettings.modValueOwners
+            )
             applySettings(defaults)
             settingsManager.saveSettings(defaults)
         }
@@ -1071,7 +1175,7 @@ class TessellateEngine(
         var leftInventory = false
         synchronized(modeLock) {
             if (currentAppState == newState) return
-            if (newState == AppState.DEBUG_OPTIONS && !currentSettings.enableDebugOptions) {
+            if (newState == AppState.DEBUG_OPTIONS && !currentSettings.showDebugTab) {
                 return
             }
             if (currentAppState == AppState.INVENTORY && newState != AppState.INVENTORY) {
@@ -2159,8 +2263,19 @@ class TessellateEngine(
 
     private fun attachSpatialAudioWorldBindings() {
         val world = worldScene.world
-        world.onBlockChangedListener = { wx, wy, wz, _, _ ->
+        world.onBlockChangedListener = { wx, wy, wz, oldBlock, newBlock ->
             audioManager.onBlockChanged(wx.toInt(), wy.toInt(), wz.toInt())
+            luaModRuntime.dispatchBlockChanged(
+                wx, wy, wz,
+                oldBlock.identifier.toCanonicalString(),
+                newBlock.identifier.toCanonicalString()
+            )
+        }
+        world.onChunkLoadedListener = { cx, cz ->
+            luaModRuntime.dispatchChunkLoaded(cx, cz)
+        }
+        world.onChunkUnloadedListener = { cx, cz ->
+            luaModRuntime.dispatchChunkUnloaded(cx, cz)
         }
         audioManager.occlusionSystem.blockShapeResolver = com.nitrous.tessellate.audio.BlockShapeResolver { wx, wy, wz ->
             val block = world.getBlock(wx, wy, wz)

@@ -1,5 +1,7 @@
 package com.nitrous.tessellate
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
@@ -35,7 +37,9 @@ import com.nitrous.tessellate.telemetry.StageStatus
 import com.nitrous.tessellate.telemetry.StartupLifecycleStage
 import com.nitrous.tessellate.ui.CreateWorldField
 import com.nitrous.tessellate.ui.SettingsInputDialogs
+import com.nitrous.tessellate.ui.SlidingToastOverlayController
 import com.nitrous.tessellate.ui.StartupLoadingOverlayController
+import com.nitrous.tessellate.ui.ToastKind
 import com.nitrous.tessellate.watchdog.RecoveryAction
 import com.nitrous.tessellate.watchdog.RecoveryActionResult
 import com.nitrous.tessellate.watchdog.StartupStage
@@ -81,6 +85,8 @@ class MainActivity : ComponentActivity() {
     lateinit var watchdogOverlay: WatchdogOverlayController
         private set
     lateinit var audioBenchmarkOverlay: AudioBenchmarkOverlayController
+        private set
+    lateinit var slidingToastOverlay: SlidingToastOverlayController
         private set
     lateinit var startupWatchdog: StartupWatchdog
         private set
@@ -175,13 +181,30 @@ class MainActivity : ComponentActivity() {
             rootContainer = rootContainer,
             pixelTypeface = resolvePixelTypeface(),
             pixelBoldTypeface = resolvePixelTypeface(Typeface.BOLD),
+            monoTypeface = resolveMonoTypeface(),
             onProceedClicked = { glView.engine.audioBenchmarkController.proceedWithConsent() },
             onDeclineClicked = { glView.engine.audioBenchmarkController.declineConsent() },
             onToggleRawNumbers = { glView.engine.audioBenchmarkController.toggleRawNumbers() },
             onToggleChange = { key, accepted -> glView.engine.audioBenchmarkController.setChangeAccepted(key, accepted) },
             onApplyClicked = { glView.engine.audioBenchmarkController.acceptProposalAndApply() },
-            onDismissResultsClicked = { glView.engine.audioBenchmarkController.dismissProposal() }
+            onDismissResultsClicked = { glView.engine.audioBenchmarkController.dismissProposal() },
+            onCancelClicked = { glView.engine.audioBenchmarkController.cancelRunning() },
+            onRetryClicked = { glView.engine.audioBenchmarkController.retryAfterFailure() },
+            onExportContextClicked = { block -> copyBenchmarkContextToClipboard(block) }
         )
+        slidingToastOverlay = SlidingToastOverlayController(
+            context = this,
+            rootContainer = rootContainer,
+            toastManager = glView.engine.slidingToastManager,
+            pixelBoldTypeface = resolvePixelTypeface(Typeface.BOLD),
+            monoTypeface = resolveMonoTypeface()
+        )
+        glView.engine.uiRenderer.settingsScreen.onSlidingToastEnqueued = {
+            slidingToastOverlay.notifyEnqueued()
+        }
+        glView.engine.luaModRuntime.onSlidingToastEnqueued = {
+            slidingToastOverlay.notifyEnqueued()
+        }
         setContentView(rootContainer)
 
         // Start Refresh Chronos UI presentation monitor independently of GL renderer
@@ -627,6 +650,28 @@ class MainActivity : ComponentActivity() {
             null
         } ?: Typeface.MONOSPACE
         return if (style == Typeface.NORMAL) base else Typeface.create(base, style)
+    }
+
+    private fun resolveMonoTypeface(style: Int = Typeface.NORMAL): Typeface {
+        val base = try {
+            ResourcesCompat.getFont(this, R.font.jetbrains_mono)
+        } catch (_: Exception) {
+            null
+        } ?: Typeface.MONOSPACE
+        return if (style == Typeface.NORMAL) base else Typeface.create(base, style)
+    }
+
+    private fun copyBenchmarkContextToClipboard(exportBlock: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Tessellate Benchmark Context", exportBlock))
+        surfaceView?.engine?.slidingToastManager?.enqueue(
+            title = "Context Exported",
+            body = "Benchmark measurement context copied to clipboard.",
+            kind = ToastKind.INFO
+        )
+        if (::slidingToastOverlay.isInitialized) {
+            slidingToastOverlay.notifyEnqueued()
+        }
     }
 
     private fun buildCreateWorldInputsOverlay(rootContainer: FrameLayout, glView: TessellateSurfaceView) {
@@ -1292,7 +1337,8 @@ class MainActivity : ComponentActivity() {
             when (audioBenchmarkOverlay.currentState) {
                 is AudioBenchmarkController.UiState.AwaitingConsent -> engine?.audioBenchmarkController?.declineConsent()
                 is AudioBenchmarkController.UiState.ReviewingResults -> engine?.audioBenchmarkController?.dismissProposal()
-                is AudioBenchmarkController.UiState.Running -> Unit // Wait for background benchmark to finish
+                is AudioBenchmarkController.UiState.Failed -> engine?.audioBenchmarkController?.dismissProposal()
+                is AudioBenchmarkController.UiState.Running -> Unit // Wait or press Cancel button
                 is AudioBenchmarkController.UiState.Idle -> Unit
             }
             refreshBackCallbackEnabled()
@@ -1318,6 +1364,10 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 AppState.MODS -> {
+                    if (engine.uiRenderer.modsScreen.handleBackOrEscape()) {
+                        refreshBackCallbackEnabled()
+                        return
+                    }
                     engine.setAppState(AppState.MENU)
                     return
                 }
@@ -1398,6 +1448,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        if (::slidingToastOverlay.isInitialized) {
+            slidingToastOverlay.onAppPauseOrRecreate()
+        }
         if (::startupWatchdog.isInitialized) {
             startupWatchdog.onActivityPaused()
         }
@@ -1407,6 +1460,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (::slidingToastOverlay.isInitialized) {
+            slidingToastOverlay.onAppPauseOrRecreate()
+        }
         if (::loadingOverlay.isInitialized) {
             loadingOverlay.dispose()
         }

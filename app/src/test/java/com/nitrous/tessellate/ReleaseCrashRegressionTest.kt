@@ -373,20 +373,19 @@ class ReleaseCrashRegressionTest {
                 assertEquals(AppState.SETTINGS, engine.currentAppState)
 
                 val screen = engine.uiRenderer.settingsScreen
-                val generalTab = screen.getInteractiveButtons().first { it.actionKey == "tab:general" }
-                tapScreenAt(engine, generalTab.rect.centerX(), generalTab.rect.centerY(), now + 60)
+                val miscTab = screen.getInteractiveButtons().first { it.actionKey == "tab:miscellaneous" }
+                tapScreenAt(engine, miscTab.rect.centerX(), miscTab.rect.centerY(), now + 60)
 
-                if (!engine.currentSettings.enableDebugOptions) {
-                    val enableRow = screen.getVisibleRows().first { it.definition.id == "tessellate:enable_debug_options" }
+                if (!engine.currentSettings.showDebugTab) {
+                    val enableRow = screen.getVisibleRows().first { it.definition.id == "tessellate:misc_show_debug_tab" }
                     val toggleBtn = enableRow.actionButton!!
                     tapScreenAt(engine, toggleBtn.rect.centerX(), toggleBtn.rect.centerY(), now + 80)
-                    assertTrue(engine.currentSettings.enableDebugOptions)
+                    assertTrue(engine.currentSettings.showDebugTab)
                 }
 
-                val openDebugRow = screen.getVisibleRows().first { it.definition.id == "tessellate:open_debug_options" }
-                val openDebugBtn = openDebugRow.actionButton!!
-                tapScreenAt(engine, openDebugBtn.rect.centerX(), openDebugBtn.rect.centerY(), now + 100)
-                assertEquals(AppState.DEBUG_OPTIONS, engine.currentAppState)
+                val debugTab = screen.getInteractiveButtons().first { it.actionKey == "tab:debug" }
+                tapScreenAt(engine, debugTab.rect.centerX(), debugTab.rect.centerY(), now + 100)
+                assertEquals(AppState.SETTINGS, engine.currentAppState)
 
                 // Exercise Debug Options categories, toggles, confirmations, and back navigation
                 screen.selectCategory(VanillaSettingsRegistrar.CAT_DEBUG_RENDERING)
@@ -419,11 +418,8 @@ class ReleaseCrashRegressionTest {
                     .actionButton!!
                 tapScreenAt(engine, flushBtn.rect.centerX(), flushBtn.rect.centerY(), now + 220)
 
-                // Navigate back to SETTINGS -> Video slider and drag it concurrently with GLThread rendering
-                val backToSettingsBtn = screen.backButton
-                tapScreenAt(engine, backToSettingsBtn.rect.centerX(), backToSettingsBtn.rect.centerY(), now + 230)
+                // Switch directly from dynamic Debug tab to Video slider within SETTINGS and drag it concurrently with GLThread rendering
                 assertEquals(AppState.SETTINGS, engine.currentAppState)
-
                 val videoTab = screen.getInteractiveButtons().first { it.actionKey == "tab:graphics" }
                 tapScreenAt(engine, videoTab.rect.centerX(), videoTab.rect.centerY(), now + 245)
 

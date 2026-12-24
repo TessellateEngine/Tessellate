@@ -43,4 +43,23 @@ object SettingsToastCatalog {
 
     fun forExperimentsToggle(enabled: Boolean): SettingsToast =
         if (enabled) EXPERIMENTS_ENABLED else EXPERIMENTS_DISABLED
+
+    val SIMD_MASTER_OFF = SettingsToast(
+        title = "Enable SIMD",
+        body = "Turn on Enable SIMD first to configure individual SIMD paths"
+    )
+
+    fun simdUnavailable(compiledIn: Boolean, deviceSupports: Boolean, cpuRequirement: String): SettingsToast {
+        return when {
+            !compiledIn -> SettingsToast(
+                title = "SIMD Unavailable",
+                body = "Native SIMD kernels are not compiled into this APK build"
+            )
+            !deviceSupports -> SettingsToast(
+                title = "SIMD Unsupported",
+                body = "This device CPU does not support required feature: $cpuRequirement"
+            )
+            else -> SIMD_MASTER_OFF
+        }
+    }
 }

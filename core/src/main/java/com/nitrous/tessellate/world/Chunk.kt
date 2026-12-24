@@ -113,9 +113,27 @@ class Chunk(
     var isEmpty: Boolean = true
         private set
 
+    internal fun markNonEmpty() {
+        isEmpty = false
+    }
+
     @Volatile
     var isSolidOpaque: Boolean = false
         private set
+
+    /**
+     * Visibility gate for TDD-035c eager worldgen lighting & atomic structoid commit.
+     * Chunks remain hidden (`false`) until structoid writes commit and eager lighting completes.
+     */
+    @Volatile
+    var isGenerationCompleteAndVisible: Boolean = true
+
+    /**
+     * Sparse lazy structure-protection flags per voxel (allocated only when structure blocks exist).
+     */
+    @Volatile
+    private var structureFlags: BooleanArray? = null
+    private val structureFlagsLock = Any()
 
     @Suppress("NOTHING_TO_INLINE")
     inline fun getBlockIndex(lx: Int, ly: Int, lz: Int): Int {
@@ -125,6 +143,43 @@ class Chunk(
     @Suppress("NOTHING_TO_INLINE")
     private inline fun getIndex(lx: Int, ly: Int, lz: Int): Int {
         return (ly shl 8) or (lz shl 4) or lx
+    }
+
+    fun isStructureBlockUnchecked(lx: Int, ly: Int, lz: Int): Boolean {
+        val arr = structureFlags ?: return false
+        return arr[(ly shl 8) or (lz shl 4) or lx]
+    }
+
+    fun isStructureBlock(lx: Int, ly: Int, lz: Int): Boolean {
+        if (lx !in 0 until SIZE || ly !in 0 until SIZE || lz !in 0 until SIZE) return false
+        return isStructureBlockUnchecked(lx, ly, lz)
+    }
+
+    fun setStructureBlock(lx: Int, ly: Int, lz: Int, isStructure: Boolean) {
+        if (lx !in 0 until SIZE || ly !in 0 until SIZE || lz !in 0 until SIZE) return
+        val idx = getIndex(lx, ly, lz)
+        if (!isStructure && structureFlags == null) return
+        synchronized(structureFlagsLock) {
+            var arr = structureFlags
+            if (arr == null) {
+                if (!isStructure) return
+                arr = BooleanArray(VOLUME)
+                structureFlags = arr
+            }
+            arr[idx] = isStructure
+        }
+    }
+
+    fun isProtectedBlockUnchecked(lx: Int, ly: Int, lz: Int, block: BlockType): Boolean {
+        if (isStructureBlockUnchecked(lx, ly, lz)) return true
+        val path = block.identifier.path
+        if (path == "bedrock" || path == "world_border") return true
+        return !block.isAir && block.hardness < 0f
+    }
+
+    fun isProtectedBlock(lx: Int, ly: Int, lz: Int): Boolean {
+        if (lx !in 0 until SIZE || ly !in 0 until SIZE || lz !in 0 until SIZE) return false
+        return isProtectedBlockUnchecked(lx, ly, lz, getBlockUnchecked(lx, ly, lz))
     }
 
     /**

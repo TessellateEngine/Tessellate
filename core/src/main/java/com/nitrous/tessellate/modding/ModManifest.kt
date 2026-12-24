@@ -47,7 +47,8 @@ data class ModManifestPermissions(
     val capabilities: Set<String> = emptySet(),
     val reasons: Map<String, String> = emptyMap(),
     val unknownCapabilities: Set<String> = emptySet(),
-    val moreAudioBudgetGrants: Int = 0
+    val moreAudioBudgetGrants: Int = 0,
+    val targetedGrants: List<TargetedCapabilityGrant> = emptyList()
 ) {
     fun hasPermission(key: String): Boolean {
         val trimmed = key.trim()
@@ -65,14 +66,21 @@ data class ModManifestPermissions(
         return capabilities.contains(trimmed)
     }
 
+    fun hasEngineCapabilities(): Boolean = ModCapabilities.containsEngine(capabilities)
+
+    fun isAddonMod(): Boolean =
+        targetedGrants.isNotEmpty() || capabilities.any { ModCapabilities.isAddonCapability(it) }
+
     fun effectiveMoreAudioBudgetGrants(): Int {
         if (moreAudioBudgetGrants > 0) return moreAudioBudgetGrants
         return if (hasCapability(ModCapabilities.AUDIO_MORE_BUDGET)) 1 else 0
     }
 
+    fun consentHash(): String = ModCapabilities.computeConsentHashForGrants(capabilities, targetedGrants)
+
     fun reasonFor(capability: String): String? = reasons[capability.trim()]
 
-    fun requiresConsentPrompt(): Boolean = capabilities.isNotEmpty()
+    fun requiresConsentPrompt(): Boolean = capabilities.isNotEmpty() || targetedGrants.isNotEmpty()
 
     companion object {
         const val KEY_ALLOW_OS_QUIT = "allow_os_quit"
@@ -104,6 +112,8 @@ enum class ModType(val wireName: String) {
 
 /**
  * Metadata parsed from a mod's `manifest.yml` plus associated `Permissions.json`.
+ * Note (TDD-035.2 §4.7): `addonsAllowed` opt-out policy has been removed — addons can always
+ * attach while host existing content stays protected by runtime ownership validation.
  */
 data class ModManifest(
     val id: String,
@@ -117,5 +127,30 @@ data class ModManifest(
     val dependencyConstraints: List<ModDependencyConstraint> = emptyList(),
     val permissions: ModManifestPermissions = ModManifestPermissions(),
     val icon: String? = null,
-    val scripts: List<ModScriptEntry> = emptyList()
-)
+    val scripts: List<ModScriptEntry> = emptyList(),
+    val stableIdentity: String = ""
+) {
+    fun isAddonMod(): Boolean = permissions.isAddonMod()
+    fun hasEngineCapabilities(): Boolean = permissions.hasEngineCapabilities()
+
+    /**
+     * Returns the stable identity token binding persisted mod settings to this specific mod
+     * rather than merely its textual [id] (TDD-035b §2.9).
+     */
+    fun effectiveStableIdentity(fallbackFingerprint: String? = null): String {
+        val explicit = stableIdentity.trim()
+        if (explicit.isNotEmpty()) return explicit
+        val seed = buildString {
+            append(id.trim().lowercase())
+            append('|')
+            append(author.trim().lowercase())
+            if (!fallbackFingerprint.isNullOrBlank()) {
+                append('|')
+                append(fallbackFingerprint.trim())
+            }
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(seed.toByteArray(Charsets.UTF_8))
+        return "sha256:" + digest.joinToString("") { "%02x".format(it) }
+    }
+}

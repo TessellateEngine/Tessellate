@@ -165,6 +165,20 @@ class NativeBufferPool(
     }
 
     /**
+     * Immediately returns a borrowed direct buffer back into the available pool (TDD-035d §3.4).
+     * Used by synchronous native dispatch blocks inside `try / finally` so buffers never leak.
+     */
+    fun releaseBuffer(buffer: ByteBuffer) {
+        synchronized(lock) {
+            if (!isInitialized) return
+            buffer.clear()
+            if (available.size < capacity) {
+                available.addLast(buffer)
+            }
+        }
+    }
+
+    /**
      * Continuous 1-buffer-per-tick Flood GC.
      * Inspects only the oldest in-flight buffer; if `uploadedFrameIndex < currentFrameIndex`,
      * reclaims **exactly 1** buffer back into the available pool. Never batch-sweeps.

@@ -15,10 +15,110 @@ package com.nitrous.tessellate.world
  *   chunk-lookup lock contention via a local 4-entry chunk cache.
  * - **Zero-Allocation Ring Queues:** Coordinates and incoming directions live in primitive arrays.
  */
+/**
+ * Lighting execution modes (TDD-035c §4.1).
+ */
+enum class LightingMode {
+    NORMAL,
+    EAGER_WORLDGEN,
+    FORCE_LAZYPROP
+}
+
+/**
+ * Active runtime light propagation path selected by [LightingModeController].
+ */
+enum class ActiveLightPath {
+    EAGER,
+    LAZYPROP
+}
+
+/**
+ * Zero-allocation rolling-window hysteresis controller for lighting mode transitions (TDD-035c §4.2).
+ *
+ * - Enters Lazyprop fallback only after [enterFallbackTicks] consecutive over-threshold ticks (default 3).
+ * - Returns to Eager only after [exitFallbackTicks] consecutive under-threshold ticks (default 10).
+ * - Threshold in µs is device-calibrated via [calibrateThresholdMicros]; defaults to a sane baseline.
+ */
+class LightingModeController(
+    var mode: LightingMode = LightingMode.NORMAL,
+    thresholdMicros: Long = DEFAULT_THRESHOLD_MICROS,
+    val enterFallbackTicks: Int = DEFAULT_ENTER_FALLBACK_TICKS,
+    val exitFallbackTicks: Int = DEFAULT_EXIT_FALLBACK_TICKS
+) {
+    @Volatile
+    var thresholdMicros: Long = thresholdMicros.coerceAtLeast(1L)
+        private set
+
+    @Volatile
+    var isDeviceCalibrated: Boolean = false
+        private set
+
+    @Volatile
+    var activePath: ActiveLightPath = ActiveLightPath.EAGER
+        private set
+
+    private var consecutiveOver: Int = 0
+    private var consecutiveUnder: Int = 0
+
+    fun calibrateThresholdMicros(measuredMicros: Long) {
+        thresholdMicros = measuredMicros.coerceAtLeast(1L)
+        isDeviceCalibrated = true
+    }
+
+    fun recordTickCostMicros(costMicros: Long): ActiveLightPath {
+        when (mode) {
+            LightingMode.FORCE_LAZYPROP -> {
+                activePath = ActiveLightPath.LAZYPROP
+                consecutiveOver = 0
+                consecutiveUnder = 0
+                return activePath
+            }
+            LightingMode.EAGER_WORLDGEN -> {
+                activePath = ActiveLightPath.EAGER
+                consecutiveOver = 0
+                consecutiveUnder = 0
+                return activePath
+            }
+            LightingMode.NORMAL -> {
+                val cost = costMicros.coerceAtLeast(0L)
+                if (cost > thresholdMicros) {
+                    consecutiveOver++
+                    consecutiveUnder = 0
+                    if (activePath == ActiveLightPath.EAGER && consecutiveOver >= enterFallbackTicks) {
+                        activePath = ActiveLightPath.LAZYPROP
+                        consecutiveOver = 0
+                    }
+                } else {
+                    consecutiveUnder++
+                    consecutiveOver = 0
+                    if (activePath == ActiveLightPath.LAZYPROP && consecutiveUnder >= exitFallbackTicks) {
+                        activePath = ActiveLightPath.EAGER
+                        consecutiveUnder = 0
+                    }
+                }
+                return activePath
+            }
+        }
+    }
+
+    fun reset() {
+        consecutiveOver = 0
+        consecutiveUnder = 0
+        activePath = if (mode == LightingMode.FORCE_LAZYPROP) ActiveLightPath.LAZYPROP else ActiveLightPath.EAGER
+    }
+
+    companion object {
+        const val DEFAULT_THRESHOLD_MICROS: Long = 1_500L
+        const val DEFAULT_ENTER_FALLBACK_TICKS: Int = 3
+        const val DEFAULT_EXIT_FALLBACK_TICKS: Int = 10
+    }
+}
+
 class LightEngine(
     var maxNodesPerFrame: Int = DEFAULT_MAX_NODES_PER_FRAME,
     var maxBudgetNs: Long = DEFAULT_MAX_BUDGET_NS
 ) {
+    val modeController = LightingModeController()
     private val lightLock = Any()
 
     // Primitive ring buffers for time-sliced lightRendered BFS addition & removal waves
@@ -138,6 +238,24 @@ class LightEngine(
      * during chunk generation. Initializes `lightRendered` to match initial terrain lighting so new
      * chunks render cleanly right away.
      */
+    /**
+     * Eager worldgen lighting path (TDD-035c §4.3): runs full synchronous flood with NO time-slice
+     * and gates chunk visibility (`chunk.isGenerationCompleteAndVisible`) until lighting completes.
+     */
+    fun runEagerWorldgenLighting(
+        chunk: Chunk,
+        world: World,
+        chunkLookup: (Long, Long, Long) -> Chunk? = { cx, cy, cz -> world.getChunk(cx, cy, cz) }
+    ) {
+        chunk.isGenerationCompleteAndVisible = false
+        try {
+            initializeChunkLighting(chunk, world, chunkLookup)
+            chunk.needsLightUpdate = false
+        } finally {
+            chunk.isGenerationCompleteAndVisible = true
+        }
+    }
+
     fun initializeChunkLighting(
         chunk: Chunk,
         world: World,

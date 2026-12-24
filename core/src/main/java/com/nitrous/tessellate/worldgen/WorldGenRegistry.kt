@@ -26,6 +26,15 @@ object WorldGenRegistry {
 
     val structoidPass: StructoidPass = StructoidPass()
 
+    private val threadLocalWriter = ThreadLocal.withInitial { WorldgenBulkWriter() }
+
+    /**
+     * Optional capability resolver for budget tiers when executing mod passes.
+     * Defaults to baseline budgets when unbound.
+     */
+    @Volatile
+    var passBudgetProvider: ((pass: WorldgenPassSpec) -> Int)? = null
+
     val isFrozen: Boolean
         get() = frozen
 
@@ -117,10 +126,66 @@ object WorldGenRegistry {
                 for (i in 0 until ordered.size) {
                     ordered[i].generate(chunk, world, columnContext)
                 }
+                executeResolvedModPipeline(chunk, world, columnContext)
             }
         }
         chunk.recalculateEmpty()
         chunk.markDirty()
+    }
+
+    /**
+     * Executes the immutable [ResolvedWorldgenPipeline] attached to [world] without rebuilding
+     * the ordering graph per chunk. Failed stages are skipped while unrelated stages still run;
+     * failed individual passes roll back atomically via [WorldgenBulkWriter].
+     */
+    fun executeResolvedModPipeline(
+        chunk: Chunk,
+        world: World,
+        columnContext: WorldGenColumnContext?
+    ) {
+        val pipeline = world.worldgenPipeline
+        if (pipeline === ResolvedWorldgenPipeline.EMPTY) return
+        val writer = threadLocalWriter.get() ?: return
+
+        for (stage in WorldgenStage.entries) {
+            val stagePlan = pipeline.getStage(stage)
+            if (stagePlan.failed || stagePlan.passes.isEmpty()) continue
+            val isStructureStage = (stage == WorldgenStage.STRUCTURES)
+            val isStructoidStage = (stage == WorldgenStage.STRUCTOIDS)
+
+            for (i in 0 until stagePlan.passes.size) {
+                val spec = stagePlan.passes[i]
+                val budget = passBudgetProvider?.invoke(spec) ?: if (isStructoidStage) {
+                    WorldgenBulkWriter.BASELINE_STRUCTOID_BUDGET
+                } else {
+                    WorldgenBulkWriter.BASELINE_CHUNK_BUDGET
+                }
+
+                writer.beginChunkPass(
+                    world = world,
+                    chunk = chunk,
+                    budgetLimit = budget,
+                    filters = spec.filters,
+                    markAsStructure = isStructureStage
+                )
+                var failed = false
+                try {
+                    val exec = spec.executor
+                    if (exec != null) {
+                        exec(writer, chunk, world, columnContext)
+                    } else if (spec.dataDrivenDefinition != null) {
+                        DataDrivenWorldGenPass(spec.dataDrivenDefinition).generate(chunk, world, columnContext)
+                    }
+                } catch (_: Throwable) {
+                    failed = true
+                }
+                if (failed) {
+                    writer.rollbackPass()
+                } else {
+                    writer.commitChunkPass()
+                }
+            }
+        }
     }
 
     private fun generateFlatChunk(chunk: Chunk) {

@@ -618,9 +618,12 @@ class WorldScene(
             maxOf(streamCallMs, world.lastChunkGenMs)
         } else 0f
 
-        val lightStartNs = if (profileEnabled) System.nanoTime() else 0L
+        world.resetFillWriteBudget()
+        val lightStartNs = System.nanoTime()
         world.stepLighting()
-        val lightingMs = if (profileEnabled) (System.nanoTime() - lightStartNs) * FrameProfiler.NS_TO_MS else 0f
+        val lightElapsedNs = System.nanoTime() - lightStartNs
+        world.lightEngine.modeController.recordTickCostMicros(lightElapsedNs / 1_000L)
+        val lightingMs = if (profileEnabled) lightElapsedNs * FrameProfiler.NS_TO_MS else 0f
 
         val entityStartNs = if (profileEnabled) System.nanoTime() else 0L
         world.tickEntities(deltaTimeSeconds, player.posX, player.posZ)

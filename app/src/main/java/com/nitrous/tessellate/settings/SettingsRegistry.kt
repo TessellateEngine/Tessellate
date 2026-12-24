@@ -16,12 +16,40 @@ class SettingsRegistry(
     private val settings = LinkedHashMap<String, SettingDefinition>()
     private val errors = CopyOnWriteArrayList<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val settingChangeListeners = CopyOnWriteArrayList<(String, Any?, String) -> Unit>()
+    private val settingRegisterListeners = CopyOnWriteArrayList<(SettingDefinition) -> Unit>()
+    private val enabledOverrides = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     var onPersistSetting: ((SettingDefinition, Any?) -> Unit)? = null
     var onResetDefaults: (() -> Unit)? = null
 
     fun addChangeListener(listener: () -> Unit) {
         listeners.add(listener)
+    }
+
+    fun addSettingChangeListener(listener: (settingId: String, newValue: Any?, source: String) -> Unit) {
+        settingChangeListeners.addIfAbsent(listener)
+    }
+
+    fun removeSettingChangeListener(listener: (settingId: String, newValue: Any?, source: String) -> Unit) {
+        settingChangeListeners.remove(listener)
+    }
+
+    fun addSettingRegisterListener(listener: (SettingDefinition) -> Unit) {
+        settingRegisterListeners.addIfAbsent(listener)
+    }
+
+    fun removeSettingRegisterListener(listener: (SettingDefinition) -> Unit) {
+        settingRegisterListeners.remove(listener)
+    }
+
+    fun isEnabled(settingId: String): Boolean = enabledOverrides[settingId] ?: true
+
+    fun setEnabled(settingId: String, enabled: Boolean): Boolean {
+        if (getSetting(settingId) == null) return false
+        enabledOverrides[settingId] = enabled
+        notifyListeners()
+        return true
     }
 
     fun notifyListeners() {
@@ -99,6 +127,9 @@ class SettingsRegistry(
             settings[cleanId] = normalizedDef
         }
         notifyListeners()
+        for (listener in settingRegisterListeners) {
+            listener(normalizedDef)
+        }
         return SettingValidationResult(true)
     }
 
@@ -122,6 +153,11 @@ class SettingsRegistry(
     }
 
     fun getCategory(id: String): SettingCategory? = synchronized(lock) { categories[id] }
+
+    fun getAllCategories(): List<SettingCategory> = synchronized(lock) {
+        categories.values
+            .sortedWith(compareBy<SettingCategory> { it.order }.thenBy { it.label.lowercase() })
+    }
 
     fun getCategories(
         screen: SettingScreenTarget,
@@ -164,7 +200,12 @@ class SettingsRegistry(
         }
     }
 
-    fun setValue(settingId: String, rawValue: Any?, persist: Boolean = true): SettingValidationResult {
+    fun setValue(
+        settingId: String,
+        rawValue: Any?,
+        persist: Boolean = true,
+        source: String = "system"
+    ): SettingValidationResult {
         val def = getSetting(settingId)
             ?: return SettingValidationResult(false, "Unknown setting '$settingId'.")
         val ref = references.get(def.referenceId)
@@ -241,6 +282,9 @@ class SettingsRegistry(
                 onPersistSetting?.invoke(def, sanitizedValue)
             }
             notifyListeners()
+            for (listener in settingChangeListeners) {
+                listener(settingId, sanitizedValue, source)
+            }
             SettingValidationResult(true)
         } catch (t: Throwable) {
             SettingValidationResult(false, "Failed applying setting '$settingId': ${t.message}")

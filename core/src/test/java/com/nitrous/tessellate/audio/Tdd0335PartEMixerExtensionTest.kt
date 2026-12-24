@@ -1,6 +1,8 @@
 // Total tests in this file: 6
 package com.nitrous.tessellate.audio
 
+import com.nitrous.tessellate.modding.CapabilityReach
+import com.nitrous.tessellate.modding.ConsentTier
 import com.nitrous.tessellate.modding.ModCapabilities
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -158,13 +160,15 @@ class Tdd0335PartEMixerExtensionTest {
         val see = ModCapabilities.describe(ModCapabilities.AUDIO_CROSS_MOD_SEE)
         val perSample = ModCapabilities.describe(ModCapabilities.AUDIO_PER_SAMPLE_LUA)
         val globalAtc = ModCapabilities.describe(ModCapabilities.AUDIO_DISABLE_ATC_GLOBAL)
-        val engineObserve = ModCapabilities.describe(ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE)
+        val observe = ModCapabilities.describe(ModCapabilities.AUDIO_ATC_OBSERVE)
 
         assertTrue(disfigure.isLowerHumiliation && !disfigure.isUpperHumiliation)
         assertTrue(see.isLowerHumiliation && !see.isUpperHumiliation)
         assertTrue(perSample.isUpperHumiliation)
         assertTrue(globalAtc.isUpperHumiliation)
-        assertTrue(engineObserve.isEnginePermission)
+        assertFalse(observe.isEnginePermission)
+        assertEquals(ConsentTier.NORMAL, observe.tier)
+        assertEquals(CapabilityReach.SELF, observe.reach)
 
         assertEquals(ModCapabilities.PER_SAMPLE_LUA_WARNING, perSample.warningText)
         assertEquals(ModCapabilities.GLOBAL_ATC_DISABLE_WARNING, globalAtc.warningText)
@@ -182,7 +186,7 @@ class Tdd0335PartEMixerExtensionTest {
             ModCapabilities.AUDIO_MORE_BUDGET to "Extended Audio Budget",
             ModCapabilities.AUDIO_PER_SAMPLE_LUA to "Per-Sample Lua Processing",
             ModCapabilities.AUDIO_DISABLE_ATC_GLOBAL to "Global ATC Override",
-            ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE to "ATC Inspection",
+            ModCapabilities.AUDIO_ATC_OBSERVE to "ATC Inspection",
             ModCapabilities.ENGINE_AUDIO_ATC_CONFIGURE to "ATC Configuration",
             ModCapabilities.ENGINE_AUDIO_ATC_OVERRIDE to "ATC Override",
             ModCapabilities.ENGINE_AUDIO_VOICE_BUDGET_CONFIGURE to "Voice Budget Configuration",

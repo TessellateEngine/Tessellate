@@ -242,7 +242,7 @@ class Tdd0335PartDEventAndBenchmarkTest {
                 "and make performance tweaks accordingly.\n" +
                 "You will see every proposed change before you accept.\n" +
                 "Soooo do you consent, yo?\n" +
-                "You can always do it again in Debug Settings."
+                "You can always do it again in Miscellaneous or Audio settings."
         assertEquals(expectedBody, AudioBenchmarkConsentCopy.BODY)
         assertEquals("[ PROCEED. ]", AudioBenchmarkConsentCopy.PROCEED_BUTTON)
         assertEquals("[ NO THANKS ]", AudioBenchmarkConsentCopy.DECLINE_BUTTON)

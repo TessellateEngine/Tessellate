@@ -21,7 +21,8 @@ data class SettingsTabEntry(
     val isStrikethrough: Boolean = false,
     val isSelected: Boolean = false,
     val isFocusable: Boolean = true,
-    val bounds: Dim2i = Dim2i(0, 0, 0, 0)
+    val bounds: Dim2i = Dim2i(0, 0, 0, 0),
+    val strikeAnnouncement: String = ""
 )
 
 /**
@@ -48,7 +49,9 @@ data class LaidOutOptionRow(
     val touchBounds: Dim2i,
     val overlayTouchBounds: Dim2i,
     val isInViewport: Boolean,
-    val isFocused: Boolean
+    val isFocused: Boolean,
+    val isStruck: Boolean = false,
+    val strikeAnnouncement: String = ""
 )
 
 data class LaidOutGroupHeader(
@@ -131,6 +134,7 @@ class SettingsUiController(
     val searchState = SettingsSearchState()
     val dropdownState = DropdownPopoverState()
     val focusController = SettingsFocusController()
+    val strikeThroughManager = SettingsStrikeThroughManager()
 
     private val collapsedGroups = LinkedHashSet<String>()
     private val collapsedTabGroups = LinkedHashSet<String>()
@@ -187,6 +191,10 @@ class SettingsUiController(
         }
     }
 
+    fun showToast(toast: SettingsToast) {
+        emitToast(toast)
+    }
+
     private fun emitToast(toast: SettingsToast) {
         val listeners = synchronized(stateLock) {
             activeToast = toast
@@ -238,19 +246,23 @@ class SettingsUiController(
     private fun getVisibleTabsLocked(): List<SettingsTabEntry> {
         val result = mutableListOf<SettingsTabEntry>()
         for (tab in SettingsTabId.entries.sortedBy { it.order }) {
+            val strike = strikeThroughManager.getEffectiveStrike(tabId = tab.wireId)
             when (tab) {
                 SettingsTabId.DEBUG -> if (showDebugTab) {
                     result.add(
                         SettingsTabEntry(
                             tabId = tab,
                             label = tab.displayName,
+                            isLocked = strike.isStruck,
+                            isStrikethrough = strike.isStruck,
                             isSelected = activeTab == tab,
-                            isFocusable = true
+                            isFocusable = true,
+                            strikeAnnouncement = strike.toAccessibilityAnnouncement()
                         )
                     )
                 }
                 SettingsTabId.EXPERIMENTS -> {
-                    val locked = !enableExperiments
+                    val locked = !enableExperiments || strike.isStruck
                     result.add(
                         SettingsTabEntry(
                             tabId = tab,
@@ -258,8 +270,9 @@ class SettingsUiController(
                             isLocked = locked,
                             isStrikethrough = locked,
                             isSelected = activeTab == tab,
-                            // Greyed Experiments tab remains focusable so activation triggers locked toast.
-                            isFocusable = true
+                            // Greyed Experiments / struck tab remains focusable so activation triggers locked toast.
+                            isFocusable = true,
+                            strikeAnnouncement = strike.toAccessibilityAnnouncement()
                         )
                     )
                 }
@@ -267,8 +280,11 @@ class SettingsUiController(
                     SettingsTabEntry(
                         tabId = tab,
                         label = tab.displayName,
+                        isLocked = strike.isStruck,
+                        isStrikethrough = strike.isStruck,
                         isSelected = activeTab == tab,
-                        isFocusable = true
+                        isFocusable = true,
+                        strikeAnnouncement = strike.toAccessibilityAnnouncement()
                     )
                 )
             }
@@ -278,17 +294,22 @@ class SettingsUiController(
 
     /**
      * Selects a tab by ID. Returns `false` if blocked (e.g., locked Experiments tab shows toast,
-     * hidden Debug tab is ignored).
+     * struck tab shows strike-through toast, hidden Debug tab is ignored).
      */
     fun selectTab(tabId: SettingsTabId): Boolean {
-        var emitLockedToast = false
+        var emitToastPayload: SettingsToast? = null
         var shouldRefreshHardware = false
         val selected = synchronized(stateLock) {
             if (tabId == SettingsTabId.DEBUG && !showDebugTab) {
                 return@synchronized false
             }
+            val strike = strikeThroughManager.getEffectiveStrike(tabId = tabId.wireId)
+            if (strike.isStruck) {
+                emitToastPayload = strike.toToast(tabId.displayName)
+                return@synchronized false
+            }
             if (tabId == SettingsTabId.EXPERIMENTS && !enableExperiments) {
-                emitLockedToast = true
+                emitToastPayload = SettingsToastCatalog.EXPERIMENTS_LOCKED
                 return@synchronized false
             }
             dropdownState.dismiss()
@@ -300,8 +321,8 @@ class SettingsUiController(
             shouldRefreshHardware = (tabId == SettingsTabId.CONTROLS)
             true
         }
-        if (emitLockedToast) {
-            emitToast(SettingsToastCatalog.EXPERIMENTS_LOCKED)
+        emitToastPayload?.let {
+            emitToast(it)
             return false
         }
         if (shouldRefreshHardware) {
@@ -530,6 +551,11 @@ class SettingsUiController(
                 val inViewport = touch.bottom > partition.pageRect.y && touch.y < partition.pageRect.bottom
                 val isFocused = focusController.activeScope == SettingsFocusScope.PAGE_FRAME &&
                     focusController.focusedPageId == def.id
+                val rowStrike = strikeThroughManager.getEffectiveStrike(
+                    tabId = group.tabId.wireId,
+                    sectionId = group.id,
+                    settingId = def.id
+                )
                 laidOutRows.add(
                     LaidOutOptionRow(
                         definition = def,
@@ -539,7 +565,9 @@ class SettingsUiController(
                         touchBounds = touch,
                         overlayTouchBounds = overlayBounds,
                         isInViewport = inViewport,
-                        isFocused = isFocused
+                        isFocused = isFocused,
+                        isStruck = rowStrike.isStruck,
+                        strikeAnnouncement = rowStrike.toAccessibilityAnnouncement()
                     )
                 )
                 pageCursorY += stride
@@ -561,6 +589,7 @@ class SettingsUiController(
                     id = "tab:${tab.tabId.wireId}",
                     label = tab.label,
                     valueText = when {
+                        tab.strikeAnnouncement.isNotEmpty() -> tab.strikeAnnouncement
                         tab.isLocked -> "Locked"
                         tab.isSelected -> "Selected"
                         else -> ""
@@ -579,7 +608,11 @@ class SettingsUiController(
                 AccessibilityControlNode(
                     id = row.definition.id,
                     label = row.definition.label,
-                    valueText = row.definition.defaultValue?.toString().orEmpty(),
+                    valueText = if (row.strikeAnnouncement.isNotEmpty()) {
+                        row.strikeAnnouncement
+                    } else {
+                        row.definition.defaultValue?.toString().orEmpty()
+                    },
                     controlType = row.definition.controlType,
                     focusScope = SettingsFocusScope.PAGE_FRAME,
                     bounds = row.touchBounds,

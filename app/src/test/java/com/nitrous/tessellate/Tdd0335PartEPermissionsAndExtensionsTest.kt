@@ -111,7 +111,7 @@ class Tdd0335PartEPermissionsAndExtensionsTest {
     fun tier0Observe_andTier1Configure_enforceCapsAndNullificationPermission() {
         val rt = engine.luaModRuntime
         val engCaps = setOf(
-            ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE,
+            ModCapabilities.AUDIO_ATC_OBSERVE,
             ModCapabilities.ENGINE_AUDIO_ATC_CONFIGURE,
             ModCapabilities.ENGINE_AUDIO_VOICE_BUDGET_CONFIGURE,
             ModCapabilities.ENGINE_AUDIO_MIXER_CONFIGURE

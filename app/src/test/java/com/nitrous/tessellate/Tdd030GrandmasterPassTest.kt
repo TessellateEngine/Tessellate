@@ -462,7 +462,7 @@ class Tdd030GrandmasterPassTest {
         awaitSettings(engine)
         engine.onSurfaceChanged(1920, 1080)
         try {
-            assertTrue(engine.settingsRegistry.setValue("tessellate:enable_debug_options", true).isValid)
+            assertTrue(engine.settingsRegistry.setValue("tessellate:misc_show_debug_tab", true).isValid)
             assertTrue(engine.settingsRegistry.setValue("tessellate:debug_ram_usage", true).isValid)
             assertTrue(engine.uiRenderer.refreshThrottledHudTelemetry(force = true, sceneMode = SceneMode.WORLD))
             assertTrue(

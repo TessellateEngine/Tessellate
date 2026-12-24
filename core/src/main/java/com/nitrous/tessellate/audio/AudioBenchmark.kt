@@ -1,11 +1,16 @@
 package com.nitrous.tessellate.audio
 
+import com.nitrous.tessellate.api.ApiResult
+import com.nitrous.tessellate.api.ApiResultCode
+import com.nitrous.tessellate.api.BenchmarkCode
+import com.nitrous.tessellate.api.QueryResult
 import com.nitrous.tessellate.math.Vec3
+import com.nitrous.tessellate.simd.SimdPath
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 
 /**
- * Exact locked consent prompt text required by TDD-033.5 Part D2.
+ * Exact locked consent prompt text required by TDD-033.5 Part D2 / TDD-035e §2.3.
  */
 object AudioBenchmarkConsentCopy {
     const val TITLE = "TESSELATE WANTS TO TEST"
@@ -16,10 +21,151 @@ object AudioBenchmarkConsentCopy {
             "and make performance tweaks accordingly.\n" +
             "You will see every proposed change before you accept.\n" +
             "Soooo do you consent, yo?\n" +
-            "You can always do it again in Debug Settings."
+            "You can always do it again in Miscellaneous or Audio settings."
 
     const val PROCEED_BUTTON = "[ PROCEED. ]"
     const val DECLINE_BUTTON = "[ NO THANKS ]"
+}
+
+/**
+ * Benchmark execution scope using the single unified everything-benchmark controller (TDD-035e §2.5-2.6).
+ */
+enum class BenchmarkScope(val displayName: String) {
+    EVERYTHING("Everything Benchmark"),
+    AUDIO_ONLY("Audio Benchmark")
+}
+
+/**
+ * Eligibility classification for the TDD-035e §2.1 everything-benchmark inventory.
+ * Non-eligible settings are surfaced explicitly as "not benchmarkable", never silently omitted.
+ */
+enum class BenchmarkEligibility(val displayLabel: String) {
+    ELIGIBLE("eligible"),
+    NOT_BENCHMARKABLE("not benchmarkable")
+}
+
+/**
+ * Single path entry in the unified everything-benchmark catalog.
+ */
+data class BenchmarkPathDescriptor(
+    val id: String,
+    val label: String,
+    val category: String,
+    val eligibility: BenchmarkEligibility,
+    val reason: String
+)
+
+/**
+ * Single source of truth listing both eligible performance-relevant paths (audio, SIMD, lighting,
+ * tick rate/throttling, render distance/culling) and non-eligible settings explicitly tagged
+ * "not benchmarkable" (TDD-035e §2.1).
+ */
+object BenchmarkPathCatalog {
+    val ALL_PATHS: List<BenchmarkPathDescriptor> = buildList {
+        // --- Eligible: Audio ---
+        add(BenchmarkPathDescriptor("audio.voice_budget", "Voice Budget", "Audio", BenchmarkEligibility.ELIGIBLE, "Scales active voice mixing CPU cost."))
+        add(BenchmarkPathDescriptor("audio.resampling_quality", "Resampling Quality", "Audio", BenchmarkEligibility.ELIGIBLE, "Linear vs cubic interpolation overhead."))
+        add(BenchmarkPathDescriptor("audio.occlusion_grid", "Audio Occlusion Cache", "Audio", BenchmarkEligibility.ELIGIBLE, "4-bit spatial occlusion grid memory & recompute."))
+        add(BenchmarkPathDescriptor("audio.recompute_interval", "Spatial Refresh Interval", "Audio", BenchmarkEligibility.ELIGIBLE, "Tick cadence for spatial audio updates."))
+        add(BenchmarkPathDescriptor("audio.performance_mode", "Adaptive Rate Tier Hold", "Audio", BenchmarkEligibility.ELIGIBLE, "Reduces sample-rate tier thrashing."))
+
+        // --- Eligible: SIMD kernels (TDD-035d) ---
+        for (simdPath in SimdPath.entries) {
+            add(
+                BenchmarkPathDescriptor(
+                    id = "simd.${simdPath.wireId}",
+                    label = simdPath.displayName,
+                    category = "SIMD",
+                    eligibility = BenchmarkEligibility.ELIGIBLE,
+                    reason = "Native kernel parity & speedup vs scalar Kotlin."
+                )
+            )
+        }
+
+        // --- Eligible: Lighting, Tick, Rendering & Culling (TDD-035c / 034b) ---
+        add(BenchmarkPathDescriptor("lighting.mode_threshold", "Lighting Mode & Threshold", "Lighting", BenchmarkEligibility.ELIGIBLE, "Propagation latency & BFS queue pressure."))
+        add(BenchmarkPathDescriptor("tick.rate_throttling", "Tick Rate & Throttling", "Simulation", BenchmarkEligibility.ELIGIBLE, "Simulation cadence under bounded queues."))
+        add(BenchmarkPathDescriptor("renderer.render_distance", "Render Distance", "Rendering", BenchmarkEligibility.ELIGIBLE, "Chunk draw & mesh volume scales cubically."))
+        add(BenchmarkPathDescriptor("renderer.occlusion_culling", "Occlusion Culling", "Culling", BenchmarkEligibility.ELIGIBLE, "Visibility pass overhead vs saved overdraw."))
+        add(BenchmarkPathDescriptor("Renderer.parallelChunkMeshing", "Parallel Chunk Meshing", "Rendering", BenchmarkEligibility.ELIGIBLE, "Multi-thread mesh throughput."))
+        add(BenchmarkPathDescriptor("World.asyncMeshPrebuild", "Async Mesh Prebuild", "Rendering", BenchmarkEligibility.ELIGIBLE, "Background chunk rebuild contention."))
+        add(BenchmarkPathDescriptor("Renderer.enableChunkSubDataUpload", "Chunk Sub-Data Upload", "Rendering", BenchmarkEligibility.ELIGIBLE, "Partial VBO upload vs full reallocation."))
+        add(BenchmarkPathDescriptor("Hud.enableUiFrequencyDecoupling", "HUD Frequency Decoupling", "UI", BenchmarkEligibility.ELIGIBLE, "HUD redraw cadence impact."))
+        add(BenchmarkPathDescriptor("Boot.enableFastBootPrefetch", "FastBoot Prefetch", "Boot", BenchmarkEligibility.ELIGIBLE, "Class prefetch startup cost."))
+        add(BenchmarkPathDescriptor("Ui.enableTextLayoutCache", "Text Layout Cache", "UI", BenchmarkEligibility.ELIGIBLE, "Glyph measurement cache hit rate."))
+        add(BenchmarkPathDescriptor("Renderer.useNativeMemoryPooling", "Native Memory Pooling", "Memory", BenchmarkEligibility.ELIGIBLE, "Direct ByteBuffer GC avoidance."))
+
+        // --- Explicitly NOT benchmarkable (TDD-035e §2.1) ---
+        add(BenchmarkPathDescriptor("settings.keybinds", "Keybinds", "Controls", BenchmarkEligibility.NOT_BENCHMARKABLE, "User input preference with zero runtime cost."))
+        add(BenchmarkPathDescriptor("settings.color_pickers", "Color Pickers", "Appearance", BenchmarkEligibility.NOT_BENCHMARKABLE, "Visual color choice with no frame-time cost."))
+        add(BenchmarkPathDescriptor("settings.accessibility_toggles", "Accessibility Toggles", "Accessibility", BenchmarkEligibility.NOT_BENCHMARKABLE, "User accommodation preference."))
+        add(BenchmarkPathDescriptor("settings.preference_toggles", "Preference Toggles", "Preferences", BenchmarkEligibility.NOT_BENCHMARKABLE, "UX toggle (e.g. invert Y, auto-jump) with no measurable runtime cost."))
+    }
+
+    val ELIGIBLE_PATHS: List<BenchmarkPathDescriptor>
+        get() = ALL_PATHS.filter { it.eligibility == BenchmarkEligibility.ELIGIBLE }
+
+    val NON_BENCHMARKABLE_PATHS: List<BenchmarkPathDescriptor>
+        get() = ALL_PATHS.filter { it.eligibility == BenchmarkEligibility.NOT_BENCHMARKABLE }
+
+    fun eligibilityFor(pathId: String): BenchmarkEligibility =
+        ALL_PATHS.firstOrNull { it.id == pathId }?.eligibility ?: BenchmarkEligibility.NOT_BENCHMARKABLE
+}
+
+/**
+ * Captured measurement context for benchmark validity, staleness checks, and export (TDD-035e §2.4 & §3).
+ * Missing/unknown fields MUST remain `"unavailable"`, never silently faked as valid measurements.
+ */
+data class BenchmarkMeasurementContext(
+    val deviceModel: String? = null,
+    val cpuFeatures: String? = null,
+    val compiledInFlags: Map<String, Boolean> = emptyMap(),
+    val appVersion: String? = null,
+    val engineVersion: String? = null,
+    val tickRateHz: Int? = null,
+    val thermalState: String? = null,
+    val capturedAtEpochMs: Long = 0L
+) {
+    fun displayOrUnavailable(value: String?): String =
+        if (value.isNullOrBlank()) UNAVAILABLE else value
+
+    /**
+     * Returns true if any staleness-defining field differs from [current] (TDD-035e §2.4).
+     */
+    fun isStaleComparedTo(current: BenchmarkMeasurementContext): Boolean {
+        if (displayOrUnavailable(deviceModel) != displayOrUnavailable(current.deviceModel)) return true
+        if (displayOrUnavailable(appVersion) != displayOrUnavailable(current.appVersion)) return true
+        if (displayOrUnavailable(engineVersion) != displayOrUnavailable(current.engineVersion)) return true
+        if (displayOrUnavailable(cpuFeatures) != displayOrUnavailable(current.cpuFeatures)) return true
+        if (displayOrUnavailable(thermalState) != displayOrUnavailable(current.thermalState)) return true
+        return false
+    }
+
+    /**
+     * Plain-text exportable measurement context block (TDD-035e §3).
+     * Missing fields are explicitly marked `"unavailable"`.
+     */
+    fun toExportBlock(isStale: Boolean = false): String = buildString {
+        appendLine("=== Tessellate Benchmark Context ===")
+        appendLine("status: ${if (isStale) "STALE" else "CURRENT"}")
+        appendLine("deviceModel: ${displayOrUnavailable(deviceModel)}")
+        appendLine("cpuFeatures: ${displayOrUnavailable(cpuFeatures)}")
+        appendLine("appVersion: ${displayOrUnavailable(appVersion)}")
+        appendLine("engineVersion: ${displayOrUnavailable(engineVersion)}")
+        appendLine("tickRateHz: ${tickRateHz?.toString() ?: UNAVAILABLE}")
+        appendLine("thermalState: ${displayOrUnavailable(thermalState)}")
+        if (compiledInFlags.isEmpty()) {
+            appendLine("compiledIn: $UNAVAILABLE")
+        } else {
+            val flags = compiledInFlags.entries.sortedBy { it.key }.joinToString(", ") { "${it.key}=${it.value}" }
+            appendLine("compiledIn: $flags")
+        }
+        append("capturedAtEpochMs: $capturedAtEpochMs")
+    }
+
+    companion object {
+        const val UNAVAILABLE = "unavailable"
+    }
 }
 
 /**
@@ -32,7 +178,8 @@ data class BenchmarkWorkload(
     val framesPerBuffer: Int = 480, // 48,000 / 480 = 100 blocks/sec (10ms callback period)
     val blocksPerStage: Int = 20,
     val voiceStages: List<Int> = listOf(32, 64, 128),
-    val advertisedMaxVoices: Int = 256
+    val advertisedMaxVoices: Int = 256,
+    val scope: BenchmarkScope = BenchmarkScope.EVERYTHING
 ) {
     val callbackPeriodNs: Long
         get() = ((framesPerBuffer.toDouble() / sampleRateHz.toDouble()) * 1_000_000_000.0).toLong()
@@ -71,7 +218,7 @@ enum class BenchmarkSettingKey {
 }
 
 /**
- * A single proposed setting tweak with human-readable labels and expandable raw diagnostics.
+ * A single proposed setting tweak with current-vs-proposed labels and raw diagnostics (TDD-035e §3).
  */
 data class ProposedSettingChange(
     val key: BenchmarkSettingKey,
@@ -79,13 +226,15 @@ data class ProposedSettingChange(
     val recommendedDisplayValue: String,
     val rawValue: String,
     val reason: String,
-    var accepted: Boolean = true
+    var accepted: Boolean = true,
+    val currentDisplayValue: String = "Current"
 )
 
 /**
- * Full deterministic benchmark outcome ready for player review.
+ * Full deterministic benchmark outcome ready for player review (renamed from `AudioBenchmarkProposal`
+ * in TDD-035e §2.2 — single settings-agnostic model, no fork).
  */
-data class AudioBenchmarkProposal(
+data class BenchmarkProposal(
     val metrics: AudioBenchmarkMetrics,
     val recommendedProfile: VoicePoolProfile,
     val recommendedResampling: ResamplingQuality,
@@ -93,8 +242,13 @@ data class AudioBenchmarkProposal(
     val recommendedRecomputeIntervalTicks: Int,
     val recommendedPerformanceMode: Boolean,
     val changes: List<ProposedSettingChange>,
-    val isConservativeDefault: Boolean = false
-)
+    val isConservativeDefault: Boolean = false,
+    val scope: BenchmarkScope = BenchmarkScope.EVERYTHING,
+    val context: BenchmarkMeasurementContext = BenchmarkMeasurementContext()
+) {
+    fun isStaleComparedTo(current: BenchmarkMeasurementContext): Boolean =
+        context.isStaleComparedTo(current)
+}
 
 /**
  * Locked conservative defaults applied when the player chooses `[ NO THANKS ]` (Appendix A1).
@@ -125,7 +279,11 @@ object ConservativeAudioDefaults {
         audioManager.setAdaptiveRatePerformanceMode(performanceMode)
     }
 
-    fun asProposal(advertisedMaxVoices: Int = voiceCap): AudioBenchmarkProposal {
+    fun asProposal(
+        advertisedMaxVoices: Int = voiceCap,
+        scope: BenchmarkScope = BenchmarkScope.EVERYTHING,
+        context: BenchmarkMeasurementContext = BenchmarkMeasurementContext()
+    ): BenchmarkProposal {
         val metrics = AudioBenchmarkMetrics(
             workloadId = "conservative_defaults",
             cpuUtilizationRatio = 0.0f,
@@ -137,7 +295,7 @@ object ConservativeAudioDefaults {
             stableTestedVoices = voiceCap,
             stabilityPassed = true
         )
-        return AudioBenchmarkProposal(
+        return BenchmarkProposal(
             metrics = metrics,
             recommendedProfile = voiceProfile,
             recommendedResampling = resamplingQuality,
@@ -150,39 +308,53 @@ object ConservativeAudioDefaults {
                     label = "Voice Pool",
                     recommendedDisplayValue = "Low (64 voices)",
                     rawValue = "profile=low; maxVoices=64",
-                    reason = "Conservative default applied because benchmark was skipped."
+                    reason = "Conservative default applied because benchmark was skipped.",
+                    currentDisplayValue = "Auto"
                 ),
                 ProposedSettingChange(
                     key = BenchmarkSettingKey.RESAMPLING_QUALITY,
                     label = "Audio Resampling",
                     recommendedDisplayValue = "Linear (Lightweight)",
                     rawValue = "quality=linear",
-                    reason = "Lowest CPU overhead until calibrated."
+                    reason = "Lowest CPU overhead until calibrated.",
+                    currentDisplayValue = "Auto"
                 ),
                 ProposedSettingChange(
                     key = BenchmarkSettingKey.OCCLUSION_GRID_SIZE,
                     label = "Occlusion Cache",
                     recommendedDisplayValue = "16×16 grid",
                     rawValue = "gridSize=16; bytes=128",
-                    reason = "Conservative 4-bit memory & recompute footprint."
+                    reason = "Conservative 4-bit memory & recompute footprint.",
+                    currentDisplayValue = "Auto"
                 )
             ),
-            isConservativeDefault = true
+            isConservativeDefault = true,
+            scope = scope,
+            context = context
         )
     }
 }
 
 /**
- * Runs repeatable audio benchmark workloads on a background thread and maps measured metrics
- * deterministically (Appendix A1) to proposed setting tweaks.
+ * Runs repeatable benchmark workloads on a background thread and maps measured metrics
+ * deterministically (Appendix A1 / TDD-035e §2) to proposed setting tweaks.
  */
 object AudioBenchmarkRunner {
 
     /**
-     * Pure deterministic decision mapping (Appendix A1).
-     * Given identical [AudioBenchmarkMetrics], always returns the exact same [AudioBenchmarkProposal].
+     * Pure deterministic decision mapping (Appendix A1 / TDD-035e §2.2).
+     * Given identical [AudioBenchmarkMetrics], always returns the exact same [BenchmarkProposal].
      */
-    fun buildDeterministicProposal(metrics: AudioBenchmarkMetrics): AudioBenchmarkProposal {
+    fun buildDeterministicProposal(
+        metrics: AudioBenchmarkMetrics,
+        scope: BenchmarkScope = BenchmarkScope.EVERYTHING,
+        context: BenchmarkMeasurementContext = BenchmarkMeasurementContext(),
+        currentProfile: VoicePoolProfile? = null,
+        currentResampling: ResamplingQuality? = null,
+        currentOcclusionGrid: Int? = null,
+        currentRecomputeTicks: Int? = null,
+        currentPerfMode: Boolean? = null
+    ): BenchmarkProposal {
         val recurringUnderruns = metrics.underrunCount >= 2 || !metrics.stabilityPassed
         val profile = if (recurringUnderruns) {
             ConservativeAudioDefaults.voiceProfile
@@ -250,28 +422,32 @@ object AudioBenchmarkRunner {
                     "Recurring underruns detected — conservative Low (64) profile selected."
                 } else {
                     "Matched to measured stable voice capacity."
-                }
+                },
+                currentDisplayValue = currentProfile?.let { "${it.name.lowercase().replaceFirstChar { c -> c.uppercase() }} (${it.targetVoices} voices)" } ?: "Default"
             ),
             ProposedSettingChange(
                 key = BenchmarkSettingKey.RESAMPLING_QUALITY,
                 label = "Audio Resampling",
                 recommendedDisplayValue = resamplingLabel,
                 rawValue = "p95=${formatPct(p95)}; p99=${formatPct(p99)}",
-                reason = resamplingReason
+                reason = resamplingReason,
+                currentDisplayValue = currentResampling?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "Default"
             ),
             ProposedSettingChange(
                 key = BenchmarkSettingKey.OCCLUSION_GRID_SIZE,
                 label = "Occlusion Cache",
                 recommendedDisplayValue = "${occlusionGrid}×${occlusionGrid} grid",
                 rawValue = "gridSize=$occlusionGrid; bytes=${(occlusionGrid * occlusionGrid + 1) / 2}",
-                reason = "Balanced 4-bit cache size for your device speed."
+                reason = "Balanced 4-bit cache size for your device speed.",
+                currentDisplayValue = currentOcclusionGrid?.let { "${it}×${it} grid" } ?: "Default"
             ),
             ProposedSettingChange(
                 key = BenchmarkSettingKey.RECOMPUTE_INTERVAL_TICKS,
                 label = "Spatial Refresh Rate",
                 recommendedDisplayValue = "Every $recomputeTicks ticks",
                 rawValue = "intervalTicks=$recomputeTicks; range=5..30",
-                reason = "Tickwise spatial update cadence tuned to CPU load."
+                reason = "Tickwise spatial update cadence tuned to CPU load.",
+                currentDisplayValue = currentRecomputeTicks?.let { "Every $it ticks" } ?: "Default"
             ),
             ProposedSettingChange(
                 key = BenchmarkSettingKey.PERFORMANCE_MODE,
@@ -282,11 +458,12 @@ object AudioBenchmarkRunner {
                     "Reduces sample-rate tier switching on tighter headroom."
                 } else {
                     "Uses smooth contiguous quality transitions."
-                }
+                },
+                currentDisplayValue = currentPerfMode?.let { if (it) "On (Performance Hold)" else "Off (Contiguous Tiers)" } ?: "Default"
             )
         )
 
-        return AudioBenchmarkProposal(
+        return BenchmarkProposal(
             metrics = metrics,
             recommendedProfile = profile,
             recommendedResampling = resampling,
@@ -294,24 +471,37 @@ object AudioBenchmarkRunner {
             recommendedRecomputeIntervalTicks = recomputeTicks,
             recommendedPerformanceMode = perfMode,
             changes = changes,
-            isConservativeDefault = false
+            isConservativeDefault = false,
+            scope = scope,
+            context = context
         )
     }
 
     /**
-     * Executes a deterministic synthetic audio workload using an isolated `:core` mixer pipeline
-     * so live game audio is never disturbed. Safe to invoke on a background thread.
+     * Executes a deterministic synthetic workload using an isolated `:core` mixer pipeline
+     * so live game audio is never disturbed. Emits stage progress and respects [isCancelled].
      */
-    fun runWorkload(workload: BenchmarkWorkload = BenchmarkWorkload()): AudioBenchmarkProposal {
+    fun runWorkload(
+        workload: BenchmarkWorkload = BenchmarkWorkload(),
+        context: BenchmarkMeasurementContext = BenchmarkMeasurementContext(),
+        isCancelled: () -> Boolean = { false },
+        onStageProgress: ((stageIndex: Int, stageCount: Int, stageLabel: String) -> Unit)? = null
+    ): BenchmarkProposal {
         val clip = WavSoundDecoder.generateSine(frequencyHz = 440.0, durationSeconds = 0.25, sampleRate = workload.sampleRateHz)
         val periodNs = workload.callbackPeriodNs.coerceAtLeast(1L)
-        val blockTimings = ArrayList<Long>(workload.blocksPerStage * workload.voiceStages.size)
+        val stageCount = workload.voiceStages.size.coerceAtLeast(1)
+        val blockTimings = ArrayList<Long>(workload.blocksPerStage * stageCount)
 
         var maxStableVoices = workload.voiceStages.firstOrNull() ?: 64
         var underruns = 0
         var totalElapsedNs = 0L
 
-        for (stageVoices in workload.voiceStages) {
+        for ((idx, stageVoices) in workload.voiceStages.withIndex()) {
+            if (isCancelled()) {
+                throw BenchmarkCancelledException("Benchmark cancelled before stage ${idx + 1}/$stageCount.")
+            }
+            onStageProgress?.invoke(idx + 1, stageCount, "Stage ${idx + 1}/$stageCount · $stageVoices voices")
+
             val vm = VoiceManager(initialHardwareMaxVoices = workload.advertisedMaxVoices)
             vm.setVoiceBudget(stageVoices)
             vm.priorityReserveCount = 0
@@ -350,6 +540,9 @@ object AudioBenchmarkRunner {
 
             var stageUnderruns = 0
             for (b in 0 until workload.blocksPerStage) {
+                if (isCancelled()) {
+                    throw BenchmarkCancelledException("Benchmark cancelled during stage ${idx + 1}/$stageCount.")
+                }
                 val t0 = System.nanoTime()
                 val slotIdx = mixer.mixNextBlock(workload.sampleRateHz, workload.framesPerBuffer)
                 val dt = (System.nanoTime() - t0).coerceAtLeast(1L)
@@ -388,13 +581,13 @@ object AudioBenchmarkRunner {
             stableTestedVoices = maxStableVoices,
             stabilityPassed = stabilityPassed
         )
-        return buildDeterministicProposal(metrics)
+        return buildDeterministicProposal(metrics = metrics, scope = workload.scope, context = context)
     }
 
     /**
      * Applies only the accepted [ProposedSettingChange] entries to [audioManager].
      */
-    fun applyAcceptedChanges(audioManager: AudioManager, proposal: AudioBenchmarkProposal) {
+    fun applyAcceptedChanges(audioManager: AudioManager, proposal: BenchmarkProposal) {
         for (change in proposal.changes) {
             if (!change.accepted) continue
             when (change.key) {
@@ -428,23 +621,56 @@ object AudioBenchmarkRunner {
 }
 
 /**
- * State machine enforcing Part D2 consent, background execution, gameplay pause,
- * first-launch auto-offer once, and strict prohibition of in-world recalibration.
+ * Internal cancellation signal caught inside [AudioBenchmarkController.proceedWithConsent]
+ * and mapped to terminal outcome [BenchmarkCode.CANCELLED] in UI state (TDD-035e §2.3).
+ */
+class BenchmarkCancelledException(message: String = "Benchmark cancelled.") : RuntimeException(message)
+
+/**
+ * Staleness descriptor returned by `benchmark.getStaleness()` (TDD-035.3 §6).
+ */
+data class BenchmarkStaleness(
+    val isStale: Boolean,
+    val hasResult: Boolean,
+    val reason: String? = null
+)
+
+/**
+ * Unified benchmark state machine enforcing consent, background execution, gameplay pause,
+ * stage progress, cancellation, `try/catch/finally` failure recovery, and prohibition of
+ * in-world recalibration (TDD-033.5 Part D2 + TDD-035e §2 & §3).
  */
 class AudioBenchmarkController(
     private val audioManager: AudioManager,
-    private val workloadRunner: (BenchmarkWorkload) -> AudioBenchmarkProposal = { AudioBenchmarkRunner.runWorkload(it) },
+    private val workloadRunner: (BenchmarkWorkload) -> BenchmarkProposal = DEFAULT_RUNNER,
     private val onPauseGameplayChanged: (Boolean) -> Unit = {},
     private val onFirstLaunchOfferPersisted: () -> Unit = {},
-    initialFirstLaunchOffered: Boolean = false
+    initialFirstLaunchOffered: Boolean = false,
+    private val contextProvider: () -> BenchmarkMeasurementContext = {
+        BenchmarkMeasurementContext(capturedAtEpochMs = System.currentTimeMillis())
+    }
 ) {
     sealed class UiState {
         data object Idle : UiState()
-        data class AwaitingConsent(val isManualRecalibration: Boolean) : UiState()
-        data object Running : UiState()
+        data class AwaitingConsent(
+            val isManualRecalibration: Boolean,
+            val scope: BenchmarkScope = BenchmarkScope.EVERYTHING
+        ) : UiState()
+        data class Running(
+            val scope: BenchmarkScope = BenchmarkScope.EVERYTHING,
+            val stageIndex: Int = 0,
+            val stageCount: Int = 1,
+            val stageLabel: String = "Preparing benchmark..."
+        ) : UiState()
         data class ReviewingResults(
-            val proposal: AudioBenchmarkProposal,
-            val showRawNumbers: Boolean = false
+            val proposal: BenchmarkProposal,
+            val showRawNumbers: Boolean = false,
+            val isStale: Boolean = false
+        ) : UiState()
+        data class Failed(
+            val code: BenchmarkCode,
+            val message: String,
+            val scope: BenchmarkScope = BenchmarkScope.EVERYTHING
         ) : UiState()
     }
 
@@ -461,9 +687,18 @@ class AudioBenchmarkController(
         private set
 
     @Volatile
+    var lastScope: BenchmarkScope = BenchmarkScope.EVERYTHING
+        private set
+
+    @Volatile
+    var lastCompletedProposal: BenchmarkProposal? = null
+        private set
+
+    @Volatile
     var onStateChanged: ((UiState) -> Unit)? = null
 
     private val running = AtomicBoolean(false)
+    private val cancelRequested = AtomicBoolean(false)
 
     /**
      * Auto-offers the benchmark ONCE after the main menu loads.
@@ -473,61 +708,231 @@ class AudioBenchmarkController(
         if (inWorld || firstLaunchOfferShown || uiState != UiState.Idle) return false
         firstLaunchOfferShown = true
         onFirstLaunchOfferPersisted()
-        setState(UiState.AwaitingConsent(isManualRecalibration = false))
+        lastScope = BenchmarkScope.EVERYTHING
+        setState(UiState.AwaitingConsent(isManualRecalibration = false, scope = BenchmarkScope.EVERYTHING))
         return true
     }
 
     /**
-     * Requests manual recalibration (e.g., from Debug Settings).
+     * Requests manual recalibration (from Miscellaneous for [BenchmarkScope.EVERYTHING]
+     * or Audio tab for [BenchmarkScope.AUDIO_ONLY]).
      *
      * Rules:
      * - **Prohibited inside an active world** (throws [IllegalStateException] consistently).
      * - **Requires fresh consent every run** (always transitions to [UiState.AwaitingConsent]).
      */
-    fun requestRecalibration(inWorld: Boolean) {
+    fun requestRecalibration(inWorld: Boolean, scope: BenchmarkScope = BenchmarkScope.EVERYTHING) {
         if (inWorld) {
             throw IllegalStateException(
-                "Audio benchmark recalibration is prohibited while inside an active world."
+                "Benchmark recalibration is prohibited while inside an active world."
             )
         }
-        setState(UiState.AwaitingConsent(isManualRecalibration = true))
+        lastScope = scope
+        setState(UiState.AwaitingConsent(isManualRecalibration = true, scope = scope))
     }
 
     /**
      * Handles `[ NO THANKS ]`: applies locked conservative defaults (Appendix A1) and closes prompt.
      */
-    fun declineConsent(): AudioBenchmarkProposal {
+    fun declineConsent(): BenchmarkProposal {
+        val ctx = contextProvider()
         ConservativeAudioDefaults.applyTo(audioManager)
         onPauseGameplayChanged(false)
         setState(UiState.Idle)
-        return ConservativeAudioDefaults.asProposal(audioManager.getCapabilities().maxVoices)
+        return ConservativeAudioDefaults.asProposal(
+            advertisedMaxVoices = audioManager.getCapabilities().maxVoices,
+            scope = lastScope,
+            context = ctx
+        )
+    }
+
+    /**
+     * Signals cancellation for an in-flight benchmark run.
+     * The background worker transitions cleanly to [UiState.Failed] with [BenchmarkCode.CANCELLED]
+     * and never applies incomplete proposals.
+     */
+    fun cancelRunning() {
+        if (running.get()) {
+            cancelRequested.set(true)
+        }
+    }
+
+    /**
+     * Cold-path cancellation returning [ApiResult] (TDD-035.3 §6).
+     */
+    fun cancelRunningResult(): ApiResult {
+        if (!running.get()) {
+            return ApiResult.of(BenchmarkCode.UNAVAILABLE, "No benchmark run is currently active.")
+        }
+        cancelRequested.set(true)
+        return ApiResult.OK
+    }
+
+    /**
+     * Returns the most recent completed benchmark proposal (TDD-035.3 §6).
+     */
+    fun getLastResult(): QueryResult<BenchmarkProposal> {
+        val proposal = lastCompletedProposal
+            ?: return QueryResult.err(BenchmarkCode.UNAVAILABLE, "No benchmark result has been recorded yet.")
+        return QueryResult.ok(proposal)
+    }
+
+    /**
+     * Returns whether the last recorded benchmark result is stale relative to current device/app context.
+     */
+    fun getStaleness(): QueryResult<BenchmarkStaleness> {
+        val proposal = lastCompletedProposal
+            ?: return QueryResult.ok(
+                BenchmarkStaleness(
+                    isStale = true,
+                    hasResult = false,
+                    reason = "No benchmark result recorded yet."
+                )
+            )
+        val nowContext = contextProvider()
+        val stale = proposal.isStaleComparedTo(nowContext)
+        val reason = if (!stale) {
+            null
+        } else when {
+            proposal.context.deviceModel != nowContext.deviceModel -> "Device model changed."
+            proposal.context.appVersion != nowContext.appVersion -> "App version changed."
+            proposal.context.cpuFeatures != nowContext.cpuFeatures -> "CPU/SIMD features changed."
+            else -> "Benchmark result is older than the staleness threshold."
+        }
+        return QueryResult.ok(BenchmarkStaleness(isStale = stale, hasResult = true, reason = reason))
+    }
+
+    /**
+     * Transitions from [UiState.Failed] back to [UiState.AwaitingConsent] for a fresh retry.
+     */
+    fun retryAfterFailure() {
+        val cur = uiState
+        if (cur is UiState.Failed) {
+            lastScope = cur.scope
+            setState(UiState.AwaitingConsent(isManualRecalibration = true, scope = cur.scope))
+        }
     }
 
     /**
      * Handles `[ PROCEED. ]`: pauses gameplay and executes the deterministic benchmark
-     * strictly on a background thread (`Tessellate-AudioBenchmark`).
+     * strictly on a background thread (`Tessellate-Benchmark`).
+     *
+     * Returns start operation result ([ApiResult.OK], [BenchmarkCode.ALREADY_RUNNING],
+     * [BenchmarkCode.CONSENT_REQUIRED], or [BenchmarkCode.NO_PATHS]). Terminal run outcomes
+     * ([BenchmarkCode.FAILED], [BenchmarkCode.CANCELLED]) are reported via [uiState], never
+     * returned here (TDD-035a §2.3 / TDD-035e §2.3).
      */
     fun proceedWithConsent(
         workload: BenchmarkWorkload = BenchmarkWorkload(
-            advertisedMaxVoices = audioManager.getCapabilities().maxVoices.coerceAtLeast(64)
+            advertisedMaxVoices = audioManager.getCapabilities().maxVoices.coerceAtLeast(64),
+            scope = lastScope
         ),
         runOnBackgroundThread: Boolean = true,
-        onComplete: ((AudioBenchmarkProposal) -> Unit)? = null
-    ) {
-        if (uiState !is UiState.AwaitingConsent) {
-            throw IllegalStateException("Consent prompt must be accepted before running benchmark.")
+        onComplete: ((BenchmarkProposal) -> Unit)? = null
+    ): ApiResult {
+        if (running.get()) {
+            return ApiResult.of(BenchmarkCode.ALREADY_RUNNING, "A benchmark run is already in progress.")
         }
-        if (!running.compareAndSet(false, true)) return
+        val consentState = uiState as? UiState.AwaitingConsent
+            ?: return ApiResult.of(
+                BenchmarkCode.CONSENT_REQUIRED,
+                "Consent prompt must be accepted before running benchmark."
+            )
+        if (workload.voiceStages.isEmpty()) {
+            return ApiResult.of(BenchmarkCode.NO_PATHS, "Benchmark workload has no stages to run.")
+        }
+        if (!running.compareAndSet(false, true)) {
+            return ApiResult.of(BenchmarkCode.ALREADY_RUNNING, "A benchmark run is already in progress.")
+        }
+
+        val activeScope = consentState.scope
+        val effectiveWorkload = workload.copy(scope = activeScope)
+        val stageCount = effectiveWorkload.voiceStages.size.coerceAtLeast(1)
+        cancelRequested.set(false)
         onPauseGameplayChanged(true)
-        setState(UiState.Running)
+        setState(
+            UiState.Running(
+                scope = activeScope,
+                stageIndex = 1,
+                stageCount = stageCount,
+                stageLabel = "Stage 1/$stageCount · ${effectiveWorkload.voiceStages.first()} voices"
+            )
+        )
 
         val task = Runnable {
             try {
                 lastRunThreadName = Thread.currentThread().name
-                val proposal = workloadRunner(workload)
-                setState(UiState.ReviewingResults(proposal = proposal, showRawNumbers = false))
-                onComplete?.invoke(proposal)
+                val startContext = contextProvider()
+                val rawProposal = if (workloadRunner === DEFAULT_RUNNER) {
+                    AudioBenchmarkRunner.runWorkload(
+                        workload = effectiveWorkload,
+                        context = startContext,
+                        isCancelled = { cancelRequested.get() },
+                        onStageProgress = { idx, total, label ->
+                            setState(UiState.Running(activeScope, idx, total, label))
+                        }
+                    )
+                } else {
+                    if (cancelRequested.get()) {
+                        throw BenchmarkCancelledException()
+                    }
+                    workloadRunner(effectiveWorkload)
+                }
+
+                if (cancelRequested.get()) {
+                    throw BenchmarkCancelledException()
+                }
+
+                val enrichedProposal = rawProposal.copy(
+                    scope = activeScope,
+                    context = if (rawProposal.context.deviceModel == null &&
+                        rawProposal.context.appVersion == null &&
+                        rawProposal.context.cpuFeatures == null
+                    ) {
+                        startContext
+                    } else {
+                        rawProposal.context
+                    }
+                )
+                val nowContext = contextProvider()
+                val stale = enrichedProposal.isStaleComparedTo(nowContext)
+                lastCompletedProposal = enrichedProposal
+                setState(
+                    UiState.ReviewingResults(
+                        proposal = enrichedProposal,
+                        showRawNumbers = false,
+                        isStale = stale
+                    )
+                )
+                onComplete?.invoke(enrichedProposal)
+            } catch (cancelled: BenchmarkCancelledException) {
+                setState(
+                    UiState.Failed(
+                        code = BenchmarkCode.CANCELLED,
+                        message = cancelled.message ?: "Benchmark cancelled. No settings were changed.",
+                        scope = activeScope
+                    )
+                )
+            } catch (t: Throwable) {
+                if (cancelRequested.get()) {
+                    setState(
+                        UiState.Failed(
+                            code = BenchmarkCode.CANCELLED,
+                            message = "Benchmark cancelled. No settings were changed.",
+                            scope = activeScope
+                        )
+                    )
+                } else {
+                    setState(
+                        UiState.Failed(
+                            code = BenchmarkCode.FAILED,
+                            message = t.message ?: "Benchmark failed unexpectedly. No settings were changed.",
+                            scope = activeScope
+                        )
+                    )
+                }
             } finally {
+                cancelRequested.set(false)
                 running.set(false)
                 onPauseGameplayChanged(false)
             }
@@ -542,6 +947,7 @@ class AudioBenchmarkController(
         } else {
             task.run()
         }
+        return ApiResult.OK
     }
 
     fun toggleRawNumbers() {
@@ -575,4 +981,11 @@ class AudioBenchmarkController(
         uiState = next
         onStateChanged?.invoke(next)
     }
+
+    companion object {
+        val DEFAULT_RUNNER: (BenchmarkWorkload) -> BenchmarkProposal = {
+            AudioBenchmarkRunner.runWorkload(it)
+        }
+    }
 }
+

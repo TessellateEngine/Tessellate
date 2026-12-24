@@ -70,6 +70,7 @@ android {
     versionCode = 1
     versionName = "1.0"
     buildConfigField("boolean", "HAS_NATIVE_OBOE", hasNativeOboeToolchain.toString())
+    buildConfigField("boolean", "HAS_NATIVE_SIMD", hasNativeOboeToolchain.toString())
     if (hasNativeOboeToolchain) {
       externalNativeBuild {
         cmake {

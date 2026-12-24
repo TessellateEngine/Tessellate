@@ -449,14 +449,14 @@ object LuaAudioApi {
             if (hasCapability(altCapability)) {
                 requireEngineCapability(altCapability)
             } else {
-                requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE)
+                requireCapability(ModCapabilities.AUDIO_ATC_OBSERVE)
             }
         }
 
-        // Tier 0 (observe)
+        // Tier 0 (observe — downgraded to Self, Normal in TDD-035.2 §2.1)
         table.set("getATCState", object : ZeroArgFunction() {
             override fun call(): LuaValue {
-                requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE)
+                requireCapability(ModCapabilities.AUDIO_ATC_OBSERVE)
                 val st = audioManager.getATCState()
                 val out = LuaTable()
                 out.set("enabled", LuaValue.valueOf(st.enabled))
@@ -474,7 +474,7 @@ object LuaAudioApi {
 
         table.set("getATCThresholds", object : ZeroArgFunction() {
             override fun call(): LuaValue {
-                requireEngineCapability(ModCapabilities.ENGINE_AUDIO_ATC_OBSERVE)
+                requireCapability(ModCapabilities.AUDIO_ATC_OBSERVE)
                 val t = audioManager.getATCThresholds()
                 val out = LuaTable()
                 out.set("implemented", LuaValue.TRUE)

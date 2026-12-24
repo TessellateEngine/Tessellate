@@ -51,6 +51,8 @@ class ChunkGeometryBuilder {
     private val sliceBlocksScratch = ByteArray(SLICE_AREA)
     private val sliceLightScratch = IntArray(SLICE_AREA)
     private val blockByIdCache = arrayOfNulls<BlockType>(256)
+    private val visibilityMaskScratch = ByteArray(Chunk.VOLUME)
+    private val opaqueLutScratch = BooleanArray(256)
 
     private var opaqueVertsScratch = EMPTY_FLOAT_ARRAY
     private var opaqueIndsScratch = EMPTY_SHORT_ARRAY
@@ -144,6 +146,23 @@ class ChunkGeometryBuilder {
         var culledCount = culledCountInitial
         val blockDataSnapshot = chunk.snapshotBlockData()
         val hasBlockData = blockDataSnapshot.isNotEmpty()
+
+        // Optional TDD-035d batch visibility-mask prepass (greedy rectangle merge stays scalar)
+        if (com.nitrous.tessellate.simd.SimdDispatcher.isPathActive(
+                com.nitrous.tessellate.simd.SimdPath.MESHING_VISIBILITY_MASKS
+            )
+        ) {
+            opaqueLutScratch.fill(false)
+            for (bt in BlockRegistry.getAllBlocks()) {
+                val id = bt.id.toInt() and 0xFF
+                if (bt.isOpaque) opaqueLutScratch[id] = true
+            }
+            com.nitrous.tessellate.simd.SimdDispatcher.dispatchChunkVisibilityMask(
+                blocks = chunk.blocks,
+                opaqueLut = opaqueLutScratch,
+                outMask = visibilityMaskScratch
+            )
+        }
 
         // 1. Greedy mesh standard cube blocks along all 6 primary directions
         for (dIdx in 0 until DIRECTIONS.size) {

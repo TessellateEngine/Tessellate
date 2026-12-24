@@ -615,6 +615,10 @@ class WorldRenderer(
             totalChunks = chunkMeshes.size
             for (i in 0 until totalChunks) {
                 val mesh = chunkMeshes[i]
+                // Skip chunks still gated by eager worldgen lighting or atomic structoid commits (TDD-035c)
+                if (!mesh.chunk.isGenerationCompleteAndVisible) {
+                    continue
+                }
                 // Skip completely empty or cleanly rebuilt zero-index chunks before frustum tests
                 if (mesh.chunk.isEmpty || (mesh.rebuildCount > 0 && mesh.indexCount <= 0)) {
                     emptySkipped++

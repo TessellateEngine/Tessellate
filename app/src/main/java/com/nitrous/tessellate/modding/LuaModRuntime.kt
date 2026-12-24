@@ -14,7 +14,16 @@ import com.nitrous.tessellate.registry.GameRegistries
 import com.nitrous.tessellate.save.EntityPersistenceRegistry
 import com.nitrous.tessellate.save.SavedEntityData
 import com.nitrous.tessellate.save.WorldSaveManager
+import com.nitrous.tessellate.world.FillCountOut
+import com.nitrous.tessellate.world.FillRegion
+import com.nitrous.tessellate.world.WorldFillService
 import com.nitrous.tessellate.worldgen.WorldGenRegistry
+import com.nitrous.tessellate.worldgen.WorldgenBulkWriter
+import com.nitrous.tessellate.worldgen.WorldgenPipelineManager
+import com.nitrous.tessellate.api.ApiResult
+import com.nitrous.tessellate.api.ApiResultCode
+import com.nitrous.tessellate.settings.ModSettingsIdNormalizer
+import com.nitrous.tessellate.settings.ModSettingsRegistrationService
 import com.nitrous.tessellate.settings.ReferenceActionResult
 import com.nitrous.tessellate.settings.ReferenceOrigin
 import com.nitrous.tessellate.settings.ReferenceValueType
@@ -89,7 +98,6 @@ data class ScriptExecutionState(
 data class ModLoadResult(
     val modId: String,
     val success: Boolean,
-    val permissionRecord: ModPermissionRecord,
     val registeredSettings: List<String> = emptyList(),
     val errors: List<String> = emptyList(),
     val disabledDueToCoreFailure: Boolean = false
@@ -110,13 +118,37 @@ data class ModLoadResult(
  */
 class LuaModRuntime(
     private val engine: TessellateEngine,
-    val settingsRegistry: SettingsRegistry = engine.settingsRegistry,
-    val permissionManager: ModPermissionManager = ModPermissionManager()
+    val settingsRegistry: SettingsRegistry = engine.settingsRegistry
 ) {
+    val modSettingsRegistration: ModSettingsRegistrationService = ModSettingsRegistrationService(
+        settingsRegistry = settingsRegistry,
+        persistedValuesProvider = {
+            engine.currentSettings.modValues to engine.currentSettings.modValueOwners
+        }
+    )
+
+    val worldgenPipeline: WorldgenPipelineManager = WorldgenPipelineManager()
+
+    val addonManager: AddonManager = AddonManager()
+
+    val eventDispatcher: ModEventDispatcher = ModEventDispatcher()
+
+    private val eventListenersAttached = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    @Volatile
+    var onSlidingToastEnqueued: (() -> Unit)? = null
+
+    @Volatile
+    var activeWorldgenWriter: WorldgenBulkWriter? = null
+
+    @Volatile
+    var activeWorldgenVerbIsModify: Boolean = true
+
     private val modScripts = ConcurrentHashMap<String, CopyOnWriteArrayList<ScriptExecutionState>>()
     private val modDisabled = ConcurrentHashMap<String, Boolean>()
     private val modErrors = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val modManifestPermissions = ConcurrentHashMap<String, ModManifestPermissions>()
+    private val modStableIdentities = ConcurrentHashMap<String, String>()
     private val modTypes = ConcurrentHashMap<String, ModType>()
     private val modTypeLocked = ConcurrentHashMap<String, Boolean>()
     private val modAutoApproveDeclared = ConcurrentHashMap<String, Boolean>()
@@ -177,13 +209,10 @@ class LuaModRuntime(
             if (luaFiles.isEmpty()) continue
 
             val scriptSources = luaFiles.map { ModScriptSource(path = it.name, source = it.readText(Charsets.UTF_8), core = false) }
-            val permsFile = File(dir, "permissions.yml")
-            val permsText = if (permsFile.isFile) permsFile.readText(Charsets.UTF_8) else null
             results.add(
                 loadMod(
                     modId = dir.name,
                     luaSource = scriptSources.joinToString("\n") { it.source },
-                    permissionsYml = permsText,
                     displayName = dir.name,
                     autoApproveDeclared = false,
                     manifestPermissions = null,
@@ -194,55 +223,93 @@ class LuaModRuntime(
         return results
     }
 
+    fun getStableIdentity(modId: String): String? {
+        val clean = modId.trim()
+        return modStableIdentities[clean] ?: modStableIdentities[clean.lowercase()]
+    }
+
+    fun unloadMod(modId: String) {
+        val cleanModId = modId.trim()
+        val normModId = ModSettingsIdNormalizer.normalizeSegment(cleanModId) ?: cleanModId.lowercase()
+        eventDispatcher.fireOnUnload(cleanModId) { id, cb, args ->
+            invokeModEventCallback(id, cb, args)
+        }
+        eventDispatcher.removeMod(cleanModId)
+        if (normModId != cleanModId) {
+            eventDispatcher.removeMod(normModId)
+        }
+        modDisabled[cleanModId] = true
+        modScripts[cleanModId]?.forEach { killScriptInstance(it) }
+        modManifestPermissions.remove(cleanModId)
+        modStableIdentities.remove(cleanModId)
+        modStableIdentities.remove(normModId)
+        activeSettingsByMod.remove(cleanModId)
+        modSettingsRegistration.unregisterMod(cleanModId)
+        modSettingsRegistration.unregisterMod(normModId)
+        worldgenPipeline.unregisterMod(cleanModId)
+        if (normModId != cleanModId) {
+            worldgenPipeline.unregisterMod(normModId)
+        }
+        addonManager.onModUnloaded(cleanModId)
+        if (normModId != cleanModId) {
+            addonManager.onModUnloaded(normModId)
+        }
+        settingsRegistry.unregisterMod(cleanModId)
+        if (normModId != cleanModId) {
+            settingsRegistry.unregisterMod(normModId)
+        }
+    }
+
     fun loadMod(
         modId: String,
         luaSource: String,
-        permissionsYml: String? = null,
         displayName: String = modId,
         autoApproveDeclared: Boolean = true,
         manifestPermissions: ModManifestPermissions? = null,
         scripts: List<ModScriptSource>? = null,
         modType: ModType = ModType.CONTENT,
-        manifestTypeLocked: Boolean = false
+        manifestTypeLocked: Boolean = false,
+        stableIdentity: String? = null
     ): ModLoadResult {
         val cleanModId = modId.trim()
         require(cleanModId.isNotEmpty()) { "modId must not be blank" }
+        val normModId = ModSettingsIdNormalizer.normalizeSegment(cleanModId) ?: cleanModId.lowercase()
+        val isReload = modScripts.containsKey(cleanModId)
 
+        modSettingsRegistration.unregisterMod(cleanModId)
+        modSettingsRegistration.unregisterMod(normModId)
         settingsRegistry.unregisterMod(cleanModId)
+        if (normModId != cleanModId) {
+            settingsRegistry.unregisterMod(normModId)
+        }
+
         val errors = CopyOnWriteArrayList<String>()
         modErrors[cleanModId] = errors
         modDisabled[cleanModId] = false
         revokedCapabilitiesByMod.remove(cleanModId)
         modDisplayNames[cleanModId] = displayName.ifBlank { cleanModId }
+        val resolvedIdentity = stableIdentity?.takeIf { it.isNotBlank() }
+            ?: ("sha256:" + sha256Hex("mod:$normModId|${displayName.trim().lowercase()}".toByteArray(Charsets.UTF_8)))
+        modStableIdentities[cleanModId] = resolvedIdentity
+        modStableIdentities[normModId] = resolvedIdentity
         modTypes[cleanModId] = modType
         modTypeLocked[cleanModId] = manifestTypeLocked
         modAutoApproveDeclared[cleanModId] = autoApproveDeclared
         modHasExplicitPermissions[cleanModId] = (manifestPermissions != null)
         if (manifestPermissions != null) {
             modManifestPermissions[cleanModId] = manifestPermissions
+            if (manifestPermissions.targetedGrants.isNotEmpty()) {
+                addonManager.registerGrants(cleanModId, manifestPermissions.targetedGrants)
+            }
         } else {
             modManifestPermissions.remove(cleanModId)
         }
+        addonManager.onModLoaded(cleanModId, resolvedIdentity)
 
         val resolvedScripts = when {
             !scripts.isNullOrEmpty() -> scripts
             luaSource.isNotBlank() -> listOf(ModScriptSource(path = "init.lua", source = luaSource, core = false))
             else -> emptyList()
-        }
-
-        val combinedSource = if (luaSource.isNotBlank()) luaSource else resolvedScripts.joinToString("\n") { it.source }
-
-        val permRecord = permissionManager.inspectAndRegisterMod(
-            modId = cleanModId,
-            displayName = displayName,
-            luaSource = combinedSource,
-            permissionsYmlText = permissionsYml,
-            autoApproveDeclared = autoApproveDeclared,
-            allowedCapabilities = manifestPermissions?.capabilities.orEmpty()
-        )
-
-        if (permRecord.disallowedTokens.isNotEmpty()) {
-            errors.add("Blocked forbidden sandbox tokens: ${permRecord.disallowedTokens.joinToString(", ")}")
         }
 
         val registeredSettings = mutableListOf<String>()
@@ -324,14 +391,96 @@ class LuaModRuntime(
 
         // If a core script failed (or all scripts failed fatally with no alive instances when core=true), disable mod
         val allSuccess = !disabledByCore && !anyFatalFailure && errors.isEmpty()
+        if (allSuccess) {
+            if (isReload) {
+                eventDispatcher.fireOnReload(cleanModId) { id, cb, args ->
+                    invokeModEventCallback(id, cb, args)
+                }
+            }
+            eventDispatcher.fireOnResolve(cleanModId) { id, cb, args ->
+                invokeModEventCallback(id, cb, args)
+            }
+        }
         return ModLoadResult(
             modId = cleanModId,
             success = allSuccess,
-            permissionRecord = permRecord,
             registeredSettings = registeredSettings.toList(),
             errors = errors.toList(),
             disabledDueToCoreFailure = disabledByCore
         )
+    }
+
+    fun dispatchBlockChanged(x: Long, y: Long, z: Long, oldId: String, newId: String) {
+        if (!eventDispatcher.hasBlockChangedSubscribers) return
+        eventDispatcher.fireBlockChanged(x, y, z, oldId, newId) { id, cb, args ->
+            invokeModEventCallback(id, cb, args)
+        }
+    }
+
+    fun dispatchChunkLoaded(cx: Long, cz: Long) {
+        if (!eventDispatcher.hasChunkLoadedSubscribers) return
+        eventDispatcher.fireChunkLoaded(cx, cz) { id, cb, args ->
+            invokeModEventCallback(id, cb, args)
+        }
+    }
+
+    fun dispatchChunkUnloaded(cx: Long, cz: Long) {
+        if (!eventDispatcher.hasChunkUnloadedSubscribers) return
+        eventDispatcher.fireChunkUnloaded(cx, cz) { id, cb, args ->
+            invokeModEventCallback(id, cb, args)
+        }
+    }
+
+    fun dispatchPlayerMove(x: Double, y: Double, z: Double, yaw: Double, pitch: Double) {
+        if (!eventDispatcher.hasPlayerMoveSubscribers) return
+        eventDispatcher.firePlayerMove(x, y, z, yaw, pitch) { id, cb, args ->
+            invokeModEventCallback(id, cb, args)
+        }
+    }
+
+    private fun invokeModEventCallback(targetModId: String, cb: LuaFunction, args: Array<LuaValue>) {
+        if (modDisabled[targetModId] == true) return
+        val state = modScripts[targetModId]?.firstOrNull { !it.isKilled } ?: return
+        val errors = modErrors[targetModId] ?: CopyOnWriteArrayList()
+        runScriptCallback(state, errors) {
+            when (args.size) {
+                0 -> cb.call()
+                1 -> cb.call(args[0])
+                2 -> cb.call(args[0], args[1])
+                3 -> cb.call(args[0], args[1], args[2])
+                else -> cb.invoke(LuaValue.varargsOf(args))
+            }
+        }
+    }
+
+    private fun ensureEventListenersAttached() {
+        if (!eventListenersAttached.compareAndSet(false, true)) return
+        settingsRegistry.addSettingChangeListener { settingId, newValue, source ->
+            eventDispatcher.fireSettingsChange(settingId, toLuaValue(newValue), source) { id, cb, args ->
+                invokeModEventCallback(id, cb, args)
+            }
+        }
+        settingsRegistry.addSettingRegisterListener { def ->
+            val owner = def.ownerModId ?: com.nitrous.tessellate.settings.ui.SettingsStrikeThroughManager.VANILLA_OWNER
+            eventDispatcher.fireSettingsRegister(def.id, owner, def.categoryId) { id, cb, args ->
+                invokeModEventCallback(id, cb, args)
+            }
+        }
+        try {
+            engine.uiRenderer.settingsScreen.settingsUiController.strikeThroughManager.addStrikeListener { targetType, targetId, struck, actorModId, reason ->
+                if (struck) {
+                    eventDispatcher.fireSettingsStrike(targetType.name.lowercase(), targetId, actorModId, reason) { id, cb, args ->
+                        invokeModEventCallback(id, cb, args)
+                    }
+                } else {
+                    eventDispatcher.fireSettingsUnstrike(targetType.name.lowercase(), targetId, actorModId) { id, cb, args ->
+                        invokeModEventCallback(id, cb, args)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Safe fallback if UI renderer isn't initialized in headless contexts
+        }
     }
 
     /**
@@ -518,12 +667,20 @@ class LuaModRuntime(
     private fun disableModDueToCoreFailure(modId: String, reason: String) {
         if (modDisabled.put(modId, true) != true) {
             modScripts[modId]?.forEach { killScriptInstance(it) }
+            val normModId = ModSettingsIdNormalizer.normalizeSegment(modId) ?: modId.lowercase()
+            modSettingsRegistration.unregisterMod(modId)
+            modSettingsRegistration.unregisterMod(normModId)
+            addonManager.onModUnloaded(modId)
             settingsRegistry.unregisterMod(modId)
+            if (normModId != modId) {
+                settingsRegistry.unregisterMod(normModId)
+            }
             onModDisabledByCoreError?.invoke(modId, reason)
         }
     }
 
     fun hasCapability(modId: String, capability: String): Boolean {
+        if (modDisabled[modId] == true) return false
         val cleanCap = capability.trim()
         if (!ModCapabilities.isKnownCapability(cleanCap)) return false
         if (ModCapabilities.isEngineCapability(cleanCap) && getModType(modId) != ModType.ENGINE) {
@@ -627,30 +784,150 @@ class LuaModRuntime(
         globals.set("debug", LuaValue.NIL)
         globals.set("require", LuaValue.NIL)
 
-        // Native LuaKT globals (TDD-031 + TDD-032.5 Section 6 without tessellate. prefix)
-        globals.set("world", buildLowercaseWorldApiTable(modId))
-        globals.set("player", buildLowercasePlayerApiTable(modId))
+        ensureEventListenersAttached()
+
+        // Native LuaKT globals (TDD-031 + TDD-032.5 Section 6 + TDD-035.3 without tessellate. prefix)
+        val worldTable = buildLowercaseWorldApiTable(modId)
+        LuaApiCompletionBridge.attachWorldRuntimeAndEventsApi(
+            table = worldTable,
+            modId = modId,
+            engine = engine,
+            eventDispatcher = eventDispatcher,
+            hasCapability = { cap -> hasCapability(modId, cap) }
+        )
+        globals.set("world", worldTable)
+
+        val worldgenTable = LuaWorldgenApi.buildTable(
+            modId = modId,
+            pipelineManager = worldgenPipeline,
+            activeWriterProvider = { activeWorldgenWriter },
+            hasCapability = { cap -> hasCapability(modId, cap) },
+            activeVerbIsModify = { activeWorldgenVerbIsModify }
+        )
+        LuaApiCompletionBridge.attachWorldgenCompletionApi(
+            table = worldgenTable,
+            modId = modId,
+            pipelineManager = worldgenPipeline,
+            hasCapability = { cap -> hasCapability(modId, cap) },
+            invokeCallback = { fn, args -> invokeModEventCallback(modId, fn, args) }
+        )
+        globals.set("worldgen", worldgenTable)
+
+        globals.set("simd", LuaSimdApi.buildTable())
+
+        val playerTable = buildLowercasePlayerApiTable(modId)
+        LuaApiCompletionBridge.attachPlayerEventsApi(
+            table = playerTable,
+            modId = modId,
+            eventDispatcher = eventDispatcher,
+            hasCapability = { cap -> hasCapability(modId, cap) }
+        )
+        globals.set("player", playerTable)
+
         globals.set("camera", buildLowercaseCameraApiTable(modId))
-        globals.set("settings", buildLowercaseSettingsApiTable(modId))
-        globals.set("game", buildGameInfoApiTable(modId))
-        globals.set("logging", buildLoggingApiTable(modId))
+
+        val settingsTable = buildLowercaseSettingsApiTable(modId)
+        LuaApiCompletionBridge.attachSettingsApi(
+            table = settingsTable,
+            modId = modId,
+            settingsRegistry = settingsRegistry,
+            modSettingsRegistration = modSettingsRegistration,
+            strikeThroughManager = engine.uiRenderer.settingsScreen.settingsUiController.strikeThroughManager,
+            eventDispatcher = eventDispatcher,
+            stableIdentityProvider = { getStableIdentity(modId) ?: modId },
+            hasCapability = { cap -> hasCapability(modId, cap) },
+            toLuaValue = { v -> toLuaValue(v) }
+        )
+        globals.set("settings", settingsTable)
+
+        val gameTable = buildGameInfoApiTable(modId)
+        LuaApiCompletionBridge.attachGameCapabilitiesApi(
+            table = gameTable,
+            audioManager = engine.audioManager,
+            hasCapability = { cap -> hasCapability(modId, cap) }
+        )
+        globals.set("game", gameTable)
+
+        val loggingTable = buildLoggingApiTable(modId)
+        LuaApiCompletionBridge.attachLoggingLevelApi(
+            table = loggingTable,
+            modId = modId,
+            loggingManager = loggingManager,
+            hasCapability = { cap -> hasCapability(modId, cap) }
+        )
+        globals.set("logging", loggingTable)
+
         globals.set(
-            "mod",
-            LuaAudioApi.buildModNamespaceTable { declaredType, declaredCapabilities ->
-                if (modTypeLocked[modId] != true) {
-                    modTypes[modId] = declaredType
-                    if (modAutoApproveDeclared[modId] == true &&
-                        modHasExplicitPermissions[modId] != true &&
-                        declaredCapabilities.isNotEmpty()
-                    ) {
-                        modManifestPermissions[modId] = ModManifestPermissions(
-                            capabilities = declaredCapabilities,
-                            grantedScopes = declaredCapabilities
-                        )
-                    }
+            "benchmark",
+            LuaApiCompletionBridge.buildBenchmarkTable(
+                controller = engine.audioBenchmarkController,
+                inWorldProvider = {
+                    !engine.worldScene.world.isDestroyed && engine.worldScene.currentSession != null
+                },
+                hasCapability = { cap -> hasCapability(modId, cap) }
+            )
+        )
+
+        globals.set(
+            "ui",
+            LuaToastAndAddonApi.buildUiTable(
+                modId = modId,
+                toastManager = engine.slidingToastManager,
+                hasCapability = { cap -> hasCapability(modId, cap) },
+                onEnqueued = { onSlidingToastEnqueued?.invoke() }
+            )
+        )
+        globals.set(
+            "addon",
+            LuaToastAndAddonApi.buildAddonTable(
+                modId = modId,
+                addonManager = addonManager,
+                strikeThroughManager = engine.uiRenderer.settingsScreen.settingsUiController.strikeThroughManager,
+                stableIdentityProvider = { getStableIdentity(modId) ?: modId },
+                hasCapability = { cap -> hasCapability(modId, cap) },
+                scratchpadAccessor = { targetId ->
+                    modScratchpads[targetId]
+                        ?: modScratchpads.entries.firstOrNull { it.key.equals(targetId, ignoreCase = true) }?.value
+                }
+            )
+        )
+        val modTable = LuaAudioApi.buildModNamespaceTable { declaredType, declaredCapabilities ->
+            if (modTypeLocked[modId] != true) {
+                modTypes[modId] = declaredType
+                if (modAutoApproveDeclared[modId] == true &&
+                    modHasExplicitPermissions[modId] != true &&
+                    declaredCapabilities.isNotEmpty()
+                ) {
+                    modManifestPermissions[modId] = ModManifestPermissions(
+                        capabilities = declaredCapabilities,
+                        grantedScopes = declaredCapabilities
+                    )
                 }
             }
+        }
+        LuaToastAndAddonApi.attachModLifecycleAndHooks(modTable, modId, addonManager)
+        LuaApiCompletionBridge.attachModIdentityApi(
+            table = modTable,
+            modId = modId,
+            displayNameProvider = { modDisplayNames[modId] ?: modId },
+            stableIdentityProvider = { getStableIdentity(modId) ?: modId },
+            modTypeProvider = { getModType(modId) },
+            declaredCapabilitiesProvider = { modManifestPermissions[modId]?.capabilities.orEmpty() },
+            effectiveCapabilitiesProvider = {
+                modManifestPermissions[modId]?.grantedScopes.orEmpty().filter { hasCapability(modId, it) }.toSet()
+            },
+            dependentsProvider = {
+                engine.modRegistry.getAllMods()
+                    .filter { m -> m.manifest.dependencies.any { it.equals(modId, ignoreCase = true) } }
+                    .map { it.manifest.id }
+            },
+            isEnabledProvider = { targetId ->
+                engine.modRegistry.getMod(targetId)?.isEnabled
+                    ?: if (modScripts.containsKey(targetId)) !isModDisabled(targetId) else null
+            },
+            hasCapability = { cap -> hasCapability(modId, cap) }
         )
+        globals.set("mod", modTable)
         globals.set(
             "audio",
             LuaAudioApi.buildAudioTable(
@@ -674,15 +951,9 @@ class LuaModRuntime(
             )
         )
         val tessTbl = buildTessellateApiTable(modId, scriptStateProvider)
+        LuaApiCompletionBridge.attachTessellateLifecycleApi(tessTbl, modId, eventDispatcher)
         globals.set("tessellate", tessTbl)
-
-        // Legacy TDD-016 / TDD-028 APIs preserved cleanly
-        globals.set("Settings", buildSettingsApiTable(modId, registeredSettings, errors))
-        globals.set("Commands", buildCommandsApiTable(modId))
-        globals.set("Player", buildPlayerApiTable(modId))
-        globals.set("World", buildWorldApiTable(modId))
-        globals.set("Renderer", buildRendererApiTable(modId))
-        globals.set("System", buildSystemApiTable(modId))
+        // TDD-035b: legacy capitalized namespaces (Settings, Commands, Player, World, Renderer, System) removed.
         return globals
     }
 
@@ -784,6 +1055,67 @@ class LuaModRuntime(
                 val blockId = args.checkjstring(4)
                 val bt = BlockType.fromIdentifier(blockId) ?: return LuaValue.FALSE
                 return LuaValue.valueOf(engine.worldScene.world.setBlock(x, y, z, bt))
+            }
+        })
+
+        table.set("fill", object : VarArgFunction() {
+            override fun invoke(args: Varargs): Varargs {
+                if (!hasCapability(modId, ModCapabilities.WORLD_MODIFY)) {
+                    return apiResultToLuaTable(
+                        ApiResult.of(ApiResultCode.NO_PERMISSION, "Capability '${ModCapabilities.WORLD_MODIFY}' required.")
+                    )
+                }
+                if (args.narg() < 2 || !args.arg(1).istable() || !args.arg(2).isstring()) {
+                    return apiResultToLuaTable(
+                        ApiResult.of(ApiResultCode.INVALID_ARGUMENT, "world.fill expects (regionTable, blockId, optionsTable?).")
+                    )
+                }
+                val reg = args.checktable(1)
+                val region = FillRegion(
+                    x0 = reg.get("x0").toint(),
+                    y0 = reg.get("y0").toint(),
+                    z0 = reg.get("z0").toint(),
+                    x1 = reg.get("x1").toint(),
+                    y1 = reg.get("y1").toint(),
+                    z1 = reg.get("z1").toint()
+                )
+                val blockId = args.checkjstring(2)
+                var shapeRaw: String? = "box"
+                var replaceModeRaw: String? = "replace"
+                var replaceFilter: String? = null
+                var force = false
+                if (args.narg() >= 3 && args.arg(3).istable()) {
+                    val opts = args.checktable(3)
+                    val s = opts.get("shape")
+                    if (!s.isnil()) shapeRaw = s.tojstring()
+                    val r = opts.get("replaceMode")
+                    if (!r.isnil()) replaceModeRaw = r.tojstring()
+                    val rf = opts.get("replaceFilter")
+                    if (!rf.isnil()) replaceFilter = rf.tojstring()
+                    val f = opts.get("force")
+                    if (f.isboolean()) force = f.toboolean()
+                }
+                val countOutTable = if (args.narg() >= 4 && args.arg(4).istable()) {
+                    args.checktable(4)
+                } else {
+                    null
+                }
+                val countOut = if (countOutTable != null) FillCountOut() else null
+                val res = WorldFillService.fill(
+                    world = engine.worldScene.world,
+                    region = region,
+                    blockId = blockId,
+                    shapeRaw = shapeRaw,
+                    replaceModeRaw = replaceModeRaw,
+                    replaceFilter = replaceFilter,
+                    force = force,
+                    countOut = countOut
+                )
+                if (countOutTable != null && countOut != null) {
+                    countOutTable.set("value", LuaValue.valueOf(countOut.value))
+                    countOutTable.set("count", LuaValue.valueOf(countOut.value))
+                }
+                return apiResultToLuaTable(res)
             }
         })
 
@@ -1340,6 +1672,8 @@ class LuaModRuntime(
                 worldScratchpads[modId] = loadWorldScratchpadFromDisk(cleanWorldId, modId)
             }
         }
+        // Resolve the immutable Atomic Lasagna pipeline once per world open (TDD-035c §2.4)
+        engine.worldScene.world.worldgenPipeline = worldgenPipeline.resolveImmutablePipeline()
     }
 
     fun onWorldClosed() {
@@ -1675,8 +2009,9 @@ class LuaModRuntime(
 
         table.set("get", object : OneArgFunction() {
             override fun call(arg: LuaValue): LuaValue {
-                val settingId = arg.checkjstring().trim()
-                val def = settingsRegistry.getSetting(settingId)
+                val rawId = arg.checkjstring().trim()
+                val settingId = ModSettingsIdNormalizer.canonicalizeForLookup(rawId) ?: rawId.lowercase()
+                val def = settingsRegistry.getSetting(settingId) ?: settingsRegistry.getSetting(rawId)
                 if (def == null) {
                     if (!hasCapability(modId, ModCapabilities.SETTINGS_READ) &&
                         !hasCapability(modId, ModCapabilities.SETTINGS_DEBUG_READ)
@@ -1690,14 +2025,15 @@ class LuaModRuntime(
                 } else {
                     requireCapability(modId, ModCapabilities.SETTINGS_READ)
                 }
-                return toLuaValue(settingsRegistry.getValue(settingId))
+                return toLuaValue(settingsRegistry.getValue(def.id))
             }
         })
 
         table.set("set", object : TwoArgFunction() {
             override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue {
-                val settingId = arg1.checkjstring().trim()
-                val def = settingsRegistry.getSetting(settingId)
+                val rawId = arg1.checkjstring().trim()
+                val settingId = ModSettingsIdNormalizer.canonicalizeForLookup(rawId) ?: rawId.lowercase()
+                val def = settingsRegistry.getSetting(settingId) ?: settingsRegistry.getSetting(rawId)
                 if (def == null) {
                     if (!hasCapability(modId, ModCapabilities.SETTINGS_MODIFY) &&
                         !hasCapability(modId, ModCapabilities.SETTINGS_DEBUG_MODIFY)
@@ -1707,15 +2043,16 @@ class LuaModRuntime(
                     throw LuaError("Unknown setting '$settingId'.")
                 }
                 if (isProtectedSetting(def)) {
-                    throw PermissionDeniedLuaError("Permission Denied: Protected setting '$settingId' cannot be modified.")
+                    throw PermissionDeniedLuaError("Permission Denied: Protected setting '${def.id}' cannot be modified.")
                 }
                 if (def.screen == SettingScreenTarget.DEBUG_OPTIONS) {
                     requireCapability(modId, ModCapabilities.SETTINGS_DEBUG_MODIFY)
                 } else {
                     requireCapability(modId, ModCapabilities.SETTINGS_MODIFY)
                 }
-                if (def.isModSetting && def.ownerModId != modId) {
-                    throw PermissionDeniedLuaError("Permission Denied: Mod '$modId' cannot modify setting '$settingId' owned by '${def.ownerModId}'.")
+                val normModId = ModSettingsIdNormalizer.normalizeSegment(modId) ?: modId.lowercase()
+                if (def.isModSetting && def.ownerModId != modId && def.ownerModId != normModId) {
+                    throw PermissionDeniedLuaError("Permission Denied: Mod '$modId' cannot modify setting '${def.id}' owned by '${def.ownerModId}'.")
                 }
 
                 val kotlinVal: Any = when (def.controlType) {
@@ -1763,7 +2100,12 @@ class LuaModRuntime(
                     }
                 }
 
-                val result = settingsRegistry.setValue(settingId, kotlinVal, persist = true)
+                val result = settingsRegistry.setValue(
+                    settingId = settingId,
+                    rawValue = kotlinVal,
+                    persist = true,
+                    source = "mod:$modId"
+                )
                 if (!result.isValid) {
                     throw LuaError(result.errorMessage ?: "Invalid setting value for '$settingId'.")
                 }
@@ -1810,7 +2152,65 @@ class LuaModRuntime(
             }
         })
 
+        table.set("registerSection", object : OneArgFunction() {
+            override fun call(arg: LuaValue): LuaValue {
+                if (!arg.isstring()) {
+                    return apiResultToLuaTable(
+                        ApiResult.of(ApiResultCode.INVALID_ARGUMENT, "settings.registerSection expects a JSON string.")
+                    )
+                }
+                val res = modSettingsRegistration.registerSection(
+                    callerModId = modId,
+                    callerStableIdentity = getStableIdentity(modId).orEmpty(),
+                    sectionJson = arg.tojstring(),
+                    hasOwnCap = { hasCapability(modId, ModCapabilities.SETTINGS_REGISTER_OWN) },
+                    hasVanillaCap = { hasCapability(modId, ModCapabilities.SETTINGS_REGISTER_VANILLA) }
+                )
+                if (res.isOk) {
+                    activeSettingsByMod[modId]?.let { list ->
+                        list.clear()
+                        list.addAll(modSettingsRegistration.getSettingIdsForMod(modId))
+                    }
+                }
+                return apiResultToLuaTable(res)
+            }
+        })
+
+        table.set("registerSetting", object : OneArgFunction() {
+            override fun call(arg: LuaValue): LuaValue {
+                if (!arg.isstring()) {
+                    return apiResultToLuaTable(
+                        ApiResult.of(ApiResultCode.INVALID_ARGUMENT, "settings.registerSetting expects a JSON string.")
+                    )
+                }
+                val res = modSettingsRegistration.registerSetting(
+                    callerModId = modId,
+                    callerStableIdentity = getStableIdentity(modId).orEmpty(),
+                    settingJson = arg.tojstring(),
+                    hasOwnCap = { hasCapability(modId, ModCapabilities.SETTINGS_REGISTER_OWN) },
+                    hasVanillaCap = { hasCapability(modId, ModCapabilities.SETTINGS_REGISTER_VANILLA) }
+                )
+                if (res.isOk) {
+                    activeSettingsByMod[modId]?.let { list ->
+                        list.clear()
+                        list.addAll(modSettingsRegistration.getSettingIdsForMod(modId))
+                    }
+                }
+                return apiResultToLuaTable(res)
+            }
+        })
+
         return table
+    }
+
+    private fun apiResultToLuaTable(result: ApiResult): LuaTable {
+        val out = LuaTable()
+        out.set("code", LuaValue.valueOf(result.code))
+        out.set("ok", LuaValue.valueOf(result.isOk))
+        if (result.detail != null) {
+            out.set("detail", LuaValue.valueOf(result.detail))
+        }
+        return out
     }
 
     private fun buildOsInfoLuaTable(): LuaTable {
@@ -2008,462 +2408,6 @@ class LuaModRuntime(
     }
 
     // =========================================================================
-    // Legacy TDD-016 APIs (preserved cleanly)
-    // =========================================================================
-
-    private fun buildSettingsApiTable(
-        modId: String,
-        registeredSettings: MutableList<String>,
-        errors: MutableList<String>
-    ): LuaTable {
-        val table = LuaTable()
-
-        table.set("registerCategory", object : TwoArgFunction() {
-            override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue {
-                val catId = arg1.checkjstring().trim()
-                val label: String
-                val screen: SettingScreenTarget
-                val order: Int
-
-                if (arg2.istable()) {
-                    val t = arg2.checktable()
-                    label = t.get("label").optjstring(catId)
-                    val screenRaw = t.get("screen").optjstring("settings").lowercase()
-                    screen = if (screenRaw == "debug" || screenRaw == "debug_options") {
-                        SettingScreenTarget.DEBUG_OPTIONS
-                    } else {
-                        SettingScreenTarget.SETTINGS
-                    }
-                    order = t.get("order").optint(200)
-                } else {
-                    label = arg2.optjstring(catId)
-                    screen = SettingScreenTarget.SETTINGS
-                    order = 200
-                }
-
-                val res = settingsRegistry.registerCategory(
-                    SettingCategory(
-                        id = catId,
-                        label = label,
-                        ownerModId = modId,
-                        screen = screen,
-                        order = order
-                    ),
-                    callerModId = modId
-                )
-                if (!res.isValid) {
-                    val err = res.errorMessage ?: "Failed registering category '$catId'"
-                    errors.add(err)
-                    throw LuaError(err)
-                }
-                return LuaValue.TRUE
-            }
-        })
-
-        table.set("registerReference", object : TwoArgFunction() {
-            override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue {
-                val refId = arg1.checkjstring().trim()
-                val cfg = arg2.checktable()
-                val typeRaw = cfg.get("type").optjstring(cfg.get("valueType").optjstring("number")).lowercase()
-
-                val res = when (typeRaw) {
-                    "action", "button", "command" -> {
-                        val fn = resolveActionFunction(cfg)
-                            ?: throw LuaError("Action reference '$refId' requires an 'action' or 'run' function.")
-                        settingsRegistry.references.registerAction(
-                            id = refId,
-                            ownerModId = modId
-                        ) {
-                            try {
-                                val out = fn.call()
-                                if (out.isstring()) {
-                                    ReferenceActionResult(true, out.tojstring())
-                                } else {
-                                    ReferenceActionResult(true, "Executed '$refId'")
-                                }
-                            } catch (t: Throwable) {
-                                ReferenceActionResult(false, t.message ?: "Lua action failed")
-                            }
-                        }
-                    }
-                    "boolean", "bool", "toggle" -> registerLuaPropertyRef(refId, modId, ReferenceValueType.BOOLEAN, cfg)
-                    "string", "selector" -> registerLuaPropertyRef(refId, modId, ReferenceValueType.STRING, cfg)
-                    "number", "float", "int", "slider" -> registerLuaPropertyRef(refId, modId, ReferenceValueType.NUMBER, cfg)
-                    else -> throw LuaError("Unsupported reference type '$typeRaw' for '$refId'")
-                }
-
-                if (!res.isValid) {
-                    val err = res.errorMessage ?: "Invalid reference registration '$refId'"
-                    errors.add(err)
-                    throw LuaError(err)
-                }
-                return LuaValue.TRUE
-            }
-        })
-
-        table.set("register", object : TwoArgFunction() {
-            override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue {
-                val settingId = arg1.checkjstring().trim()
-                val cfg = arg2.checktable()
-
-                val rawType = cfg.get("type").optjstring(cfg.get("controlType").optjstring("")).trim()
-                val controlType = SettingControlType.fromWireName(rawType)
-                    ?: run {
-                        val err = "Unsupported setting control type '$rawType' for '$settingId'."
-                        errors.add(err)
-                        throw LuaError(err)
-                    }
-
-                val label = cfg.get("label").optjstring(settingId)
-                val description = cfg.get("description").let { if (it.isnil()) null else it.tojstring() }
-
-                val categoryId = cfg.get("category").let { catVal ->
-                    if (!catVal.isnil() && catVal.tojstring().isNotBlank()) {
-                        catVal.tojstring().trim()
-                    } else {
-                        val defaultModCat = "mod:$modId"
-                        if (settingsRegistry.getCategory(defaultModCat) == null) {
-                            settingsRegistry.registerCategory(
-                                SettingCategory(
-                                    id = defaultModCat,
-                                    label = modId.replaceFirstChar { it.uppercase() },
-                                    ownerModId = modId,
-                                    screen = SettingScreenTarget.SETTINGS,
-                                    order = 200
-                                ),
-                                callerModId = modId
-                            )
-                        }
-                        defaultModCat
-                    }
-                }
-
-                val screenRaw = cfg.get("screen").optjstring("settings").lowercase()
-                val screen = if (screenRaw == "debug" || screenRaw == "debug_options") {
-                    SettingScreenTarget.DEBUG_OPTIONS
-                } else {
-                    settingsRegistry.getCategory(categoryId)?.screen ?: SettingScreenTarget.SETTINGS
-                }
-
-                val hasInlineGetter = cfg.get("get").isfunction()
-                val hasInlineSetter = cfg.get("set").isfunction()
-                val inlineAction = resolveActionFunction(cfg)
-                val explicitRef = cfg.get("reference").let { if (it.isnil()) null else it.tojstring().trim() }
-
-                val resolvedRefId: String = when {
-                    !explicitRef.isNullOrEmpty() -> {
-                        val existingRef = settingsRegistry.references.get(explicitRef)
-                        if (existingRef != null && existingRef.origin == ReferenceOrigin.VANILLA) {
-                            permissionManager.requirePermission(modId, ModPermissions.SETTINGS_VANILLA_WRITE)
-                        }
-                        explicitRef
-                    }
-                    controlType == SettingControlType.BUTTON && inlineAction != null -> {
-                        val syntheticRef = "$modId:action.${settingId.replace(':', '_')}"
-                        val regRes = settingsRegistry.references.registerAction(
-                            id = syntheticRef,
-                            ownerModId = modId
-                        ) {
-                            try {
-                                val out = inlineAction.call()
-                                ReferenceActionResult(true, if (out.isstring()) out.tojstring() else "Executed $label")
-                            } catch (t: Throwable) {
-                                ReferenceActionResult(false, t.message ?: "Lua action error")
-                            }
-                        }
-                        if (!regRes.isValid) {
-                            errors.add(regRes.errorMessage ?: "Failed creating action ref")
-                            throw LuaError(regRes.errorMessage ?: "Failed creating action ref")
-                        }
-                        syntheticRef
-                    }
-                    hasInlineGetter || hasInlineSetter -> {
-                        val syntheticRef = "$modId:prop.${settingId.replace(':', '_')}"
-                        val propType = when (controlType) {
-                            SettingControlType.TOGGLE -> ReferenceValueType.BOOLEAN
-                            SettingControlType.SLIDER -> ReferenceValueType.NUMBER
-                            SettingControlType.SELECTOR,
-                            SettingControlType.CYCLING,
-                            SettingControlType.DROPDOWN,
-                            SettingControlType.TEXT_FIELD,
-                            SettingControlType.VARIANCE,
-                            SettingControlType.KEYBIND,
-                            SettingControlType.COLOR_PICKER -> ReferenceValueType.STRING
-                            SettingControlType.BUTTON -> {
-                                val err = "Button setting '$settingId' cannot use property getter/setter; provide 'action' or action 'reference'."
-                                errors.add(err)
-                                throw LuaError(err)
-                            }
-                        }
-                        val regRes = registerLuaPropertyRef(syntheticRef, modId, propType, cfg)
-                        if (!regRes.isValid) {
-                            errors.add(regRes.errorMessage ?: "Failed creating property ref")
-                            throw LuaError(regRes.errorMessage ?: "Failed creating property ref")
-                        }
-                        syntheticRef
-                    }
-                    else -> {
-                        val err = "Setting '$settingId' must provide either a registered 'reference' or Lua callback functions."
-                        errors.add(err)
-                        throw LuaError(err)
-                    }
-                }
-
-                val defaultVal: Any? = when (controlType) {
-                    SettingControlType.TOGGLE -> cfg.get("default").let { if (it.isnil()) false else it.toboolean() }
-                    SettingControlType.SLIDER -> cfg.get("default").let { if (it.isnil()) cfg.get("min").optdouble(0.0) else it.todouble() }
-                    SettingControlType.SELECTOR,
-                    SettingControlType.CYCLING,
-                    SettingControlType.DROPDOWN,
-                    SettingControlType.TEXT_FIELD,
-                    SettingControlType.VARIANCE,
-                    SettingControlType.KEYBIND,
-                    SettingControlType.COLOR_PICKER -> cfg.get("default").let { if (it.isnil()) null else it.tojstring() }
-                    SettingControlType.BUTTON -> null
-                }
-
-                val minVal = cfg.get("min").let { if (it.isnil()) null else it.todouble() }
-                val maxVal = cfg.get("max").let { if (it.isnil()) null else it.todouble() }
-                val stepVal = cfg.get("step").let { if (it.isnil()) null else it.todouble() }
-
-                val optionsList = mutableListOf<SelectorOption>()
-                val optTable = cfg.get("options")
-                if (optTable.istable()) {
-                    val tbl = optTable.checktable()
-                    val len = tbl.length()
-                    for (i in 1..len) {
-                        val entry = tbl.get(i)
-                        if (entry.istable()) {
-                            val et = entry.checktable()
-                            val v = et.get("value").tojstring()
-                            val l = et.get("label").optjstring(v)
-                            optionsList.add(SelectorOption(v, l))
-                        } else if (!entry.isnil()) {
-                            val v = entry.tojstring()
-                            optionsList.add(SelectorOption(v, v))
-                        }
-                    }
-                }
-
-                val requiresConfirmation = cfg.get("requiresConfirmation").optboolean(false)
-                val confirmationMessage = cfg.get("confirmationMessage").let { if (it.isnil()) null else it.tojstring() }
-                val persist = cfg.get("persist").optboolean(controlType != SettingControlType.BUTTON)
-
-                val definition = SettingDefinition(
-                    id = settingId,
-                    label = label,
-                    description = description,
-                    controlType = controlType,
-                    referenceId = resolvedRefId,
-                    defaultValue = defaultVal,
-                    categoryId = categoryId,
-                    min = minVal,
-                    max = maxVal,
-                    step = stepVal,
-                    options = optionsList,
-                    requiresConfirmation = requiresConfirmation,
-                    confirmationMessage = confirmationMessage,
-                    persist = persist,
-                    ownerModId = modId,
-                    screen = screen,
-                    order = cfg.get("order").optint(200)
-                )
-
-                val regResult = settingsRegistry.registerSetting(definition, callerModId = modId)
-                if (!regResult.isValid) {
-                    val err = regResult.errorMessage ?: "Failed registering setting '$settingId'"
-                    errors.add(err)
-                    throw LuaError(err)
-                }
-
-                val savedModRaw = engine.currentSettings.modValues[settingId]
-                if (savedModRaw != null && controlType != SettingControlType.BUTTON) {
-                    settingsRegistry.setValue(settingId, savedModRaw, persist = false)
-                }
-
-                registeredSettings.add(settingId)
-                return LuaValue.TRUE
-            }
-        })
-
-        table.set("get", object : OneArgFunction() {
-            override fun call(arg: LuaValue): LuaValue {
-                val settingId = arg.checkjstring().trim()
-                val v = settingsRegistry.getValue(settingId)
-                return toLuaValue(v)
-            }
-        })
-
-        table.set("set", object : TwoArgFunction() {
-            override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue {
-                val settingId = arg1.checkjstring().trim()
-                val def = settingsRegistry.getSetting(settingId)
-                    ?: throw LuaError("Unknown setting '$settingId'")
-                if (!def.isModSetting) {
-                    permissionManager.requirePermission(modId, ModPermissions.SETTINGS_VANILLA_WRITE)
-                } else if (def.ownerModId != modId) {
-                    throw LuaError("Mod '$modId' cannot modify setting '$settingId' owned by '${def.ownerModId}'.")
-                }
-                val kotlinVal = toKotlinValue(arg2)
-                val res = settingsRegistry.setValue(settingId, kotlinVal, persist = true)
-                if (!res.isValid) {
-                    throw LuaError(res.errorMessage ?: "Failed setting '$settingId'")
-                }
-                return LuaValue.TRUE
-            }
-        })
-
-        return table
-    }
-
-    private fun registerLuaPropertyRef(
-        refId: String,
-        modId: String,
-        valueType: ReferenceValueType,
-        cfg: LuaTable
-    ) = run {
-        val getFn = cfg.get("get").let { if (it.isfunction()) it.checkfunction() else null }
-        val setFn = cfg.get("set").let { if (it.isfunction()) it.checkfunction() else null }
-        if (getFn == null && setFn == null) {
-            throw LuaError("Property reference '$refId' requires 'get' and/or 'set' Lua callbacks.")
-        }
-        var localFallback: Any? = toKotlinValue(cfg.get("default"))
-
-        settingsRegistry.references.registerProperty(
-            id = refId,
-            valueType = valueType,
-            ownerModId = modId,
-            getter = {
-                if (getFn != null) {
-                    toKotlinValue(getFn.call())
-                } else {
-                    localFallback
-                }
-            },
-            setter = { newVal ->
-                localFallback = newVal
-                if (setFn != null) {
-                    setFn.call(toLuaValue(newVal))
-                }
-            }
-        )
-    }
-
-    private fun buildCommandsApiTable(modId: String): LuaTable {
-        val table = LuaTable()
-        table.set("execute", object : OneArgFunction() {
-            override fun call(arg: LuaValue): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.COMMANDS_EXECUTE)
-                val cmd = arg.checkjstring()
-                val res = engine.executeCommand(cmd)
-                val out = LuaTable()
-                out.set("success", LuaValue.valueOf(res.success))
-                out.set("message", LuaValue.valueOf(res.message))
-                return out
-            }
-        })
-        return table
-    }
-
-    private fun buildPlayerApiTable(modId: String): LuaTable {
-        val table = LuaTable()
-        table.set("isFlying", object : ZeroArgFunction() {
-            override fun call(): LuaValue = LuaValue.valueOf(engine.worldScene.player.isFlying)
-        })
-        table.set("isInstaMine", object : ZeroArgFunction() {
-            override fun call(): LuaValue = LuaValue.valueOf(engine.worldScene.player.isInstaMine)
-        })
-        table.set("setFlying", object : OneArgFunction() {
-            override fun call(arg: LuaValue): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.PLAYER_CHEATS)
-                engine.worldScene.player.isFlying = arg.checkboolean()
-                return LuaValue.TRUE
-            }
-        })
-        table.set("setInstaMine", object : OneArgFunction() {
-            override fun call(arg: LuaValue): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.PLAYER_CHEATS)
-                engine.worldScene.player.isInstaMine = arg.checkboolean()
-                return LuaValue.TRUE
-            }
-        })
-        table.set("giveItem", object : TwoArgFunction() {
-            override fun call(arg1: LuaValue, arg2: LuaValue): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.PLAYER_CHEATS)
-                val itemId = arg1.checkjstring()
-                val count = arg2.optint(1).coerceAtLeast(1)
-                val leftover = engine.worldScene.player.inventory.addItem(itemId, count)
-                engine.worldScene.syncSelectedItemFromInventory()
-                return LuaValue.valueOf(count - leftover)
-            }
-        })
-        return table
-    }
-
-    private fun buildWorldApiTable(modId: String): LuaTable {
-        val table = LuaTable()
-        table.set("getRenderDistance", object : ZeroArgFunction() {
-            override fun call(): LuaValue = LuaValue.valueOf(engine.worldScene.world.renderDistance)
-        })
-        table.set("vaporizeChunk", object : OneArgFunction() {
-            override fun call(arg: LuaValue): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.WORLD_MODIFY)
-                val removed = engine.worldScene.vaporizeTargetedChunk(engine.camera)
-                return LuaValue.valueOf(removed != null)
-            }
-        })
-        table.set("setBlock", object : VarArgFunction() {
-            override fun invoke(args: Varargs): Varargs {
-                permissionManager.requirePermission(modId, ModPermissions.WORLD_MODIFY)
-                val x = args.checkint(1)
-                val y = args.checkint(2)
-                val z = args.checkint(3)
-                val blockId = args.checkjstring(4)
-                val bt = BlockType.fromIdentifier(blockId) ?: return LuaValue.FALSE
-                return LuaValue.valueOf(engine.worldScene.world.setBlock(x, y, z, bt))
-            }
-        })
-        return table
-    }
-
-    private fun buildRendererApiTable(modId: String): LuaTable {
-        val table = LuaTable()
-        table.set("flushGPU", object : ZeroArgFunction() {
-            override fun call(): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.RENDERER_CONTROL)
-                engine.worldScene.worldRenderer.requestSafeGpuFlush()
-                return LuaValue.TRUE
-            }
-        })
-        table.set("setHitboxes", object : OneArgFunction() {
-            override fun call(arg: LuaValue): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.RENDERER_CONTROL)
-                engine.worldScene.worldRenderer.showHitboxes = arg.checkboolean()
-                return LuaValue.TRUE
-            }
-        })
-        return table
-    }
-
-    private fun buildSystemApiTable(modId: String): LuaTable {
-        val table = LuaTable()
-        table.set("clearCache", object : ZeroArgFunction() {
-            override fun call(): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.SYSTEM_IO)
-                val res = engine.clearCache()
-                return LuaValue.valueOf(res.deletedFiles)
-            }
-        })
-        table.set("openAppFolder", object : ZeroArgFunction() {
-            override fun call(): LuaValue {
-                permissionManager.requirePermission(modId, ModPermissions.SYSTEM_IO)
-                return LuaValue.valueOf(engine.openAppFolder().success)
-            }
-        })
-        return table
-    }
-
-    // =========================================================================
     // Conversion helpers (strict C-2 primitive / fresh LuaTable boundary)
     // =========================================================================
 
@@ -2504,14 +2448,6 @@ class LuaModRuntime(
             }
         }
         return map
-    }
-
-    private fun resolveActionFunction(cfg: LuaTable): LuaFunction? {
-        for (key in listOf("action", "onClick", "onPress", "run", "call")) {
-            val v = cfg.get(key)
-            if (v.isfunction()) return v.checkfunction()
-        }
-        return null
     }
 
     private fun toLuaValue(v: Any?): LuaValue {
@@ -2559,8 +2495,8 @@ class LuaModRuntime(
         const val MAX_DYNAMIC_FILES_ESCALATED = 500
 
         val PROTECTED_SETTING_IDS = setOf(
-            "tessellate:enable_debug_options",
-            "tessellate:open_debug_options",
+            "tessellate:misc_show_debug_tab",
+            "tessellate:misc_enable_experiments",
             "tessellate:open_app_folder",
             "tessellate:clear_cache",
             "tessellate:reset_settings",

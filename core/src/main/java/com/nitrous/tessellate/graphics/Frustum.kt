@@ -105,4 +105,33 @@ class Frustum {
         }
         return true
     }
+
+    /**
+     * Batched SoA AABB vs 6-plane frustum test routed through [com.nitrous.tessellate.simd.SimdDispatcher].
+     * Writes `1` (visible) or `0` (culled) into [outVisible].
+     */
+    fun intersectsAabbBatch(
+        minX: FloatArray,
+        minY: FloatArray,
+        minZ: FloatArray,
+        maxX: FloatArray,
+        maxY: FloatArray,
+        maxZ: FloatArray,
+        count: Int,
+        outVisible: ByteArray
+    ) {
+        val safeCount = count.coerceAtLeast(0)
+        if (safeCount == 0) return
+        com.nitrous.tessellate.simd.SimdDispatcher.dispatchFrustumBatch(
+            planes = planes,
+            minX = minX,
+            minY = minY,
+            minZ = minZ,
+            maxX = maxX,
+            maxY = maxY,
+            maxZ = maxZ,
+            count = safeCount,
+            outVisible = outVisible
+        )
+    }
 }

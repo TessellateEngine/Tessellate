@@ -25,7 +25,8 @@ enum class SettingControlType(val wireName: String) {
 }
 
 /**
- * Locked top-level Settings tab order (TDD-034.5 §1.1).
+ * Locked top-level Settings tab order (TDD-035e §4):
+ * General → Graphics → Accessibility → Controls → Culling → Audio → Miscellaneous → Experiments → Debug.
  * Uses full word "Miscellaneous" in the UI.
  */
 enum class SettingsTabId(val wireId: String, val displayName: String, val order: Int) {
@@ -34,9 +35,10 @@ enum class SettingsTabId(val wireId: String, val displayName: String, val order:
     ACCESSIBILITY("accessibility", "Accessibility", 3),
     CONTROLS("controls", "Controls", 4),
     CULLING("culling", "Culling", 5),
-    MISCELLANEOUS("miscellaneous", "Miscellaneous", 6),
-    EXPERIMENTS("experiments", "Experiments", 7),
-    DEBUG("debug", "Debug", 8);
+    AUDIO("audio", "Audio", 6),
+    MISCELLANEOUS("miscellaneous", "Miscellaneous", 7),
+    EXPERIMENTS("experiments", "Experiments", 8),
+    DEBUG("debug", "Debug", 9);
 
     companion object {
         fun fromWireId(raw: String?): SettingsTabId? {
