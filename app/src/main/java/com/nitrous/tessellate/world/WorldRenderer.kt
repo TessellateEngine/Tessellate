@@ -624,6 +624,9 @@ class WorldRenderer(
                     emptySkipped++
                     continue
                 }
+                // TODO(TDD-035.4 #8): Frustum.intersectsAabbBatch kernel exists in :core + simd_jni.cpp,
+                // intentionally unwired here behind SimdPath.BATCHED_FRUSTUM_TESTS pending a SoA copy
+                // benchmark proving a win under meshSwapLock over this per-chunk loop.
                 if (frustum.intersectsRelativeAabb(mesh.worldBounds, cameraX, cameraY, cameraZ)) {
                     if (sortByDistance) {
                         val dx = mesh.centerX - cameraX

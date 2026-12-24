@@ -308,37 +308,72 @@ class LightEngine(
         var qHead = 0
         var qTail = 0
 
-        for (lz in 0 until Chunk.SIZE) {
-            for (lx in 0 until Chunk.SIZE) {
-                var skyOpen = if (above == null || above.isCompletelyLit) {
-                    true
-                } else {
-                    above.getIntendedLightUnchecked(lx, 0, lz) >= MAX_LIGHT &&
-                        !above.getBlockUnchecked(lx, 0, lz).isOpaque
-                }
+        val aboveFullyLit = (above == null || above.isCompletelyLit)
+        val usedSimdSkylight = aboveFullyLit &&
+            com.nitrous.tessellate.simd.SimdDispatcher.isPathActive(
+                com.nitrous.tessellate.simd.SimdPath.DIRECT_SKYLIGHT_INIT
+            ) &&
+            com.nitrous.tessellate.simd.SimdDispatcher.dispatchDirectSkylightColumns(
+                blocks = chunk.blocks,
+                opaqueLut = BlockRegistry.opaqueLut,
+                outLight = intended,
+                opaqueLutVersion = BlockRegistry.opaqueLutVersion
+            )
 
-                for (ly in Chunk.SIZE - 1 downTo 0) {
-                    val block = chunk.getBlockUnchecked(lx, ly, lz)
-                    val emission = block.lightEmission.toInt()
-                    val level: Int
-                    if (block.isOpaque) {
-                        skyOpen = false
-                        level = if (emission > 0) emission.coerceIn(MIN_LIGHT, MAX_LIGHT) else MIN_LIGHT
-                    } else if (skyOpen) {
-                        level = maxOf(MAX_LIGHT, emission).coerceIn(MIN_LIGHT, MAX_LIGHT)
+        if (usedSimdSkylight) {
+            for (idx in 0 until Chunk.VOLUME) {
+                val block = BlockRegistry.getById(chunk.blocks[idx])
+                val emission = block.lightEmission.toInt()
+                val direct = intended[idx].toInt()
+                val level = if (block.isOpaque) {
+                    if (emission > 0) emission.coerceIn(MIN_LIGHT, MAX_LIGHT) else MIN_LIGHT
+                } else if (emission > 0 && emission > direct) {
+                    emission.coerceIn(MIN_LIGHT, MAX_LIGHT)
+                } else {
+                    direct
+                }
+                intended[idx] = level.toByte()
+                if (level > MIN_LIGHT) allDark = false
+                if (level < MAX_LIGHT) allLit = false
+                if (level > MIN_LIGHT + 1 && (!block.isOpaque || emission > 0)) {
+                    localQueue[qTail] = idx
+                    localDir[qTail] = DIR_NONE
+                    qTail++
+                }
+            }
+        } else {
+            for (lz in 0 until Chunk.SIZE) {
+                for (lx in 0 until Chunk.SIZE) {
+                    var skyOpen = if (aboveFullyLit) {
+                        true
                     } else {
-                        level = if (emission > 0) emission.coerceIn(MIN_LIGHT, MAX_LIGHT) else MIN_LIGHT
+                        above!!.getIntendedLightUnchecked(lx, 0, lz) >= MAX_LIGHT &&
+                            !above.getBlockUnchecked(lx, 0, lz).isOpaque
                     }
 
-                    val idx = (ly shl 8) or (lz shl 4) or lx
-                    intended[idx] = level.toByte()
-                    if (level > MIN_LIGHT) allDark = false
-                    if (level < MAX_LIGHT) allLit = false
+                    for (ly in Chunk.SIZE - 1 downTo 0) {
+                        val block = chunk.getBlockUnchecked(lx, ly, lz)
+                        val emission = block.lightEmission.toInt()
+                        val level: Int
+                        if (block.isOpaque) {
+                            skyOpen = false
+                            level = if (emission > 0) emission.coerceIn(MIN_LIGHT, MAX_LIGHT) else MIN_LIGHT
+                        } else if (skyOpen) {
+                            level = maxOf(MAX_LIGHT, emission).coerceIn(MIN_LIGHT, MAX_LIGHT)
+                        } else {
+                            level = if (emission > 0) emission.coerceIn(MIN_LIGHT, MAX_LIGHT) else MIN_LIGHT
+                        }
 
-                    if (level > MIN_LIGHT + 1 && (!block.isOpaque || emission > 0)) {
-                        localQueue[qTail] = idx
-                        localDir[qTail] = DIR_NONE
-                        qTail++
+                        val idx = (ly shl 8) or (lz shl 4) or lx
+                        intended[idx] = level.toByte()
+                        if (level > MIN_LIGHT) allDark = false
+                        if (level < MAX_LIGHT) allLit = false
+
+                        if (level > MIN_LIGHT + 1 && (!block.isOpaque || emission > 0)) {
+                            localQueue[qTail] = idx
+                            localDir[qTail] = DIR_NONE
+                            qTail++
+                        }
                     }
                 }
             }

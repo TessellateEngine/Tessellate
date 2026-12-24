@@ -1141,6 +1141,8 @@ object LuaApiCompletionBridge {
                         simdTbl.set(cap.path.wireId, LuaTable().apply {
                             set("compiledIn", LuaValue.valueOf(cap.compiledIn))
                             set("deviceSupports", LuaValue.valueOf(cap.deviceSupports))
+                            set("deferred", LuaValue.valueOf(cap.deferred))
+                            set("available", LuaValue.valueOf(cap.isAvailable))
                             set("enabled", LuaValue.valueOf(SimdDispatcher.isPathEnabled(cap.path)))
                         })
                     }
@@ -1149,6 +1151,8 @@ object LuaApiCompletionBridge {
                         simdTbl.set(p.wireId, LuaTable().apply {
                             set("compiledIn", LuaValue.FALSE)
                             set("deviceSupports", LuaValue.FALSE)
+                            set("deferred", LuaValue.valueOf(p.isDeferred))
+                            set("available", LuaValue.FALSE)
                             set("enabled", LuaValue.FALSE)
                         })
                     }

@@ -51,8 +51,12 @@ class ChunkGeometryBuilder {
     private val sliceBlocksScratch = ByteArray(SLICE_AREA)
     private val sliceLightScratch = IntArray(SLICE_AREA)
     private val blockByIdCache = arrayOfNulls<BlockType>(256)
-    private val visibilityMaskScratch = ByteArray(Chunk.VOLUME)
-    private val opaqueLutScratch = BooleanArray(256)
+    // Lazily allocated only when SimdPath.MESHING_VISIBILITY_MASKS is active (zero allocation when SIMD is off).
+    private var visibilityMaskScratch: ByteArray? = null
+
+    /** Exposed for tests verifying zero visibility-mask allocation when SIMD is disabled. */
+    internal val hasAllocatedVisibilityMask: Boolean
+        get() = visibilityMaskScratch != null
 
     private var opaqueVertsScratch = EMPTY_FLOAT_ARRAY
     private var opaqueIndsScratch = EMPTY_SHORT_ARRAY
@@ -147,26 +151,37 @@ class ChunkGeometryBuilder {
         val blockDataSnapshot = chunk.snapshotBlockData()
         val hasBlockData = blockDataSnapshot.isNotEmpty()
 
-        // Optional TDD-035d batch visibility-mask prepass (greedy rectangle merge stays scalar)
-        if (com.nitrous.tessellate.simd.SimdDispatcher.isPathActive(
-                com.nitrous.tessellate.simd.SimdPath.MESHING_VISIBILITY_MASKS
-            )
-        ) {
-            opaqueLutScratch.fill(false)
-            for (bt in BlockRegistry.getAllBlocks()) {
-                val id = bt.id.toInt() and 0xFF
-                if (bt.isOpaque) opaqueLutScratch[id] = true
+        // Optional TDD-035d/035.4 batch visibility-mask prepass (greedy rectangle merge stays scalar).
+        // Zero allocation and zero dispatch when SIMD meshing visibility masks are off.
+        val simdMaskActive = com.nitrous.tessellate.simd.SimdDispatcher.isPathActive(
+            com.nitrous.tessellate.simd.SimdPath.MESHING_VISIBILITY_MASKS
+        )
+        val visibilityMask: ByteArray? = if (simdMaskActive) {
+            val maskBuf = visibilityMaskScratch ?: ByteArray(Chunk.VOLUME).also {
+                visibilityMaskScratch = it
             }
             com.nitrous.tessellate.simd.SimdDispatcher.dispatchChunkVisibilityMask(
                 blocks = chunk.blocks,
-                opaqueLut = opaqueLutScratch,
-                outMask = visibilityMaskScratch
+                opaqueLut = BlockRegistry.opaqueLut,
+                outMask = maskBuf,
+                opaqueLutVersion = BlockRegistry.opaqueLutVersion
             )
+            maskBuf
+        } else {
+            null
         }
 
         // 1. Greedy mesh standard cube blocks along all 6 primary directions
         for (dIdx in 0 until DIRECTIONS.size) {
             val dir = DIRECTIONS[dIdx]
+            val dirMaskBit = when (dir) {
+                Direction.WEST -> com.nitrous.tessellate.simd.SimdDispatcher.MASK_EXPOSED_X_NEG
+                Direction.EAST -> com.nitrous.tessellate.simd.SimdDispatcher.MASK_EXPOSED_X_POS
+                Direction.DOWN -> com.nitrous.tessellate.simd.SimdDispatcher.MASK_EXPOSED_Y_NEG
+                Direction.UP -> com.nitrous.tessellate.simd.SimdDispatcher.MASK_EXPOSED_Y_POS
+                Direction.NORTH -> com.nitrous.tessellate.simd.SimdDispatcher.MASK_EXPOSED_Z_NEG
+                Direction.SOUTH -> com.nitrous.tessellate.simd.SimdDispatcher.MASK_EXPOSED_Z_POS
+            }
             val neighborChunk = when (dir) {
                 Direction.WEST -> nXNeg
                 Direction.EAST -> nXPos
@@ -191,40 +206,67 @@ class ChunkGeometryBuilder {
                             Direction.WEST, Direction.EAST -> { lx = slice; ly = v; lz = u }
                         }
 
+                        val blockIdx = chunk.getBlockIndex(lx, ly, lz)
+                        val nlx = lx + dir.dx
+                        val nly = ly + dir.dy
+                        val nlz = lz + dir.dz
+                        val neighborInterior = ((nlx or nly or nlz) and -16) == 0
+
+                        if (visibilityMask != null) {
+                            val m = visibilityMask[blockIdx].toInt() and 0xFF
+                            if ((m and com.nitrous.tessellate.simd.SimdDispatcher.MASK_NON_AIR) == 0) continue
+                            // Fast-path cull for hidden interior opaque faces before block/BlockType lookup.
+                            if (neighborInterior &&
+                                (m and com.nitrous.tessellate.simd.SimdDispatcher.MASK_OPAQUE) != 0 &&
+                                (m and dirMaskBit) == 0
+                            ) {
+                                culledCount++
+                                continue
+                            }
+                        }
+
                         val blockId = chunk.getBlockIdUnchecked(lx, ly, lz)
                         if (blockId == airId) continue
                         val block = resolveBlockType(blockId, air)
                         if (block.isCrossModel || (!block.isOpaque && !block.isTransparent)) continue
 
-                        val nlx = lx + dir.dx
-                        val nly = ly + dir.dy
-                        val nlz = lz + dir.dz
-
                         val neighborId: Byte
                         val neighborRenderedLight: Int
-                        if (((nlx or nly or nlz) and -16) == 0) {
+                        if (neighborInterior) {
                             neighborId = chunk.getBlockIdUnchecked(nlx, nly, nlz)
+                            if (neighborId == blockId) {
+                                culledCount++
+                                continue
+                            }
+                            val neighbor = resolveBlockType(neighborId, air)
+                            if (!shouldRenderFace(block, neighbor)) {
+                                culledCount++
+                                continue
+                            }
                             neighborRenderedLight = chunk.getRenderedLightUnchecked(nlx, nly, nlz)
                         } else if (neighborChunk != null) {
                             val rlx = nlx and Chunk.MASK
                             val rly = nly and Chunk.MASK
                             val rlz = nlz and Chunk.MASK
                             neighborId = neighborChunk.getBlockIdUnchecked(rlx, rly, rlz)
+                            if (neighborId == blockId) {
+                                culledCount++
+                                continue
+                            }
+                            val neighbor = resolveBlockType(neighborId, air)
+                            if (!shouldRenderFace(block, neighbor)) {
+                                culledCount++
+                                continue
+                            }
                             neighborRenderedLight = neighborChunk.getRenderedLightUnchecked(rlx, rly, rlz)
                         } else {
                             neighborId = airId
+                            val neighbor = air
+                            if (!shouldRenderFace(block, neighbor)) {
+                                culledCount++
+                                continue
+                            }
                             neighborRenderedLight = Chunk.MAX_LIGHT
-                        }
-
-                        if (neighborId == blockId) {
-                            culledCount++
-                            continue
-                        }
-
-                        val neighbor = resolveBlockType(neighborId, air)
-                        if (!shouldRenderFace(block, neighbor)) {
-                            culledCount++
-                            continue
                         }
 
                         val passMode = when {
@@ -238,7 +280,6 @@ class ChunkGeometryBuilder {
                             else -> transFaces++
                         }
 
-                        val blockIdx = chunk.getBlockIndex(lx, ly, lz)
                         val isDevPainted = hasBlockData &&
                             ((blockDataSnapshot[blockIdx]?.get("devpaint") as? TypedValue.BooleanValue)?.value == true)
 
@@ -453,6 +494,15 @@ class ChunkGeometryBuilder {
         for (ly in 0 until Chunk.SIZE) {
             for (lz in 0 until Chunk.SIZE) {
                 for (lx in 0 until Chunk.SIZE) {
+                    val blockIdx = chunk.getBlockIndex(lx, ly, lz)
+                    if (visibilityMask != null) {
+                        val m = visibilityMask[blockIdx].toInt() and 0xFF
+                        if ((m and com.nitrous.tessellate.simd.SimdDispatcher.MASK_NON_AIR) == 0 ||
+                            (m and com.nitrous.tessellate.simd.SimdDispatcher.MASK_OPAQUE) != 0
+                        ) {
+                            continue
+                        }
+                    }
                     val blockId = chunk.getBlockIdUnchecked(lx, ly, lz)
                     if (blockId == airId) continue
                     val block = resolveBlockType(blockId, air)
@@ -463,7 +513,6 @@ class ChunkGeometryBuilder {
                     val tileIndex = tileResolver.getTileIndex(block.topTexture)
                     val voxelLight = chunk.getRenderedLightUnchecked(lx, ly, lz)
                     val lightBiased = (voxelLight + LIGHT_BIAS).coerceIn(0, MAX_LIGHT_BIASED)
-                    val blockIdx = chunk.getBlockIndex(lx, ly, lz)
                     val isDevPainted = hasBlockData &&
                         ((blockDataSnapshot[blockIdx]?.get("devpaint") as? TypedValue.BooleanValue)?.value == true)
                     val colorR = if (isDevPainted) DEV_PAINT_R else 1.0f

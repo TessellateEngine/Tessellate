@@ -27,6 +27,19 @@ object BlockRegistry {
     @Volatile
     private var idLookupTable: Array<BlockType?> = arrayOfNulls(MAX_BYTE_BLOCK_TYPES)
 
+    // Single allocation reused across registry resets to avoid LUT scratch churn (TDD-035.4 #2).
+    private val cachedOpaqueLut: BooleanArray = BooleanArray(MAX_BYTE_BLOCK_TYPES)
+
+    @Volatile
+    var opaqueLutVersion: Int = 0
+        private set
+
+    val opaqueLut: BooleanArray
+        get() {
+            RegistryBootstrap.ensureInitialized()
+            return cachedOpaqueLut
+        }
+
     @Volatile
     private var cachedAir: BlockType? = null
 
@@ -63,6 +76,8 @@ object BlockRegistry {
         synchronized(registryLock) {
             internalRegistry.clearForBootstrap()
             idLookupTable = arrayOfNulls(MAX_BYTE_BLOCK_TYPES)
+            cachedOpaqueLut.fill(false)
+            opaqueLutVersion++
             cachedAir = null
         }
     }
@@ -121,6 +136,10 @@ object BlockRegistry {
 
             internalRegistry.register(identifier, assignedNumericId, block)
             idLookupTable[assignedNumericId] = block
+            if (cachedOpaqueLut[assignedNumericId] != block.isOpaque) {
+                cachedOpaqueLut[assignedNumericId] = block.isOpaque
+                opaqueLutVersion++
+            }
             if (block.isAir) {
                 cachedAir = block
             }

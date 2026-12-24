@@ -614,6 +614,10 @@ object VanillaSettingsRegistrar {
                 },
                 setter = { raw ->
                     val v = raw as Boolean
+                    if (simdPath.isDeferred && v) {
+                        com.nitrous.tessellate.simd.SimdDispatcher.setPathEnabled(simdPath, false)
+                        return@registerProperty
+                    }
                     com.nitrous.tessellate.simd.SimdDispatcher.setPathEnabled(simdPath, v)
                     engine.updateAndPersistSettings { cur ->
                         when (simdPath) {
@@ -621,7 +625,7 @@ object VanillaSettingsRegistrar {
                             com.nitrous.tessellate.simd.SimdPath.DIRECT_SKYLIGHT_INIT -> cur.copy(simdDirectSkylightInit = v)
                             com.nitrous.tessellate.simd.SimdPath.AUDIO_BULK_PROCESSING -> cur.copy(simdAudioBulkProcessing = v)
                             com.nitrous.tessellate.simd.SimdPath.BATCHED_FRUSTUM_TESTS -> cur.copy(simdBatchedFrustumTests = v)
-                            com.nitrous.tessellate.simd.SimdPath.BATCHED_TERRAIN_NOISE -> cur.copy(simdBatchedTerrainNoise = v)
+                            com.nitrous.tessellate.simd.SimdPath.BATCHED_TERRAIN_NOISE -> cur.copy(simdBatchedTerrainNoise = false)
                         }
                     }
                 }

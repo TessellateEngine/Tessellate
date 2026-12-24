@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -127,6 +128,9 @@ class SlidingToastOverlayController(
             typeface = pixelBoldTypeface
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(Color.rgb(245, 249, 255))
+            gravity = Gravity.START
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
         }
         bodyText = TextView(context).apply {
@@ -134,6 +138,9 @@ class SlidingToastOverlayController(
             typeface = monoTypeface
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(Color.rgb(200, 214, 232))
+            gravity = Gravity.START
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
             setLineSpacing(dp(2).toFloat(), 1.0f)
         }
         actionHintText = TextView(context).apply {
@@ -141,6 +148,9 @@ class SlidingToastOverlayController(
             typeface = pixelBoldTypeface
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setTextColor(Color.rgb(122, 206, 250))
+            gravity = Gravity.START
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
         }
         textCol.addView(
@@ -218,23 +228,30 @@ class SlidingToastOverlayController(
             }
         }
 
-        val lp = FrameLayout.LayoutParams(dp(300), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        val initialWidth = resolveCardWidth(rootContainer.resources.displayMetrics.widthPixels)
+        val lp = FrameLayout.LayoutParams(initialWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.TOP or Gravity.END
             topMargin = dp(12)
             marginEnd = dp(12)
         }
         rootContainer.addView(toastCard, lp)
 
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             topInsetPx = sys.top
             rightInsetPx = sys.right
             val curLp = toastCard.layoutParams as FrameLayout.LayoutParams
+            curLp.width = resolveCardWidth(v.width.takeIf { it > 0 } ?: v.resources.displayMetrics.widthPixels)
             curLp.topMargin = dp(12) + topInsetPx
             curLp.marginEnd = dp(12) + rightInsetPx
             toastCard.layoutParams = curLp
             insets
         }
+    }
+
+    private fun resolveCardWidth(containerWidthPx: Int): Int {
+        val maxAllowed = (containerWidthPx - rightInsetPx - dp(24)).coerceAtLeast(dp(180))
+        return minOf(dp(300), maxAllowed)
     }
 
     /** Call after enqueueing a toast from any thread to wake the main-thread drainer. */
@@ -329,14 +346,28 @@ class SlidingToastOverlayController(
         toastCard.contentDescription = "${msg.announcementText()}. Tap to dismiss, or swipe right to dismiss all."
 
         toastCard.animate().setListener(null).cancel()
-        toastCard.translationX = dp(340).toFloat()
-        toastCard.alpha = 0f
         toastCard.visibility = View.VISIBLE
         toastCard.bringToFront()
+        toastCard.requestLayout()
+        val slideOffset = (toastCard.layoutParams?.width?.takeIf { it > 0 } ?: dp(300)).toFloat() + dp(40)
+        toastCard.translationX = slideOffset
+        toastCard.alpha = 0f
         toastCard.animate()
             .translationX(0f)
             .alpha(1f)
             .setDuration(220L)
+            .setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    toastCard.translationX = 0f
+                    toastCard.alpha = 1f
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    toastCard.animate().setListener(null)
+                    toastCard.translationX = 0f
+                    toastCard.alpha = 1f
+                }
+            })
             .start()
 
         toastCard.announceForAccessibility(msg.announcementText())

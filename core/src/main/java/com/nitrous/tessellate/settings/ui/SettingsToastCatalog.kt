@@ -62,4 +62,9 @@ object SettingsToastCatalog {
             else -> SIMD_MASTER_OFF
         }
     }
+
+    fun simdDeferred(displayName: String): SettingsToast = SettingsToast(
+        title = "SIMD Deferred",
+        body = "$displayName is deferred pending meshing & lighting benchmarks"
+    )
 }

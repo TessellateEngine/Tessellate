@@ -82,17 +82,59 @@ data class SimdKernelCapability(
     val path: SimdPath,
     val compiledIn: Boolean,
     val deviceSupports: Boolean,
+    val deferred: Boolean = path.isDeferred,
     val cpuRequirement: String = path.cpuRequirement,
     val reason: String? = null
 ) {
     val isAvailable: Boolean
-        get() = compiledIn && deviceSupports
+        get() = compiledIn && deviceSupports && !deferred
 
     fun unavailableReason(): String? = when {
         !compiledIn -> reason ?: "Native SIMD kernel is not compiled into this build."
         !deviceSupports -> reason ?: "CPU does not support required feature '$cpuRequirement'."
+        deferred -> reason ?: "Kernel '${path.wireId}' is deferred pending meshing & lighting benchmarks."
         else -> null
     }
+}
+
+/**
+ * Per-kernel capability table mirroring `app/src/main/cpp/simd_jni.cpp` (`kKernelCapabilities[]`).
+ * Enables deterministic JVM testing of per-ordinal lookup, out-of-range ordinals, and absent CPU features.
+ */
+object SimdKernelFeatureTable {
+    const val CPU_FEAT_NONE: Int = 0
+    const val CPU_FEAT_NEON: Int = 1 shl 0
+    const val CPU_FEAT_FP16: Int = 1 shl 1
+    const val CPU_FEAT_DOTPROD: Int = 1 shl 2
+
+    data class Entry(
+        val compiledIn: Boolean,
+        val deferred: Boolean,
+        val requiredFeatures: Int
+    )
+
+    fun satisfiesFeatures(deviceFeatures: Int, requiredFeatures: Int): Boolean =
+        (deviceFeatures and requiredFeatures) == requiredFeatures
+
+    fun isCompiledIn(table: Array<Entry>, pathOrdinal: Int): Boolean {
+        if (pathOrdinal < 0 || pathOrdinal >= table.size) return false
+        return table[pathOrdinal].compiledIn
+    }
+
+    fun deviceSupports(table: Array<Entry>, pathOrdinal: Int, deviceFeatures: Int): Boolean {
+        if (pathOrdinal < 0 || pathOrdinal >= table.size) return false
+        val entry = table[pathOrdinal]
+        if (!entry.compiledIn) return false
+        return satisfiesFeatures(deviceFeatures, entry.requiredFeatures)
+    }
+
+    val DEFAULT_AARCH64_TABLE: Array<Entry> = arrayOf(
+        Entry(compiledIn = true, deferred = false, requiredFeatures = CPU_FEAT_NEON),
+        Entry(compiledIn = true, deferred = false, requiredFeatures = CPU_FEAT_NEON),
+        Entry(compiledIn = true, deferred = false, requiredFeatures = CPU_FEAT_NEON),
+        Entry(compiledIn = true, deferred = false, requiredFeatures = CPU_FEAT_NEON),
+        Entry(compiledIn = false, deferred = true, requiredFeatures = CPU_FEAT_NEON)
+    )
 }
 
 /**
@@ -162,17 +204,34 @@ object SimdDispatcher {
     const val MASK_EXPOSED_Z_NEG: Int = 1 shl 6
     const val MASK_EXPOSED_Z_POS: Int = 1 shl 7
 
+    private const val DEFAULT_SIMD_POOL_CAPACITY = 10
+    private const val DEFAULT_SIMD_BUFFER_BYTES = 32_768
+    const val SOFT_CLIP_KNEE: Float = 1.5f
+    const val SOFT_CLIP_CUBIC_COEFF: Float = 4.0f / 27.0f
+
     @Volatile
     var nativeBridge: SimdNativeBridge? = null
 
+    // Lazily enabled only when SIMD master gate actually activates on supported hardware (0 bytes off-heap when off).
     @Volatile
     var directBufferPool: NativeBufferPool = NativeBufferPool(
-        capacity = 8,
-        defaultBufferBytes = 32_768
-    ).apply { setEnabled(true) }
+        capacity = DEFAULT_SIMD_POOL_CAPACITY,
+        defaultBufferBytes = DEFAULT_SIMD_BUFFER_BYTES
+    )
+
+    // Reusable 256-byte direct buffer for opaque block LUTs so dispatches never borrow a 32 KB pool slot.
+    private val opaqueLutLock = Any()
+    private var cachedOpaqueLutBuffer: ByteBuffer? = null
+    private var cachedOpaqueLutVersion: Int = Int.MIN_VALUE
 
     @Volatile
     var masterEnabled: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                directBufferPool.setEnabled(true)
+            }
+        }
 
     private val perPathEnabled = BooleanArray(SimdPath.entries.size)
 
@@ -200,15 +259,19 @@ object SimdDispatcher {
         nativeFailureCount = 0L
         loggedFailureThisSession = false
         directBufferPool = NativeBufferPool(
-            capacity = 8,
-            defaultBufferBytes = 32_768
-        ).apply { setEnabled(true) }
+            capacity = DEFAULT_SIMD_POOL_CAPACITY,
+            defaultBufferBytes = DEFAULT_SIMD_BUFFER_BYTES
+        )
+        synchronized(opaqueLutLock) {
+            cachedOpaqueLutBuffer = null
+            cachedOpaqueLutVersion = Int.MIN_VALUE
+        }
     }
 
     fun isPathEnabled(path: SimdPath): Boolean = perPathEnabled[path.ordinal]
 
     fun setPathEnabled(path: SimdPath, enabled: Boolean) {
-        perPathEnabled[path.ordinal] = enabled
+        perPathEnabled[path.ordinal] = if (path.isDeferred) false else enabled
     }
 
     fun isPathActive(path: SimdPath): Boolean {
@@ -219,22 +282,23 @@ object SimdDispatcher {
 
     fun isAnyKernelCompiledIn(): Boolean {
         val bridge = nativeBridge ?: return false
-        return SimdPath.entries.any { bridge.isCompiledIn(it) }
+        return SimdPath.entries.any { !it.isDeferred && bridge.isCompiledIn(it) }
     }
 
     fun isAnyKernelSupported(): Boolean {
         val bridge = nativeBridge ?: return false
-        return SimdPath.entries.any { bridge.isCompiledIn(it) && bridge.deviceSupports(it) }
+        return SimdPath.entries.any { !it.isDeferred && bridge.isCompiledIn(it) && bridge.deviceSupports(it) }
     }
 
     fun getCapability(path: SimdPath): QueryResult<SimdKernelCapability> {
         val bridge = nativeBridge
         val compiledIn = bridge?.isCompiledIn(path) ?: false
         val deviceSupports = if (compiledIn) bridge!!.deviceSupports(path) else false
+        val deferred = path.isDeferred
         val reason = when {
             !compiledIn -> "Native SIMD kernel '${path.wireId}' is not compiled into this build."
             !deviceSupports -> "CPU does not support '${path.cpuRequirement}' for '${path.wireId}'."
-            path.isDeferred -> "Kernel '${path.wireId}' is deferred pending meshing & lighting benchmarks."
+            deferred -> "Kernel '${path.wireId}' is deferred pending meshing & lighting benchmarks."
             else -> null
         }
         return QueryResult.ok(
@@ -242,6 +306,7 @@ object SimdDispatcher {
                 path = path,
                 compiledIn = compiledIn,
                 deviceSupports = deviceSupports,
+                deferred = deferred,
                 cpuRequirement = path.cpuRequirement,
                 reason = reason
             )
@@ -257,8 +322,8 @@ object SimdDispatcher {
 
     /**
      * Enables the master SIMD gate or a specific [SimdPath].
-     * Returns availability-state codes ([SimdCode.NOT_COMPILED_IN], [SimdCode.NOT_SUPPORTED])
-     * when native execution is unavailable.
+     * Returns availability-state codes ([SimdCode.NOT_COMPILED_IN], [SimdCode.NOT_SUPPORTED],
+     * [SimdCode.BENCHMARK_REQUIRED]) when native execution is unavailable or deferred.
      */
     fun enable(path: SimdPath? = null): ApiResult {
         if (path == null) {
@@ -270,6 +335,7 @@ object SimdDispatcher {
                 masterEnabled = false
                 return ApiResult.of(SimdCode.NOT_SUPPORTED, "This CPU does not support the compiled SIMD kernels.")
             }
+            directBufferPool.setEnabled(true)
             masterEnabled = true
             return ApiResult.OK
         }
@@ -281,6 +347,10 @@ object SimdDispatcher {
         if (!cap.deviceSupports) {
             perPathEnabled[path.ordinal] = false
             return ApiResult.of(SimdCode.NOT_SUPPORTED, cap.unavailableReason())
+        }
+        if (cap.deferred) {
+            perPathEnabled[path.ordinal] = false
+            return ApiResult.of(SimdCode.BENCHMARK_REQUIRED, cap.unavailableReason())
         }
         perPathEnabled[path.ordinal] = true
         return ApiResult.OK
@@ -300,30 +370,26 @@ object SimdDispatcher {
     fun dispatchChunkVisibilityMask(
         blocks: ByteArray,
         opaqueLut: BooleanArray,
-        outMask: ByteArray
+        outMask: ByteArray,
+        opaqueLutVersion: Int = Int.MIN_VALUE
     ): Boolean {
         val count = minOf(blocks.size, outMask.size)
-        if (count == Chunk.VOLUME && isPathActive(SimdPath.MESHING_VISIBILITY_MASKS)) {
+        val pathActive = count == Chunk.VOLUME && isPathActive(SimdPath.MESHING_VISIBILITY_MASKS)
+        if (pathActive) {
             val bridge = nativeBridge
             val pool = directBufferPool
             if (bridge != null) {
                 var blocksBuf: ByteBuffer? = null
-                var lutBuf: ByteBuffer? = null
                 var outBuf: ByteBuffer? = null
                 try {
                     blocksBuf = pool.borrowBuffer(count)
-                    lutBuf = pool.borrowBuffer(256)
                     outBuf = pool.borrowBuffer(count)
-                    if (blocksBuf != null && lutBuf != null && outBuf != null) {
+                    if (blocksBuf != null && outBuf != null) {
                         blocksBuf.clear()
                         blocksBuf.put(blocks, 0, count)
                         blocksBuf.flip()
 
-                        lutBuf.clear()
-                        for (i in 0 until 256) {
-                            lutBuf.put(if (i < opaqueLut.size && opaqueLut[i]) 1 else 0)
-                        }
-                        lutBuf.flip()
+                        val lutBuf = getOrStageOpaqueLutBuffer(opaqueLut, opaqueLutVersion)
 
                         outBuf.clear()
                         outBuf.limit(count)
@@ -339,13 +405,12 @@ object SimdDispatcher {
                     recordNativeFailure("buildChunkVisibilityMask threw: ${t.message}")
                 } finally {
                     blocksBuf?.let { pool.releaseBuffer(it) }
-                    lutBuf?.let { pool.releaseBuffer(it) }
                     outBuf?.let { pool.releaseBuffer(it) }
                 }
             }
         }
         buildChunkVisibilityMaskScalar(blocks, opaqueLut, outMask)
-        scalarFallbackCount++
+        if (pathActive) scalarFallbackCount++
         return false
     }
 
@@ -391,29 +456,26 @@ object SimdDispatcher {
     fun dispatchDirectSkylightColumns(
         blocks: ByteArray,
         opaqueLut: BooleanArray,
-        outLight: ByteArray
+        outLight: ByteArray,
+        opaqueLutVersion: Int = Int.MIN_VALUE
     ): Boolean {
-        if (blocks.size >= Chunk.VOLUME && outLight.size >= Chunk.VOLUME && isPathActive(SimdPath.DIRECT_SKYLIGHT_INIT)) {
+        val pathActive = blocks.size >= Chunk.VOLUME && outLight.size >= Chunk.VOLUME &&
+            isPathActive(SimdPath.DIRECT_SKYLIGHT_INIT)
+        if (pathActive) {
             val bridge = nativeBridge
             val pool = directBufferPool
             if (bridge != null) {
                 var blocksBuf: ByteBuffer? = null
-                var lutBuf: ByteBuffer? = null
                 var outBuf: ByteBuffer? = null
                 try {
                     blocksBuf = pool.borrowBuffer(Chunk.VOLUME)
-                    lutBuf = pool.borrowBuffer(256)
                     outBuf = pool.borrowBuffer(Chunk.VOLUME)
-                    if (blocksBuf != null && lutBuf != null && outBuf != null) {
+                    if (blocksBuf != null && outBuf != null) {
                         blocksBuf.clear()
                         blocksBuf.put(blocks, 0, Chunk.VOLUME)
                         blocksBuf.flip()
 
-                        lutBuf.clear()
-                        for (i in 0 until 256) {
-                            lutBuf.put(if (i < opaqueLut.size && opaqueLut[i]) 1 else 0)
-                        }
-                        lutBuf.flip()
+                        val lutBuf = getOrStageOpaqueLutBuffer(opaqueLut, opaqueLutVersion)
 
                         outBuf.clear()
                         outBuf.limit(Chunk.VOLUME)
@@ -429,13 +491,12 @@ object SimdDispatcher {
                     recordNativeFailure("computeDirectSkylightColumns threw: ${t.message}")
                 } finally {
                     blocksBuf?.let { pool.releaseBuffer(it) }
-                    lutBuf?.let { pool.releaseBuffer(it) }
                     outBuf?.let { pool.releaseBuffer(it) }
                 }
             }
         }
         computeDirectSkylightColumnsScalar(blocks, opaqueLut, outLight)
-        scalarFallbackCount++
+        if (pathActive) scalarFallbackCount++
         return false
     }
 
@@ -466,7 +527,8 @@ object SimdDispatcher {
 
     fun dispatchSoftClipAudio(samples: FloatArray, sampleCount: Int): Boolean {
         val count = sampleCount.coerceIn(0, samples.size)
-        if (count >= 16 && isPathActive(SimdPath.AUDIO_BULK_PROCESSING)) {
+        val pathActive = count >= 16 && isPathActive(SimdPath.AUDIO_BULK_PROCESSING)
+        if (pathActive) {
             val bridge = nativeBridge
             val pool = directBufferPool
             if (bridge != null) {
@@ -494,16 +556,30 @@ object SimdDispatcher {
             }
         }
         softClipAudioScalar(samples, count)
-        scalarFallbackCount++
+        if (pathActive) scalarFallbackCount++
         return false
     }
 
-    /** Scalar reference kernel: clamps interleaved PCM samples to `[-1.0f, 1.0f]`. */
+    /**
+     * Scalar reference kernel: unity-gain cubic soft-clip matching `nativeSoftClipAudioBuffer`:
+     * `u = clamp(s, -1.5f, 1.5f); y = clamp(u - (4/27) * u^3, -1.0f, 1.0f)`.
+     * Preserves quiet-signal slope `y'(0) = 1`, smoothly saturates peaks into `[-1, 1]` without hard-clamp distortion.
+     */
     fun softClipAudioScalar(samples: FloatArray, sampleCount: Int) {
         val count = sampleCount.coerceIn(0, samples.size)
         for (i in 0 until count) {
             val s = samples[i]
-            if (s > 1.0f) samples[i] = 1.0f else if (s < -1.0f) samples[i] = -1.0f
+            val u = when {
+                s > SOFT_CLIP_KNEE -> SOFT_CLIP_KNEE
+                s < -SOFT_CLIP_KNEE -> -SOFT_CLIP_KNEE
+                else -> s
+            }
+            val y = u - (SOFT_CLIP_CUBIC_COEFF * u * u) * u
+            samples[i] = when {
+                y > 1.0f -> 1.0f
+                y < -1.0f -> -1.0f
+                else -> y
+            }
         }
     }
 
@@ -520,7 +596,8 @@ object SimdDispatcher {
         count: Int,
         outVisible: ByteArray
     ): Boolean {
-        if (count >= 4 && planes.size >= 24 && isPathActive(SimdPath.BATCHED_FRUSTUM_TESTS)) {
+        val pathActive = count >= 4 && planes.size >= 24 && isPathActive(SimdPath.BATCHED_FRUSTUM_TESTS)
+        if (pathActive) {
             val bridge = nativeBridge
             val pool = directBufferPool
             if (bridge != null) {
@@ -581,7 +658,7 @@ object SimdDispatcher {
             }
         }
         testFrustumBatchScalar(planes, minX, minY, minZ, maxX, maxY, maxZ, count, outVisible)
-        scalarFallbackCount++
+        if (pathActive) scalarFallbackCount++
         return false
     }
 
@@ -621,6 +698,28 @@ object SimdDispatcher {
                 offset += 4
             }
             outVisible[i] = visible
+        }
+    }
+
+    private fun getOrStageOpaqueLutBuffer(opaqueLut: BooleanArray, version: Int): ByteBuffer {
+        synchronized(opaqueLutLock) {
+            var buf = cachedOpaqueLutBuffer
+            if (buf == null) {
+                buf = ByteBuffer.allocateDirect(256)
+                cachedOpaqueLutBuffer = buf
+                cachedOpaqueLutVersion = Int.MIN_VALUE
+            }
+            if (version == Int.MIN_VALUE || version != cachedOpaqueLutVersion) {
+                buf.clear()
+                for (i in 0 until 256) {
+                    buf.put(if (i < opaqueLut.size && opaqueLut[i]) 1 else 0)
+                }
+                buf.flip()
+                cachedOpaqueLutVersion = version
+            } else {
+                buf.rewind()
+            }
+            return buf
         }
     }
 

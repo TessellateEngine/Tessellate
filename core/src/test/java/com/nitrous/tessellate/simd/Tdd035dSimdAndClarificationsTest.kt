@@ -167,7 +167,7 @@ class Tdd035dSimdAndClarificationsTest {
     @Test
     fun `simd native dispatch matches scalar parity and never leaks pooled direct buffers on failure`() {
         val pool = SimdDispatcher.directBufferPool
-        val initialAvailable = pool.availableCount
+        assertEquals("SIMD pool must allocate 0 bytes while disabled", 0L, pool.trackedDirectBytes)
 
         // Install bridge that mirrors scalar kernels through direct buffers
         SimdDispatcher.nativeBridge = fakeBridge(
@@ -175,6 +175,8 @@ class Tdd035dSimdAndClarificationsTest {
             supported = SimdPath.entries.toSet()
         )
         assertTrue(SimdDispatcher.enable(null).isOk)
+        val initialAvailable = pool.availableCount
+        assertTrue(initialAvailable > 0)
         assertTrue(SimdDispatcher.enable(SimdPath.MESHING_VISIBILITY_MASKS).isOk)
         assertTrue(SimdDispatcher.enable(SimdPath.DIRECT_SKYLIGHT_INIT).isOk)
         assertTrue(SimdDispatcher.enable(SimdPath.AUDIO_BULK_PROCESSING).isOk)

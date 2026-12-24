@@ -1876,6 +1876,9 @@ class SettingsScreen(
         val simdPath = com.nitrous.tessellate.simd.SimdPath.entries.firstOrNull { it.settingId == settingId }
             ?: return null
         val cap = (com.nitrous.tessellate.simd.SimdDispatcher.getCapability(simdPath) as com.nitrous.tessellate.api.QueryResult.Ok).value
+        if (cap.deferred) {
+            return com.nitrous.tessellate.settings.ui.SettingsToastCatalog.simdDeferred(cap.path.displayName)
+        }
         if (!cap.compiledIn || !cap.deviceSupports) {
             return com.nitrous.tessellate.settings.ui.SettingsToastCatalog.simdUnavailable(
                 compiledIn = cap.compiledIn,
@@ -1898,7 +1901,11 @@ class SettingsScreen(
         if (lockToast != null) {
             settingsUiController.showToast(lockToast)
             synchronized(layoutLock) {
-                statusBannerText = "${lockToast.title}: ${lockToast.body}"
+                statusBannerText = if (onSlidingToastEnqueued == null) {
+                    "${lockToast.title}: ${lockToast.body}"
+                } else {
+                    null
+                }
                 rebuildLayoutLocked()
             }
             return true
@@ -1915,7 +1922,11 @@ class SettingsScreen(
         val toast = strike.toToast(def.label)
         settingsUiController.showToast(toast)
         synchronized(layoutLock) {
-            statusBannerText = "${toast.title}: ${toast.body}"
+            statusBannerText = if (onSlidingToastEnqueued == null) {
+                "${toast.title}: ${toast.body}"
+            } else {
+                null
+            }
             rebuildLayoutLocked()
         }
         return true
