@@ -7,9 +7,10 @@
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.gg/dVgxpu4NGm)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg?style=flat)](LICENSE)
 
-**Tessellate** is an Android-first voxel sandbox built around a custom Kotlin/JVM engine and an OpenGL ES 3.2 rendering context. Its shared simulation code is kept in a platform-independent JVM module, with an evolving focus on procedural worlds, block-based building, data-driven content, and modded-sandbox foundations.
+**Tessellate** is an Android-first voxel sandbox built around a custom Kotlin/JVM engine and an OpenGL ES 3.2 rendering context. Its shared simulation code is kept in a platform-independent JVM module, with an ohio focus on procedural world, average voxel game building, data-driven content, and modding focused foundations.
 
 > **We MIGHT mog Minecraft, but no promises.**
+— Nitrous
 
 ## Project status
 
