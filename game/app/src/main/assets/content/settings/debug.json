@@ -1,0 +1,330 @@
+{
+  "id": "debug",
+  "name": "Debug",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "debug_rendering",
+      "name": "Debug Rendering",
+      "settings": [
+        {
+          "id": "tessellate:debug_hud",
+          "name": "Show Debug HUD",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,1"
+        },
+        {
+          "id": "tessellate:debug_hitboxes",
+          "name": "Show Hitboxes",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,3",
+          "memoryImpact": "0",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:debug_ram_usage",
+          "name": "Show RAM Usage",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,1",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:debug_nanotime",
+          "name": "NanoTime Profiler",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,1"
+        }
+      ]
+    },
+    {
+      "id": "player_cheats",
+      "name": "Player Cheats",
+      "settings": [
+        {
+          "id": "tessellate:debug_flight",
+          "name": "Flight",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:debug_instamine",
+          "name": "Instamine",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        }
+      ]
+    },
+    {
+      "id": "debug_actions",
+      "name": "Debug Actions",
+      "settings": [
+        {
+          "id": "tessellate:debug_give_dirt",
+          "name": "Give 64 Dirt",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:debug_vaporize_chunk",
+          "name": "Vaporize Chunk",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:debug_flush_gpu",
+          "name": "Flush GPU?",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0",
+          "thermalImpact": "0,1"
+        },
+        {
+          "id": "tessellate:debug_panorama_1080",
+          "name": "Panorama 1080x1080",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "2,6",
+          "thermalImpact": "2,6"
+        },
+        {
+          "id": "tessellate:debug_panorama_2048",
+          "name": "Panorama 2048x2048",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "4,10",
+          "thermalImpact": "3,8"
+        },
+        {
+          "id": "tessellate:debug_audio_benchmark",
+          "name": "Audio Benchmark (Recalibrate)",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,2",
+          "thermalImpact": "varies"
+        },
+        {
+          "id": "tessellate:debug_reset_fastboot_catalog",
+          "name": "Reset FastBoot Catalog",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:debug_force_keyboard_section",
+          "name": "Force Keyboard Section",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:debug_force_mouse_section",
+          "name": "Force Mouse Section",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:debug_force_controller_section",
+          "name": "Force Controller Section",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        }
+      ]
+    },
+    {
+      "id": "debug_logging",
+      "name": "Logging",
+      "settings": [
+        {
+          "id": "tessellate:debug_logcat_buffer_size",
+          "name": "Logcat Buffer Size",
+          "type": "slider",
+          "default": 2000,
+          "min": 200,
+          "max": 10000,
+          "step": 100,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0,4",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:debug_verbose_logging",
+          "name": "Enable Verbose Logging",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,3",
+          "memoryImpact": "0,2",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:debug_share_memory_profile",
+          "name": "Share Memory Profile",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,1",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0"
+        }
+      ]
+    },
+    {
+      "id": "debug_advanced",
+      "name": "Advanced",
+      "settings": [
+        {
+          "id": "tessellate:meshing_in_flight_limit",
+          "name": "Meshing In-Flight Limit",
+          "type": "slider",
+          "default": 16,
+          "min": 2,
+          "max": 64,
+          "step": 2,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,9",
+          "memoryImpact": "1,10",
+          "thermalImpact": "1,8"
+        },
+        {
+          "id": "tessellate:lighting_fallback_threshold_us",
+          "name": "Lighting Fallback Threshold",
+          "type": "slider",
+          "default": 2000,
+          "min": 250,
+          "max": 8000,
+          "step": 250,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,8",
+          "memoryImpact": "0,1",
+          "thermalImpact": "1,7"
+        },
+        {
+          "id": "tessellate:force_lighting_path",
+          "name": "Force Lighting Path",
+          "type": "cycling",
+          "default": "auto",
+          "options": [
+            { "value": "auto", "label": "Auto" },
+            { "value": "eager", "label": "Eager" },
+            { "value": "lazyprop", "label": "Lazyprop" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,1",
+          "thermalImpact": "varies"
+        },
+        {
+          "id": "tessellate:voice_tier_threshold_scale",
+          "name": "Voice Tier Threshold Scale",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.5,
+          "max": 2.0,
+          "step": 0.05,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0,2",
+          "thermalImpact": "0,3"
+        },
+        {
+          "id": "tessellate:native_buffer_size_kb",
+          "name": "Native Buffer Size",
+          "type": "dropdown",
+          "default": "64",
+          "options": [
+            { "value": "16", "label": "16 KB" },
+            { "value": "32", "label": "32 KB" },
+            { "value": "64", "label": "64 KB" },
+            { "value": "128", "label": "128 KB" },
+            { "value": "256", "label": "256 KB" },
+            { "value": "512", "label": "512 KB" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,5",
+          "memoryImpact": "2,12",
+          "thermalImpact": "0,3"
+        },
+        {
+          "id": "tessellate:native_pool_capacity",
+          "name": "Native Pool Capacity",
+          "type": "slider",
+          "default": 50,
+          "min": 8,
+          "max": 200,
+          "step": 2,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "1,13",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:simulation_catch_up_limit",
+          "name": "Simulation Tick Catch-up Limit",
+          "type": "slider",
+          "default": 4,
+          "min": 1,
+          "max": 16,
+          "step": 1,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,10",
+          "memoryImpact": "0,1",
+          "thermalImpact": "1,9"
+        },
+        {
+          "id": "tessellate:voice_quality_adaptation",
+          "name": "Voice Quality Adaptation",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,5",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,4"
+        }
+      ]
+    }
+  ]
+}

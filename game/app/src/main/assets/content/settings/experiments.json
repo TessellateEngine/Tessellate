@@ -1,0 +1,149 @@
+{
+  "id": "experiments",
+  "name": "Experiments",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "experiments_engine",
+      "name": "Engine Experiments",
+      "settings": [
+        {
+          "id": "tessellate:exp_parallel_meshing",
+          "name": "Parallel Chunk Meshing",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "2,10",
+          "memoryImpact": "1,6",
+          "thermalImpact": "2,9"
+        },
+        {
+          "id": "tessellate:exp_async_mesh_prebuild",
+          "name": "Async Mesh Prebuilding",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,7",
+          "memoryImpact": "1,6",
+          "thermalImpact": "1,6"
+        },
+        {
+          "id": "tessellate:exp_chunk_subdata_upload",
+          "name": "Chunk Sub-Data Upload",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,5",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,3"
+        },
+        {
+          "id": "tessellate:exp_ui_frequency_decoupling",
+          "name": "UI Frequency Decoupling",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,5",
+          "memoryImpact": "0",
+          "thermalImpact": "0,4"
+        },
+        {
+          "id": "tessellate:exp_fastboot_prefetch",
+          "name": "FastBoot Class Prefetch",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0,3",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:exp_text_layout_cache",
+          "name": "Text Layout Cache",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0,2",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:exp_native_memory_pooling",
+          "name": "Native Memory Pooling",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,5",
+          "memoryImpact": "1,8",
+          "thermalImpact": "0,3"
+        }
+      ]
+    },
+    {
+      "id": "experiments_simd",
+      "name": "SIMD Acceleration",
+      "settings": [
+        {
+          "id": "tessellate:exp_simd",
+          "name": "Enable SIMD",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,2",
+          "thermalImpact": "varies"
+        },
+        {
+          "id": "tessellate:exp_simd_meshing_visibility",
+          "name": "SIMD Meshing Visibility Masks",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,1",
+          "thermalImpact": "varies"
+        },
+        {
+          "id": "tessellate:exp_simd_direct_skylight",
+          "name": "SIMD Direct Skylight Init",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,1",
+          "thermalImpact": "varies"
+        },
+        {
+          "id": "tessellate:exp_simd_audio_bulk",
+          "name": "SIMD Audio Bulk Processing",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,1",
+          "thermalImpact": "varies"
+        },
+        {
+          "id": "tessellate:exp_simd_batched_frustum",
+          "name": "SIMD Batched Frustum Tests",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,1",
+          "thermalImpact": "varies"
+        },
+        {
+          "id": "tessellate:exp_simd_batched_terrain_noise",
+          "name": "SIMD Batched Terrain Noise",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,1",
+          "thermalImpact": "varies"
+        }
+      ]
+    }
+  ]
+}

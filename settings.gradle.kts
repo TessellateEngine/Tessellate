@@ -24,5 +24,17 @@ rootProject.name = "Tessellate"
 
 include(":app")
 include(":core")
-include(":luakt")
 include(":desktop")
+include(":luakt")
+include(":karmi")
+include(":karmi-codegen")
+include(":cborealis")
+
+project(":app").projectDir = file("game/app")
+project(":core").projectDir = file("game/core")
+project(":desktop").projectDir = file("game/desktop")
+project(":luakt").projectDir = file("deps/luakt")
+project(":karmi").projectDir = file("deps/karmi")
+project(":karmi-codegen").projectDir = file("deps/karmi-codegen")
+project(":cborealis").projectDir = file("deps/cborealis")
+

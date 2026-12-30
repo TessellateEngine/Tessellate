@@ -1,0 +1,12 @@
+Karmi Codegen Notice File
+=========================
+
+This module contains code adapted/forked from:
+
+1. Moshi Kotlin Codegen (https://github.com/square/moshi)
+   Copyright 2018 Square, Inc.
+   Licensed under the Apache License, Version 2.0.
+
+Upstream portions remain licensed under Apache-2.0.
+Tessellate's modifications and additions are licensed under AGPL-3.0-only;
+see the root repository LICENSE file.

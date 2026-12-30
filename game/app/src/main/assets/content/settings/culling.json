@@ -1,0 +1,33 @@
+{
+  "id": "culling",
+  "name": "Culling",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "culling_occlusion",
+      "name": "Occlusion Culling",
+      "settings": [
+        {
+          "id": "tessellate:culling_occlusion",
+          "name": "Occlusion Culling",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,8",
+          "memoryImpact": "0,3",
+          "thermalImpact": "0,6"
+        },
+        {
+          "id": "tessellate:culling_depth_pre_pass",
+          "name": "Occlusion Depth Pre-Pass",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,7",
+          "memoryImpact": "0,2",
+          "thermalImpact": "1,6"
+        }
+      ]
+    }
+  ]
+}

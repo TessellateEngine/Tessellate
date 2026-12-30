@@ -1,0 +1,192 @@
+{
+  "id": "graphics",
+  "name": "Graphics",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "video",
+      "name": "Graphics",
+      "settings": [
+        {
+          "id": "tessellate:distance_fog",
+          "name": "Distance Fog",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,1",
+          "memoryImpact": "0",
+          "thermalImpact": "0,1"
+        },
+        {
+          "id": "tessellate:fov",
+          "name": "Field of View",
+          "type": "slider",
+          "default": 60,
+          "min": 30,
+          "max": 110,
+          "step": 5,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,4",
+          "memoryImpact": "0",
+          "thermalImpact": "1,3"
+        },
+        {
+          "id": "tessellate:render_distance",
+          "name": "Render Distance",
+          "type": "slider",
+          "default": 4,
+          "min": 1,
+          "max": 16,
+          "step": 1,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,12",
+          "memoryImpact": "1,12",
+          "thermalImpact": "1,11"
+        },
+        {
+          "id": "tessellate:max_fps",
+          "name": "Max FPS",
+          "type": "cycling",
+          "default": "60",
+          "options": [
+            { "value": "30", "label": "30 FPS" },
+            { "value": "60", "label": "60 FPS" },
+            { "value": "120", "label": "120 FPS" },
+            { "value": "0", "label": "Unlimited" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0",
+          "thermalImpact": "2,12"
+        },
+        {
+          "id": "tessellate:view_bobbing",
+          "name": "View Bobbing",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:mipmapping",
+          "name": "Mipmapping",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0,2",
+          "thermalImpact": "0,1"
+        },
+        {
+          "id": "tessellate:anisotropic_filtering",
+          "name": "Anisotropic Filtering",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,3",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:meshing_worker_threads",
+          "name": "Meshing Worker Threads",
+          "type": "slider",
+          "default": 2,
+          "min": 1,
+          "max": 8,
+          "step": 1,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "2,10",
+          "memoryImpact": "1,6",
+          "thermalImpact": "2,10"
+        },
+        {
+          "id": "tessellate:lighting_processing_budget_us",
+          "name": "Lighting Processing Budget",
+          "type": "slider",
+          "default": 1500,
+          "min": 250,
+          "max": 8000,
+          "step": 250,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,8",
+          "memoryImpact": "0,2",
+          "thermalImpact": "1,7"
+        },
+        {
+          "id": "tessellate:simulation_time_budget_ms",
+          "name": "Simulation Time Budget",
+          "type": "slider",
+          "default": 35,
+          "min": 10,
+          "max": 50,
+          "step": 1,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,7",
+          "memoryImpact": "0,1",
+          "thermalImpact": "1,6"
+        },
+        {
+          "id": "tessellate:near_clip_distance",
+          "name": "Near Clipping Distance",
+          "type": "slider",
+          "default": 0.1,
+          "min": 0.05,
+          "max": 0.5,
+          "step": 0.05,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,1",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:far_clip_distance",
+          "name": "Far Clipping Distance",
+          "type": "slider",
+          "default": 250.0,
+          "min": 64.0,
+          "max": 640.0,
+          "step": 16.0,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0",
+          "thermalImpact": "0,3"
+        },
+        {
+          "id": "tessellate:ui_frequency_hz",
+          "name": "UI Refresh Rate",
+          "type": "dropdown",
+          "default": "60",
+          "options": [
+            { "value": "20", "label": "20 Hz" },
+            { "value": "30", "label": "30 Hz" },
+            { "value": "60", "label": "60 Hz" },
+            { "value": "0", "label": "Unlimited" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0",
+          "thermalImpact": "0,4"
+        },
+        {
+          "id": "tessellate:gui_frequency_hz",
+          "name": "GUI Refresh Rate",
+          "type": "dropdown",
+          "default": "60",
+          "options": [
+            { "value": "20", "label": "20 Hz" },
+            { "value": "30", "label": "30 Hz" },
+            { "value": "60", "label": "60 Hz" },
+            { "value": "0", "label": "Unlimited" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0",
+          "thermalImpact": "0,4"
+        }
+      ]
+    }
+  ]
+}

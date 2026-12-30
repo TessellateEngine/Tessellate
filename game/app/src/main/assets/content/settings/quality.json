@@ -1,0 +1,529 @@
+{
+  "id": "quality",
+  "name": "Quality",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "quality_leaves",
+      "name": "Leaves Quality",
+      "settings": [
+        {
+          "id": "tessellate:leaves_quality",
+          "name": "Leaves Quality",
+          "type": "cycling",
+          "default": "default",
+          "options": [
+            { "value": "default", "label": "Default" },
+            { "value": "fast", "label": "Fast" },
+            { "value": "fancy", "label": "Fancy" },
+            { "value": "fancier", "label": "Fancier" },
+            { "value": "smart", "label": "Smart" },
+            { "value": "pro", "label": "Pro" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,7",
+          "memoryImpact": "0,2",
+          "thermalImpact": "1,6"
+        }
+      ]
+    },
+    {
+      "id": "quality_distant_view_basic",
+      "name": "Distant View",
+      "settings": [
+        {
+          "id": "tessellate:distant_view_enabled",
+          "name": "Enable Distant View",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,8",
+          "memoryImpact": "0,9",
+          "thermalImpact": "0,7"
+        },
+        {
+          "id": "tessellate:distant_view_distance",
+          "name": "Distant View Distance",
+          "type": "slider",
+          "default": 64,
+          "min": 8,
+          "max": 384,
+          "step": 2,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "2,13",
+          "memoryImpact": "2,14",
+          "thermalImpact": "2,12"
+        },
+        {
+          "id": "tessellate:layer2_distance",
+          "name": "Layer 2 Distance",
+          "type": "slider",
+          "default": 12,
+          "min": 2,
+          "max": 384,
+          "step": 1,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,9",
+          "memoryImpact": "1,8",
+          "thermalImpact": "1,8"
+        },
+        {
+          "id": "tessellate:layer3_distance",
+          "name": "Layer 3 Distance",
+          "type": "slider",
+          "default": 24,
+          "min": 2,
+          "max": 384,
+          "step": 1,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,10",
+          "memoryImpact": "2,11",
+          "thermalImpact": "1,9"
+        },
+        {
+          "id": "tessellate:lod_quality",
+          "name": "LOD Quality",
+          "type": "dropdown",
+          "default": "medium",
+          "options": [
+            { "value": "low", "label": "Low" },
+            { "value": "medium", "label": "Medium" },
+            { "value": "high", "label": "High" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,8",
+          "memoryImpact": "1,9",
+          "thermalImpact": "1,7"
+        },
+        {
+          "id": "tessellate:lod_update_rate",
+          "name": "LOD Update Rate",
+          "type": "dropdown",
+          "default": "30",
+          "options": [
+            { "value": "20", "label": "20 Hz" },
+            { "value": "30", "label": "30 Hz" },
+            { "value": "60", "label": "60 Hz" },
+            { "value": "0", "label": "Unlimited" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,6",
+          "memoryImpact": "0,2",
+          "thermalImpact": "1,6"
+        },
+        {
+          "id": "tessellate:farplane_mode",
+          "name": "Farplane Mode",
+          "type": "dropdown",
+          "default": "dynamic",
+          "options": [
+            { "value": "static", "label": "Static" },
+            { "value": "dynamic", "label": "Dynamic" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,3",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:layer2_entities",
+          "name": "Layer 2 Entities",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,6",
+          "memoryImpact": "0,3",
+          "thermalImpact": "0,5"
+        },
+        {
+          "id": "tessellate:layer3_style",
+          "name": "Layer 3 Style",
+          "type": "dropdown",
+          "default": "downsampled_texture",
+          "options": [
+            { "value": "downsampled_texture", "label": "Downsampled Texture" },
+            { "value": "solid_color", "label": "Solid Color" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,5",
+          "memoryImpact": "1,4",
+          "thermalImpact": "1,4"
+        }
+      ]
+    },
+    {
+      "id": "quality_distant_view_advanced",
+      "name": "Distant View (Advanced)",
+      "settings": [
+        {
+          "id": "tessellate:lod_cell_size",
+          "name": "LOD Cell Size",
+          "type": "dropdown",
+          "default": "1",
+          "options": [
+            { "value": "1", "label": "1x1" },
+            { "value": "2", "label": "2x2" },
+            { "value": "4", "label": "4x4" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "2,10",
+          "memoryImpact": "2,10",
+          "thermalImpact": "2,9"
+        },
+        {
+          "id": "tessellate:lod_max_cell_size",
+          "name": "LOD Max Cell Size",
+          "type": "dropdown",
+          "default": "4",
+          "options": [
+            { "value": "2", "label": "2x2" },
+            { "value": "4", "label": "4x4" },
+            { "value": "8", "label": "8x8" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,7",
+          "memoryImpact": "1,8",
+          "thermalImpact": "1,6"
+        },
+        {
+          "id": "tessellate:layer3_entity_policy",
+          "name": "Layer 3 Entity Policy",
+          "type": "dropdown",
+          "default": "none",
+          "options": [
+            { "value": "none", "label": "None" },
+            { "value": "massive_only", "label": "Massive Only" },
+            { "value": "force_tag_only", "label": "Force-Rendered Only" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0,2",
+          "thermalImpact": "0,3"
+        },
+        {
+          "id": "tessellate:lod_merge_axis",
+          "name": "LOD Merge Axis",
+          "type": "dropdown",
+          "default": "auto",
+          "options": [
+            { "value": "auto", "label": "Auto" },
+            { "value": "east_west", "label": "East-West" },
+            { "value": "north_south", "label": "North-South" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,3",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:lod_clip_distance",
+          "name": "LOD Clip Distance",
+          "type": "slider",
+          "default": 64.0,
+          "min": 16.0,
+          "max": 512.0,
+          "step": 8.0,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,5",
+          "memoryImpact": "0,1",
+          "thermalImpact": "1,4"
+        },
+        {
+          "id": "tessellate:lod_fade",
+          "name": "LOD Fade",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:lod_backface_culling",
+          "name": "LOD Backface Culling",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,3"
+        },
+        {
+          "id": "tessellate:lod_cave_culling",
+          "name": "LOD Cave Culling",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,5",
+          "memoryImpact": "0,2",
+          "thermalImpact": "0,4"
+        },
+        {
+          "id": "tessellate:lod_pause_on_fast_move",
+          "name": "LOD Pause on Fast Movement",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,4"
+        },
+        {
+          "id": "tessellate:lod_memory_profile",
+          "name": "LOD Memory Profile",
+          "type": "dropdown",
+          "default": "balanced",
+          "options": [
+            { "value": "low", "label": "Low" },
+            { "value": "balanced", "label": "Balanced" },
+            { "value": "performance", "label": "Performance" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,5",
+          "memoryImpact": "2,12",
+          "thermalImpact": "1,5"
+        },
+        {
+          "id": "tessellate:layer2_light_source",
+          "name": "Layer 2 Light Source",
+          "type": "dropdown",
+          "default": "chunk_data",
+          "options": [
+            { "value": "chunk_data", "label": "Chunk Data" },
+            { "value": "live_light", "label": "Live Light" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,7",
+          "memoryImpact": "0,2",
+          "thermalImpact": "1,6"
+        },
+        {
+          "id": "tessellate:layer3_texture_sampling",
+          "name": "Layer 3 Texture Sampling",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0,3",
+          "thermalImpact": "0,3"
+        },
+        {
+          "id": "tessellate:distance_tier_return_format",
+          "name": "Distance Tier Return Format",
+          "type": "dropdown",
+          "default": "value",
+          "options": [
+            { "value": "value", "label": "Value" },
+            { "value": "enum", "label": "Enum" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        }
+      ]
+    },
+    {
+      "id": "quality_smooth_lighting",
+      "name": "Smooth Lighting",
+      "settings": [
+        {
+          "id": "tessellate:smooth_lighting",
+          "name": "Enable Smooth Lighting",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,3",
+          "memoryImpact": "0",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:smooth_lighting_profile",
+          "name": "Smooth Lighting Profile",
+          "type": "dropdown",
+          "default": "medium",
+          "options": [
+            { "value": "basic", "label": "Basic" },
+            { "value": "medium", "label": "Medium" },
+            { "value": "agony", "label": "Agony" },
+            { "value": "custom", "label": "Custom" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,6",
+          "memoryImpact": "0,1",
+          "thermalImpact": "1,5"
+        },
+        {
+          "id": "tessellate:smooth_lighting_interpolation",
+          "name": "Interpolation",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,4",
+          "memoryImpact": "0",
+          "thermalImpact": "1,3"
+        },
+        {
+          "id": "tessellate:smooth_lighting_block_shape_eval",
+          "name": "Block Shape Evaluation",
+          "type": "dropdown",
+          "default": "simple",
+          "options": [
+            { "value": "off", "label": "Off" },
+            { "value": "simple", "label": "Simple" },
+            { "value": "full", "label": "Full" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,5",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,4"
+        },
+        {
+          "id": "tessellate:smooth_lighting_bitwise_opt",
+          "name": "Bitwise Optimization",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,3",
+          "memoryImpact": "0",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:smooth_lighting_bitwise_simd",
+          "name": "Bitwise SIMD",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,3",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,2"
+        }
+      ]
+    },
+    {
+      "id": "quality_texture_filtering",
+      "name": "Texture Filtering",
+      "settings": [
+        {
+          "id": "tessellate:minification_filter",
+          "name": "Minification Filter",
+          "type": "dropdown",
+          "default": "trilinear",
+          "options": [
+            { "value": "nearest", "label": "Nearest" },
+            { "value": "bilinear", "label": "Bilinear" },
+            { "value": "trilinear", "label": "Trilinear" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,5",
+          "memoryImpact": "0,1",
+          "thermalImpact": "1,4"
+        },
+        {
+          "id": "tessellate:magnification_filter",
+          "name": "Magnification Filter",
+          "type": "dropdown",
+          "default": "nearest",
+          "options": [
+            { "value": "nearest", "label": "Nearest" },
+            { "value": "bilinear", "label": "Bilinear" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0",
+          "thermalImpact": "0,1"
+        },
+        {
+          "id": "tessellate:anisotropic_level",
+          "name": "Anisotropic Level",
+          "type": "dropdown",
+          "default": "8",
+          "options": [
+            { "value": "1", "label": "1x" },
+            { "value": "2", "label": "2x" },
+            { "value": "4", "label": "4x" },
+            { "value": "8", "label": "8x" },
+            { "value": "16", "label": "16x" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,6",
+          "memoryImpact": "0,1",
+          "thermalImpact": "1,5"
+        },
+        {
+          "id": "tessellate:lod_bias",
+          "name": "LOD Bias",
+          "type": "slider",
+          "default": 0.0,
+          "min": -1.0,
+          "max": 2.0,
+          "step": 0.25,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,3",
+          "memoryImpact": "0",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:mip_cap",
+          "name": "Mip Cap",
+          "type": "slider",
+          "default": 3,
+          "min": 0,
+          "max": 3,
+          "step": 1,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,2"
+        }
+      ]
+    },
+    {
+      "id": "quality_other",
+      "name": "Other Quality",
+      "settings": [
+        {
+          "id": "tessellate:ambient_occlusion",
+          "name": "Ambient Occlusion",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,5",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,4"
+        },
+        {
+          "id": "tessellate:particle_quality",
+          "name": "Particle Quality",
+          "type": "dropdown",
+          "default": "medium",
+          "options": [
+            { "value": "low", "label": "Low" },
+            { "value": "medium", "label": "Medium" },
+            { "value": "high", "label": "High" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,5",
+          "memoryImpact": "0,3",
+          "thermalImpact": "0,4"
+        }
+      ]
+    },
+    {
+      "id": "quality_lod_rot",
+      "name": "LOD Rot",
+      "settings": [
+        {
+          "id": "tessellate:lod_rot",
+          "name": "LOD Rot",
+          "type": "toggle",
+          "default": false,
+          "description": "causes myopia",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0,2",
+          "thermalImpact": "0,2"
+        }
+      ]
+    }
+  ]
+}

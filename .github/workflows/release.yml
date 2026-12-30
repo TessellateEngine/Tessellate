@@ -54,7 +54,7 @@ jobs:
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          path: app/build/outputs/apk/debug/*.apk
+          path: game/app/build/outputs/apk/debug/*.apk
           archive: false
           retention-days: 7
 
@@ -99,7 +99,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .oxipng-cache
-          key: oxipng-v2-${{ runner.os }}-${{ hashFiles('.github/scripts/optimize_textures.py', 'app/src/main/assets/**/*.png') }}
+          key: oxipng-v2-${{ runner.os }}-${{ hashFiles('.github/scripts/optimize_textures.py', 'game/app/src/main/assets/**/*.png') }}
           restore-keys: |
             oxipng-v2-${{ runner.os }}-
 
@@ -135,7 +135,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APK_PATH=$(find app/build/outputs/apk/release -type f -name "*.apk" -print -quit)
+          APK_PATH=$(find game/app/build/outputs/apk/release -type f -name "*.apk" -print -quit)
           if [ -z "$APK_PATH" ]; then
             echo "::error::Release APK not found in build outputs!"
             exit 1
@@ -147,7 +147,7 @@ jobs:
       - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          path: app/build/outputs/apk/release/*.apk
+          path: game/app/build/outputs/apk/release/*.apk
           archive: false
           retention-days: 14
 

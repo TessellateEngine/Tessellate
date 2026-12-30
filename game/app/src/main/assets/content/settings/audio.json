@@ -1,0 +1,177 @@
+{
+  "id": "audio",
+  "name": "Audio",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "audio_volume",
+      "name": "Volume",
+      "settings": [
+        {
+          "id": "tessellate:sound_volume",
+          "name": "Master Volume",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:audio_volume_music",
+          "name": "Music Volume",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:audio_volume_sfx",
+          "name": "SFX Volume",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:audio_volume_voice",
+          "name": "Voice Volume",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:audio_volume_ambient",
+          "name": "Ambient Volume",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        }
+      ]
+    },
+    {
+      "id": "audio_engine",
+      "name": "Audio Engine",
+      "settings": [
+        {
+          "id": "tessellate:audio_atc_enabled",
+          "name": "Audibility Culling (ATC)",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,5",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0,4"
+        },
+        {
+          "id": "tessellate:audio_voice_budget",
+          "name": "Voice Budget",
+          "type": "slider",
+          "default": 64,
+          "min": 16,
+          "max": 256,
+          "step": 16,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "1,8",
+          "memoryImpact": "1,6",
+          "thermalImpact": "1,7"
+        },
+        {
+          "id": "tessellate:audio_sample_rate_mode",
+          "name": "Resampling Quality",
+          "type": "cycling",
+          "default": "linear",
+          "options": [
+            { "value": "linear", "label": "Linear" },
+            { "value": "cubic", "label": "Cubic" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,4",
+          "memoryImpact": "0",
+          "thermalImpact": "0,3"
+        },
+        {
+          "id": "tessellate:audio_run_benchmark",
+          "name": "Benchmark Audio Paths",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "0,2",
+          "thermalImpact": "varies"
+        }
+      ]
+    },
+    {
+      "id": "audio_spatial",
+      "name": "Spatial Audio",
+      "settings": [
+        {
+          "id": "tessellate:spatial_attenuation_model",
+          "name": "Spatial Attenuation Model",
+          "type": "cycling",
+          "default": "inverse_square",
+          "options": [
+            { "value": "inverse_square", "label": "Inverse Square" },
+            { "value": "linear", "label": "Linear" },
+            { "value": "exponential", "label": "Exponential" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0",
+          "thermalImpact": "0,1"
+        },
+        {
+          "id": "tessellate:spatial_reference_distance",
+          "name": "Reference Distance",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.25,
+          "max": 16.0,
+          "step": 0.25,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:spatial_distance_rolloff",
+          "name": "Distance Rolloff",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.1,
+          "max": 5.0,
+          "step": 0.1,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        }
+      ]
+    }
+  ]
+}

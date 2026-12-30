@@ -1,0 +1,53 @@
+{
+  "id": "general",
+  "name": "General",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "general",
+      "name": "General",
+      "settings": [
+        {
+          "id": "tessellate:show_coordinates",
+          "name": "Show Coordinates",
+          "type": "toggle",
+          "default": true,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:open_app_folder",
+          "name": "Open App Folder",
+          "type": "button",
+          "default": null,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:clear_cache",
+          "name": "Clear Cache",
+          "type": "button",
+          "default": null,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,2",
+          "memoryImpact": "0,2",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:reset_settings",
+          "name": "Reset Settings",
+          "type": "button",
+          "default": null,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "varies",
+          "thermalImpact": "varies"
+        }
+      ]
+    }
+  ]
+}

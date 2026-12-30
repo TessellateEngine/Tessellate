@@ -52,8 +52,8 @@ jobs:
         with:
           name: detekt-reports
           path: |
-            app/build/reports/detekt/
-            core/build/reports/detekt/
-            desktop/build/reports/detekt/
+            game/app/build/reports/detekt/
+            game/core/build/reports/detekt/
+            game/desktop/build/reports/detekt/
           if-no-files-found: warn
           retention-days: 14

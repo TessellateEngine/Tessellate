@@ -1,0 +1,131 @@
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to direct or
+      cause the direction of the management and policies of such entity,
+      whether by contract or otherwise, or (ii) ownership of fifty percent
+      (50%) or more of the outstanding shares, or (iii) beneficial ownership
+      of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation,
+      and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the Work, whether in Source or Object form, made
+      available under the Work, as indicated by a copyright notice that is
+      included in or attached to the Work.
+
+      "Derivative Work" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      are necessary to adapt the Work, whether in Source or Object form,
+      whether that Work is distributed as part of the Work or as a
+      standalone component.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work, that is based on (or derived from)
+      the Work and that is submitted to the Work, whether in Source or
+      Object form, by the original author or by an original author.
+
+      "Contributor" shall mean any work of authorship, including
+      the original version of the Work, that is based on (or derived from)
+      the Work and that is submitted to the Work, whether in Source or
+      Object form, by the original author or by an original author.
+
+      "Distribution" shall mean any distribution of the Work, including but
+      not limited to electronic distribution, whether in Source or Object
+      form.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation,
+      and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the Work, whether in Source or Object form, made
+      available under the Work, as indicated by a copyright notice that is
+      included in or attached to the Work.
+
+      "Derivative Work" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      are necessary to adapt the Work, whether in Source or Object form,
+      whether that Work is distributed as part of the Work or as a
+      standalone component.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work, that is based on (or derived from)
+      the Work and that is submitted to the Work, whether in Source or
+      Object form, by the original author or by an original author.
+
+      "Contributor" shall mean any work of authorship, including
+      the original version of the Work, that is based on (or derived from)
+      the Work and that is submitted to the Work, whether in Source or
+      Object form, by the original author or by an original author.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      universal, non-exclusive, worldwide, irrevocable license to reproduce,
+      use, distribute, and modify the Work, subject to the above copyright
+      notice and the following copyright notice.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      universal, non-exclusive, worldwide, irrevocable license to make,
+      use, distribute, and modify the Work, subject to the above copyright
+      notice and the following copyright notice.
+
+   4. Redistribution. You may distribute copies of the Work, including
+      both Source or Object form, in accordance with the above copyright
+      notice and the following copyright notice.
+
+   5. Redistribution. You may distribute copies of the Work, including
+      both Source or Object form, in accordance with the above copyright
+      notice and the following copyright notice.
+
+   6. Disclaimer of Warranty. THIS SOFTWARE IS PROVIDED "AS IS" AND
+      Apache License
+      Version 2.0, January 2004
+      http://www.apache.org/licenses/
+
+   END OF TERMS AND CONDITIONS
+
+   Copyright 2015 Square, Inc. (Moshi)
+   Copyright 2013 Square, Inc. (Okio)
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.

@@ -1,0 +1,42 @@
+{
+  "id": "miscellaneous",
+  "name": "Miscellaneous",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "miscellaneous_general",
+      "name": "Miscellaneous",
+      "settings": [
+        {
+          "id": "tessellate:misc_show_debug_tab",
+          "name": "Show Debug tab",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:misc_enable_experiments",
+          "name": "Enable Experiments",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "varies",
+          "thermalImpact": "varies"
+        },
+        {
+          "id": "tessellate:misc_everything_benchmark",
+          "name": "Run Everything Benchmark",
+          "type": "button",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "varies",
+          "memoryImpact": "1,4",
+          "thermalImpact": "varies"
+        }
+      ]
+    }
+  ]
+}

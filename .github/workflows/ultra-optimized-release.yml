@@ -46,7 +46,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .oxipng-ultra-cache
-          key: oxipng-ultra-v1-${{ runner.os }}-${{ hashFiles('.github/scripts/optimize_textures_ultra.py', 'app/src/main/assets/**/*.png') }}
+          key: oxipng-ultra-v1-${{ runner.os }}-${{ hashFiles('.github/scripts/optimize_textures_ultra.py', 'game/app/src/main/assets/**/*.png') }}
           restore-keys: |
             oxipng-ultra-v1-${{ runner.os }}-
 
@@ -82,7 +82,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APK_PATH=$(find app/build/outputs/apk/release -type f -name "*.apk" -print -quit)
+          APK_PATH=$(find game/app/build/outputs/apk/release -type f -name "*.apk" -print -quit)
           if [ -z "$APK_PATH" ]; then
             echo "::error::Release APK not found in build outputs!"
             exit 1
@@ -95,7 +95,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: tessellate-ultra-optimized-release
-          path: app/build/outputs/apk/release/*.apk
+          path: game/app/build/outputs/apk/release/*.apk
           archive: false
           retention-days: 14
 

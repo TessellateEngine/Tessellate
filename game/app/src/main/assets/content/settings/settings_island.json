@@ -1,0 +1,21 @@
+{
+  "id": "tessellate",
+  "name": "Tessellate",
+  "icon": "tessellate_icon",
+  "color": "#40E0D0",
+  "color2": "",
+  "gradientStyle": "linear",
+  "animated": false,
+  "tabOrder": [
+    "general",
+    "graphics",
+    "quality",
+    "accessibility",
+    "controls",
+    "culling",
+    "audio",
+    "miscellaneous",
+    "experiments",
+    "debug"
+  ]
+}

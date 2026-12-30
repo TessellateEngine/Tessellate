@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-ASSET_ROOT = Path("app/src/main/assets")
+ASSET_ROOT = Path("game/app/src/main/assets")
 CACHE_ROOT = Path(".oxipng-cache")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 OXIPNG_ARGS = ("-o", "4", "--strip", "safe")

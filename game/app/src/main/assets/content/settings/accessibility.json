@@ -1,0 +1,56 @@
+{
+  "id": "accessibility",
+  "name": "Accessibility",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "accessibility",
+      "name": "Accessibility",
+      "settings": [
+        {
+          "id": "tessellate:ui_scale",
+          "name": "UI Scale",
+          "type": "slider",
+          "default": 1.0,
+          "min": 0.75,
+          "max": 1.25,
+          "step": 0.05,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:acc_hud_frequency_hz",
+          "name": "HUD Update Rate",
+          "type": "dropdown",
+          "default": "20",
+          "options": [
+            { "value": "10", "label": "10 Hz" },
+            { "value": "15", "label": "15 Hz" },
+            { "value": "20", "label": "20 Hz" },
+            { "value": "30", "label": "30 Hz" },
+            { "value": "60", "label": "60 Hz" }
+          ],
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0,3",
+          "memoryImpact": "0",
+          "thermalImpact": "0,2"
+        },
+        {
+          "id": "tessellate:toast_display_duration_ms",
+          "name": "Toast Display Duration",
+          "type": "slider",
+          "default": 3500,
+          "min": 1500,
+          "max": 10000,
+          "step": 500,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0,1",
+          "thermalImpact": "0"
+        }
+      ]
+    }
+  ]
+}

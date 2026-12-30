@@ -1,0 +1,102 @@
+{
+  "id": "controls",
+  "name": "Controls",
+  "island": "tessellate",
+  "sections": [
+    {
+      "id": "controls",
+      "name": "Touch Controls",
+      "settings": [
+        {
+          "id": "tessellate:sensitivity",
+          "name": "Touch Sensitivity",
+          "type": "slider",
+          "default": 0.22,
+          "min": 0.05,
+          "max": 2.0,
+          "step": 0.01,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:invert_y",
+          "name": "Invert Y Axis",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:auto_jump",
+          "name": "Auto Jump",
+          "type": "toggle",
+          "default": false,
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        }
+      ]
+    },
+    {
+      "id": "controls_keyboard",
+      "name": "Keyboard Controls",
+      "settings": [
+        {
+          "id": "tessellate:keybind_move_forward",
+          "name": "Move Forward",
+          "type": "keybind",
+          "default": "W",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:keybind_move_back",
+          "name": "Move Back",
+          "type": "keybind",
+          "default": "S",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:keybind_move_left",
+          "name": "Move Left",
+          "type": "keybind",
+          "default": "A",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:keybind_move_right",
+          "name": "Move Right",
+          "type": "keybind",
+          "default": "D",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        },
+        {
+          "id": "tessellate:keybind_jump",
+          "name": "Jump",
+          "type": "keybind",
+          "default": "Space",
+          "description": "Option Changes thing lmao TBD",
+          "performanceImpact": "0",
+          "memoryImpact": "0",
+          "thermalImpact": "0"
+        }
+      ]
+    }
+  ]
+}
