@@ -65,4 +65,30 @@ class HeadlessEngineTest {
             engine.shutdown()
         }
     }
+
+    @Test
+    fun `jvm gc count provider reads management beans and populates benchmark report`() {
+        val engine = HeadlessEngine(chunksX = 1, chunksY = 1, chunksZ = 1)
+        try {
+            val count = JvmGcCountProvider.readGcCount()
+            assertTrue("JVM JvmGcCountProvider should return non-negative GC count, got $count", count >= 0L)
+            assertFalse("JVM GC status must not be unavailable", JvmGcCountProvider.readGcStatus() == "unavailable")
+
+            val table = com.nitrous.tessellate.optimization.SoaBenchmarkTable(capacity = 8)
+            val row = com.nitrous.tessellate.optimization.SoaBenchmarkRunner.measurePath(
+                table = table,
+                pathId = "headless.tick",
+                category = "Simulation",
+                iterations = 4,
+                warmupIterations = 1
+            ) {
+                engine.stepTicks(1, 0.05f)
+            }
+            assertTrue("Recorded GC delta on JVM must be >= 0 (was ${table.gcCounts[row]})", table.gcCounts[row] >= 0)
+            val report = table.formatReport()
+            assertFalse("JVM benchmark report must have numeric gc= count", report.contains("gc=unavailable"))
+        } finally {
+            engine.shutdown()
+        }
+    }
 }

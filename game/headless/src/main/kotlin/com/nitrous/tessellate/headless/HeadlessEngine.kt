@@ -52,6 +52,10 @@ class HeadlessEngine(
     @Volatile
     private var isShutdown: Boolean = false
 
+    init {
+        com.nitrous.tessellate.optimization.SoaBenchmarkRunner.defaultGcCountProvider = JvmGcCountProvider
+    }
+
     fun stepTicks(count: Int, deltaTime: Float = 0.05f): Long {
         check(!isShutdown) { "HeadlessEngine is already shut down" }
         val safeCount = count.coerceAtLeast(0)

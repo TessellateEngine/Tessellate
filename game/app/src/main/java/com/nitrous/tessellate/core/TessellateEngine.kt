@@ -446,6 +446,8 @@ class TessellateEngine(
         get() = initialSettingsDeferred
 
     init {
+        com.nitrous.tessellate.optimization.SoaBenchmarkRunner.defaultGcCountProvider =
+            com.nitrous.tessellate.telemetry.AndroidGcCountProvider
         AndroidRegistryBootstrap.registerDefaultAssetSource(context)
         worldScene.worldRenderer.shaderSourceLoader = { assetPath ->
             try {

@@ -28,6 +28,8 @@ data class DesktopLogicReport(
 )
 
 fun runDesktopLogicPath(ticks: Int = 4, deltaTime: Float = 0.05f): DesktopLogicReport {
+    com.nitrous.tessellate.optimization.SoaBenchmarkRunner.defaultGcCountProvider =
+        com.nitrous.tessellate.desktop.benchmark.JvmGcCountProvider
     val testVec = Vec3(1.0, 2.0, 3.0)
     check(testVec.length() > 0.0)
 

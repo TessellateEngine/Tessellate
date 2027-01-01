@@ -204,6 +204,34 @@ class Tdd0365VersioningAndAuditTest {
         assertTrue("Fallback path must still issue drawArrays", fallbackEvents.contains("drawArrays"))
     }
 
+    @Test
+    fun androidGcCountProvider_returnsUnavailableWithoutCrashing_andBenchmarkHandlesItCleanly() {
+        val provider = com.nitrous.tessellate.telemetry.AndroidGcCountProvider
+        val status = provider.readGcStatus()
+        assertEquals(
+            com.nitrous.tessellate.optimization.GcCountProvider.UNAVAILABLE,
+            status
+        )
+        assertEquals(-1L, provider.readGcCount())
+
+        val table = com.nitrous.tessellate.optimization.SoaBenchmarkTable(capacity = 8)
+        val row = com.nitrous.tessellate.optimization.SoaBenchmarkRunner.measurePath(
+            table = table,
+            pathId = "android.render",
+            category = "Rendering",
+            iterations = 4,
+            warmupIterations = 1,
+            gcCountProvider = provider
+        ) {
+            var s = 0
+            for (i in 0 until 64) s += i
+            assertTrue(s > 0)
+        }
+        assertEquals(-1, table.gcCounts[row])
+        assertEquals(0, table.computeTotalGcEvents())
+        assertTrue(table.formatReport().contains("gc=unavailable"))
+    }
+
     private fun renderSingleChunkLod(lodRenderer: DistantLodRenderer): Int {
         val world = World(chunksX = 2, chunksY = 1, chunksZ = 2)
         try {

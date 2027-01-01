@@ -1,7 +1,6 @@
 package com.nitrous.tessellate.optimization
 
 import com.nitrous.tessellate.audio.BenchmarkPathCatalog
-import java.lang.management.ManagementFactory
 import kotlin.math.abs
 
 /**
@@ -65,7 +64,7 @@ class SoaBenchmarkTable(
         p95Micros[idx] = p95Us
         p99Micros[idx] = p99Us
         allocBytesPerOp[idx] = allocBytes.coerceAtLeast(0L)
-        gcCounts[idx] = gcCount.coerceAtLeast(0)
+        gcCounts[idx] = if (gcCount < 0) -1 else gcCount
         sampleCounts[idx] = samples.coerceAtLeast(0)
         thermalStartC[idx] = startTempC
         thermalEndC[idx] = endTempC
@@ -129,7 +128,7 @@ class SoaBenchmarkTable(
     fun computeTotalGcEvents(): Int {
         var total = 0
         for (i in 0 until size) {
-            if ((flags[i] and FLAG_VALID) != 0) {
+            if ((flags[i] and FLAG_VALID) != 0 && gcCounts[i] > 0) {
                 total += gcCounts[i]
             }
         }
@@ -142,6 +141,7 @@ class SoaBenchmarkTable(
             val id = pathIds[i] ?: continue
             val cat = categories[i] ?: "General"
             val therm = if (thermalDeltaC[i].isFinite()) "${"%.2f".format(thermalDeltaC[i])}C" else "unavailable"
+            val gcLabel = if (gcCounts[i] >= 0) gcCounts[i].toString() else GcCountProvider.UNAVAILABLE
             val ba = if ((flags[i] and FLAG_HAS_BEFORE) != 0 && (flags[i] and FLAG_HAS_AFTER) != 0 && beforeAvgMicros[i] > 0.0) {
                 val pct = ((beforeAvgMicros[i] - afterAvgMicros[i]) / beforeAvgMicros[i]) * 100.0
                 " before=${"%.1f".format(beforeAvgMicros[i])}us after=${"%.1f".format(afterAvgMicros[i])}us delta=${"%.1f".format(pct)}%"
@@ -151,7 +151,7 @@ class SoaBenchmarkTable(
             appendLine(
                 "[$cat] $id avg=${"%.1f".format(avgMicros[i])}us p50=${"%.1f".format(p50Micros[i])}us " +
                     "p95=${"%.1f".format(p95Micros[i])}us p99=${"%.1f".format(p99Micros[i])}us " +
-                    "alloc=${allocBytesPerOp[i]}B/op gc=${gcCounts[i]} thermDelta=$therm$ba"
+                    "alloc=${allocBytesPerOp[i]}B/op gc=$gcLabel thermDelta=$therm$ba"
             )
         }
     }
@@ -175,11 +175,35 @@ fun interface ThermalSensorProbe {
 }
 
 /**
+ * Platform-split GC-count provider for [SoaBenchmarkRunner].
+ * Keeps `:core` free of desktop JVM `java.lang.management.*` classes unavailable on Android ART/R8.
+ */
+interface GcCountProvider {
+    /** Cumulative GC collection count (`>= 0L`), or `-1L` if unavailable on this platform. */
+    fun readGcCount(): Long
+
+    fun readGcStatus(): String {
+        val count = readGcCount()
+        return if (count >= 0L) count.toString() else UNAVAILABLE
+    }
+
+    companion object {
+        const val UNAVAILABLE: String = "unavailable"
+        val UNAVAILABLE_PROVIDER: GcCountProvider = object : GcCountProvider {
+            override fun readGcCount(): Long = -1L
+        }
+    }
+}
+
+/**
  * Zero-allocation-friendly benchmark measurement harness storing all results in a
  * [SoaBenchmarkTable] with per-path allocation delta, GC count delta, thermal delta,
  * and before/after recording (TDD-036 §3).
  */
 object SoaBenchmarkRunner {
+
+    @Volatile
+    var defaultGcCountProvider: GcCountProvider = GcCountProvider.UNAVAILABLE_PROVIDER
 
     fun measurePath(
         table: SoaBenchmarkTable,
@@ -188,6 +212,7 @@ object SoaBenchmarkRunner {
         iterations: Int = 32,
         warmupIterations: Int = 4,
         thermalProbe: ThermalSensorProbe? = null,
+        gcCountProvider: GcCountProvider = defaultGcCountProvider,
         recordAsBefore: Boolean = false,
         recordAsAfter: Boolean = false,
         block: () -> Unit
@@ -200,7 +225,7 @@ object SoaBenchmarkRunner {
 
         val tempStart = thermalProbe?.readTemperatureCelsius() ?: Float.NaN
         val runtime = Runtime.getRuntime()
-        val gcBefore = safeReadGcCount()
+        val gcBefore = safeReadGcCount(gcCountProvider)
         val memBefore = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
 
         var sumUs = 0.0
@@ -213,7 +238,7 @@ object SoaBenchmarkRunner {
         }
 
         val memAfter = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
-        val gcAfter = safeReadGcCount()
+        val gcAfter = safeReadGcCount(gcCountProvider)
         val tempEnd = thermalProbe?.readTemperatureCelsius() ?: Float.NaN
 
         samplesUs.sort()
@@ -222,7 +247,7 @@ object SoaBenchmarkRunner {
         val p95Us = percentileSorted(samplesUs, 0.95)
         val p99Us = percentileSorted(samplesUs, 0.99)
         val allocPerOp = ((memAfter - memBefore).coerceAtLeast(0L)) / safeIters.toLong()
-        val gcDelta = if (gcBefore >= 0 && gcAfter >= gcBefore) (gcAfter - gcBefore).toInt() else 0
+        val gcDelta = if (gcBefore >= 0L && gcAfter >= gcBefore) (gcAfter - gcBefore).toInt() else -1
 
         val row = table.recordMeasurement(
             pathId = pathId,
@@ -242,20 +267,22 @@ object SoaBenchmarkRunner {
         return row
     }
 
+    fun readGcCount(gcCountProvider: GcCountProvider = defaultGcCountProvider): Long =
+        safeReadGcCount(gcCountProvider)
+
+    fun readGcStatus(gcCountProvider: GcCountProvider = defaultGcCountProvider): String {
+        val count = safeReadGcCount(gcCountProvider)
+        return if (count >= 0L) count.toString() else GcCountProvider.UNAVAILABLE
+    }
+
     private fun percentileSorted(sorted: DoubleArray, p: Double): Double {
         if (sorted.isEmpty()) return 0.0
         val idx = ((sorted.size - 1) * p).toInt().coerceIn(0, sorted.lastIndex)
         return sorted[idx]
     }
 
-    private fun safeReadGcCount(): Long = try {
-        val beans = ManagementFactory.getGarbageCollectorMXBeans()
-        var sum = 0L
-        for (i in 0 until beans.size) {
-            val c = beans[i].collectionCount
-            if (c > 0L) sum += c
-        }
-        sum
+    private fun safeReadGcCount(gcCountProvider: GcCountProvider): Long = try {
+        gcCountProvider.readGcCount()
     } catch (_: Throwable) {
         -1L
     }
