@@ -12,6 +12,10 @@ Tessellate is organized as eight Gradle modules:
 | `:app` | Android application, engine orchestration, input, UI, OpenGL ES backend, assets, settings, persistence integration, mod management/runtime, and Android audio/native bridges | Android |
 | `:luakt` | Tessellate-maintained LuaJ-derived runtime implementation and execution-budget support | Java 11 library |
 | `:desktop` | JVM desktop entry point and graphics/audio backend adapters for shared-core behavior | JVM |
+| `:headless` | Pure-JVM simulation runner and world-probe/CPU-mesh harness | JVM |
+| `:karmi` | Shared Karmi dependency exposed through core | JVM library |
+| `:karmi-codegen` | Karmi KSP code-generation module | Build-time JVM tooling |
+| `:cborealis` | CBOR-related dependency used by the application | JVM library |
 
 The application, desktop harness, and headless runner depend on `:core`. `:core` exposes `:luakt` and `:karmi` as API dependencies. `:app` additionally depends on `:luakt`, `:karmi`, and `:cborealis`; Karmi's code generator is wired through KSP. `:headless` is a pure-JVM simulation/probe executable. `:karmi-codegen` is a build-time code-generation module, while `:cborealis` supplies the CBOR-related implementation used by the application. Shared simulation code must not acquire Android or graphics dependencies merely because a client needs a feature.
 
