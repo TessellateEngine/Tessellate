@@ -4,18 +4,18 @@ This document describes the architecture present in the repository's current def
 
 ## 1. Project shape and dependency boundaries
 
-Tessellate is organized as four Gradle modules:
+Tessellate is organized as eight Gradle modules:
 
 | Module | Responsibility | Boundary |
 |---|---|---|
-| `:core` | World model, chunks, entities, items, registries, geometry generation, lighting, world generation, and shared simulation logic | Kotlin/JVM; no Android or OpenGL calls |
-| `:app` | Android application, engine orchestration, input, UI, OpenGL ES backend, assets, settings, persistence integration, and mod management/runtime | Android |
+| `:core` | World model, chunks, entities, items, registries, geometry generation, lighting, world generation, audio contracts/mixing, SIMD contracts, persistence codecs, and shared simulation logic | Kotlin/JVM; no Android or OpenGL calls |
+| `:app` | Android application, engine orchestration, input, UI, OpenGL ES backend, assets, settings, persistence integration, mod management/runtime, and Android audio/native bridges | Android |
 | `:luakt` | Tessellate-maintained LuaJ-derived runtime implementation and execution-budget support | Java 11 library |
-| `:desktop` | JVM entry point and diagnostic harness for shared-core behavior | JVM |
+| `:desktop` | JVM desktop entry point and graphics/audio backend adapters for shared-core behavior | JVM |
 
-The application and desktop harness depend on `:core`; `:app` also depends on `:luakt`. Shared simulation code must not acquire Android or graphics dependencies merely because a client needs a feature.
+The application, desktop harness, and headless runner depend on `:core`. `:core` exposes `:luakt` and `:karmi` as API dependencies. `:app` additionally depends on `:luakt`, `:karmi`, and `:cborealis`; Karmi's code generator is wired through KSP. `:headless` is a pure-JVM simulation/probe executable. `:karmi-codegen` is a build-time code-generation module, while `:cborealis` supplies the CBOR-related implementation used by the application. Shared simulation code must not acquire Android or graphics dependencies merely because a client needs a feature.
 
-The Android application uses native Android Views and widgets for platform-level UI, with a custom OpenGL renderer for in-world UI and world graphics. The desktop module is a JVM diagnostic harness, not a complete desktop game client.
+The Android application uses native Android Views and widgets for platform-level UI, with a custom OpenGL renderer for in-world UI and world graphics. The desktop module remains a JVM harness/backend integration rather than a complete desktop game client. The headless module is a separate no-graphics runner.
 
 ## 2. Runtime ownership and startup
 
@@ -284,7 +284,7 @@ Key source files implementing core architectural subsystems include:
 
 - `:core` defines `AudioBackend`, `SoundEvent`, `SoundHandle`, `AudioCapabilities`, `AudioDispatcher` (`Tessellate-Audio` single-thread coroutine executor), `AudioManager`, `AudioBufferPool`, `AudioBufferQueue`, `VoiceManager`, `AudioMixer`, and `SoundRegistry`.
 - `:app` implements `OboeAudioFramework`, which owns the Android stream lifecycle, stream recreation on disconnection/route change, runtime API detection (`getAudioApi()` returning `AAudio` or `OpenSL ES` — never branching on `Build.VERSION.SDK_INT` as source of truth), and `LatencyTuner` (AAudio only; skipped on OpenSL ES, with `ErrorUnimplemented` treated as unsupported rather than failure).
-- `:desktop` implements `OpenALAudioFramework` (stub throwing `NotImplementedError`); `:server` (`com.nitrous.tessellate.server.audio.ServerAudioFramework`) emits audio commands with no server playback; `:test` (`NullAudioFramework`) records calls with no playback.
+- `:desktop` implements `OpenALAudioFramework` (stub throwing `NotImplementedError`); The core also contains a ServerAudioFramework command-emission adapter and NullAudioFramework test/no-op adapter; neither is a separately included Gradle module.
 - `OboeAudioFramework` queries the actual opened stream sample rate and buffer frame size rather than assuming 48 kHz and feeds that negotiated configuration into `AudioMixer` to prevent double-resampling.
 
 ### Real-time callback rules
@@ -305,6 +305,70 @@ Key source files implementing core architectural subsystems include:
 - By default, `stopSound`, `isPlaying`, `updateLoop`, `stopLoop`, and `getActiveSounds` are strictly mod-scoped; passing another mod's handle throws `Permission Denied`.
 - Cross-mod handle inspection and control require the humiliation-tier `audio.pleaseNitrousIWantToMurderOtherModsSounds` capability.
 - Engine intervention APIs (`engine.audio.*`) require both `type = "engine"` in the mod manifest and explicit `engine.audio.*` capabilities.
+
+## 20. Additional JVM targets and dependency modules
+
+The Gradle build includes :headless, :karmi, :karmi-codegen, and :cborealis in addition to the application, core, desktop, and LuaKT modules.
+
+- :headless is a JVM executable built on :core. Its HeadlessEngine creates a world without an Android activity, GL surface, or GPU renderer. It supports deterministic tick stepping, block/chunk/entity probes, item-drop merging, CPU mesh verification through ParallelChunkMesher, snapshots, and explicit shutdown.
+- :karmi is a shared dependency exposed by :core; :karmi-codegen supplies its KSP code-generation integration. These are separate build modules, not packages inside the game source tree.
+- :cborealis is an application dependency associated with the CBOR persistence/serialization stack. Keep its implementation boundary separate from world simulation code.
+
+The repository's actual module graph is defined by settings.gradle.kts; module names and responsibilities should be updated there first when the build changes.
+
+## 21. Audio subsystem: current implementation status
+
+The audio architecture is split between platform-independent contracts and mixing in :core, and Android stream ownership in :app.
+
+Core responsibilities include the audio backend and event models, sound registry, dispatcher, audio manager, mixer, buffer pool/queue, voice management, spatial audio, occlusion, voice tiering, adaptive sample-rate support, ATC, event pipeline, and benchmark models. These systems are distinct from the platform stream that ultimately consumes mixed PCM.
+
+On Android, OboeAudioFramework owns Oboe stream setup and lifecycle. The native Oboe driver is conditional on a usable Android NDK/CMake toolchain at build time; when that toolchain is unavailable, the build skips the native C++ path and the runtime can fall back to Kotlin AudioTrack. The opened stream's negotiated sample rate and buffer size are used rather than assuming a fixed device configuration. Oboe's runtime-reported audio API is used for API-specific tuning decisions.
+
+The real-time audio callback is a hard boundary. It consumes prepared PCM through bounded buffer/slot structures and must not perform blocking work, allocation, I/O, logging, coroutine suspension, unbounded loops, expensive world queries, or per-sample JNI calls. Preparation and mixing belong outside the callback.
+
+The core contains no-op/server-oriented adapters for contexts without local playback. The desktop OpenAL adapter is currently a stub, not evidence of a complete desktop audio implementation. Audio APIs exposed to mods remain capability-checked and sound handles remain owner-scoped; engine-level cross-mod operations require their explicit engine capabilities.
+
+## 22. SIMD capability and native-kernel boundary
+
+SIMD support is represented by core contracts and capability records, with Android-native integration behind the app bridge. A path being declared does not mean it is compiled, supported by the current CPU, enabled, or active.
+
+The currently enumerated paths are meshing visibility masks, direct skylight initialization, audio bulk processing, batched frustum tests, and deferred batched terrain noise. The first four have explicit per-kernel capability/availability checks; terrain noise is marked deferred. The descriptions deliberately distinguish vectorizable prepasses from scalar algorithms: greedy meshing merge, breadth-first light propagation, entity physics, and DDA raycasting are not represented as SIMD kernels.
+
+SIMD settings are experimental and default-off. Capability queries distinguish build inclusion, device support, and deferral, and unavailable paths report a reason rather than being silently treated as active. Native loading and kernel dispatch remain platform integration responsibilities; the core contracts do not imply that every build ships native SIMD binaries.
+
+## 23. World rendering additions: distant view and clouds
+
+The core contains distant-view LOD and cloud-map/shape systems alongside ordinary chunk geometry. Distant-view LOD is a separate representation from full-resolution chunk meshes; its data and update policy should not be conflated with the authoritative chunk block state.
+
+Cloud shapes are extracted into batches/blobs and now carry precomputed merged geometry. Flat cloud geometry merges compatible horizontal cells into rectangles; the fancier representation merges exposed boundary runs into quads. The renderer submits the merged CPU geometry rather than emitting a full independent prism/quad set for every source cell. Cloud frame diagnostics expose merged-quad and triangle counts alongside the unmerged-equivalent count. The cloud map remains the source of truth; generated geometry is derived data.
+
+Chunk geometry and cloud geometry remain CPU-generated data. GPU allocation, upload, and deletion stay on the renderer/GL thread. The cloud-map texture path can allocate texture storage without uploading a redundant copy of the map texels when geometry is synthesized from the CPU-side shape batches.
+
+## 24. Renderer memory, upload, and mesher controls
+
+The Android renderer owns the native buffer pool and its GL-facing upload lifecycle. The pool can be reconfigured at runtime for capacity and buffer size, and exposes allocation peaks and upload-latency counters for diagnostics. Pool metrics are measurements, not proof that every upload uses the pool; fallback paths remain observable.
+
+The parallel mesher uses a bounded ThreadPoolExecutor and bounded work queue. Its worker count can be changed at runtime within a fixed clamp, while in-flight work and completed mesh publication remain bounded. Worker resizing does not move GL work off the render thread. Parallel meshing remains a configurable renderer feature and must not be documented as universally enabled.
+
+Chunk mesh output arrays have a recycler/pooling path to reduce repeated allocation pressure. Reuse is an ownership-sensitive optimization: arrays must not be recycled while a renderer or consumer still owns their contents. The renderer's upload and mesh replacement lifecycle is responsible for returning eligible arrays.
+
+Texture initialization separates GL resource setup from optional atlas construction. The engine can defer atlas construction until the relevant asset-loading stage, avoiding duplicate/early atlas work. Mipmap generation and maximum texture level follow the active mipmapping setting; anisotropy capability probing is backend-aware.
+
+Bitmap-font metadata is published as an immutable glyph map, with synchronization around metadata/bitmap loading. Font reloads requested away from the GL owner thread are staged for GL-thread consumption instead of performing GL texture operations from the wrong thread. These rules preserve the renderer's GL-thread ownership boundary.
+
+## 25. Startup recovery and diagnostics
+
+Startup lifecycle tracking records stages and timings, while the watchdog classifies startup failures and offers recovery actions. Safe Mode applies ephemeral runtime overrides rather than overwriting the user's normal settings. Its bypass list includes selected texture features, parallel meshing, async mesh prebuild, profiling, user UI/font overrides, and mod scripts.
+
+Recovery work is guarded against duplicate concurrent actions. Heavy recovery/restart work can run on a worker thread, while overlay changes and other UI updates are marshalled back to the Android main thread. This is separate from engine startup and render-thread ownership: recovery must not use UI objects from a worker.
+
+Core telemetry includes benchmark snapshots, debug diagnostics, memory telemetry, and startup lifecycle tracking. Android supplies platform-specific GC/memory sampling adapters. Diagnostic counters should be described as observability surfaces, not as performance guarantees.
+
+## 26. Build-time native and texture asset behavior
+
+The Android build targets API 24 minimum and conditionally configures the native Oboe/SIMD build when an Android NDK and CMake toolchain are detected. If the toolchain is unavailable, native Oboe compilation is skipped and the Kotlin audio fallback remains available. Native feature flags are generated from build-time availability; runtime CPU capability checks remain a separate gate.
+
+ASTC assets are generated from source PNGs through an astcenc task. The task can use an explicitly configured executable or provision a pinned Linux x64 tool when permitted, verifying the downloaded archive with SHA-256. If the encoder is unavailable in offline/unsupported environments, ASTC generation is skipped and PNG assets remain the fallback. This is a build-time asset pipeline, not a guarantee that ASTC is used on every device.
 
 ---
 
