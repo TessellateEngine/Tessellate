@@ -353,7 +353,7 @@ class Tdd028aModLoaderBackendTest {
             assertEquals(ModStatus.ERROR_MISSING_DEPENDENCY, modA.status)
             assertFalse(modA.isLoadedInSession)
             assertEquals(listOf("mod_b"), modA.missingDependencies)
-            assertEquals("Mod A requires mod_b.", modA.errorMessage)
+            assertEquals("Mod A requires mod_b (not present).", modA.errorMessage)
             assertNull("Mod A must not run Lua if dependency is missing", bootMissing.settingsRegistry.getSetting("mod_a:ready"))
 
             assertEquals(ModStatus.ERROR_CYCLIC_DEPENDENCY, bootMissing.modRegistry.getMod("mod_c")!!.status)
@@ -407,7 +407,7 @@ class Tdd028aModLoaderBackendTest {
             bootBothEnabled.worldScene.destroySession()
         }
 
-        // Boot 3 (Restart with Mod B disabled in mods_state.json): Mod A must say "Mod A requires Mod B."
+        // Boot 3 (Restart with Mod B disabled in mods_state.json): Mod A must say "Mod A requires Mod B (not present)."
         val bootDisabledDep = TessellateEngine(context)
         awaitJob(bootDisabledDep.initialSettingsLoadJob)
         try {
@@ -420,7 +420,7 @@ class Tdd028aModLoaderBackendTest {
 
             assertEquals(ModStatus.ERROR_MISSING_DEPENDENCY, modA.status)
             assertEquals(listOf("mod_b"), modA.missingDependencies)
-            assertEquals("Mod A requires Mod B.", modA.errorMessage)
+            assertEquals("Mod A requires Mod B (not present).", modA.errorMessage)
             assertNull(bootDisabledDep.settingsRegistry.getSetting("mod_a:ready"))
         } finally {
             bootDisabledDep.worldScene.destroySession()
@@ -734,7 +734,7 @@ class Tdd028bModMenuUiTest {
             val gammaDetails = screen.currentSnapshot.details!!
             assertTrue(gammaDetails.isError)
             assertTrue(gammaDetails.missingDependencyLines.any { it.contains("Beta Shaders") || it.contains("beta_shaders") })
-            assertTrue(gammaDetails.missingDependencyLines.any { it.contains("Gamma Addon requires Beta Shaders.") })
+            assertTrue(gammaDetails.missingDependencyLines.any { it.contains("Gamma Addon requires Beta Shaders (not present).") })
 
             // Verify search filters in real-time by Name AND Author
             screen.setSearchQuery("Shader")

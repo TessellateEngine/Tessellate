@@ -40,7 +40,9 @@ class HiZDepthPyramid(
         var h = baseHeight.coerceAtLeast(1)
         val widths = ArrayList<Int>()
         val heights = ArrayList<Int>()
-        while (true) {
+        var mipSteps = 0
+        while (mipSteps < MAX_MIP_LEVELS) {
+            mipSteps++
             widths.add(w)
             heights.add(h)
             levels.add(FloatArray(w * h) { 1.0f })
@@ -132,6 +134,7 @@ class HiZDepthPyramid(
 
     companion object {
         const val DEPTH_EPSILON = 1e-4f
+        const val MAX_MIP_LEVELS = 32
     }
 }
 

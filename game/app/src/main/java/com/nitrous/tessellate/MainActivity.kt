@@ -101,6 +101,15 @@ class MainActivity : ComponentActivity() {
     private var previousUncaughtHandler: Thread.UncaughtExceptionHandler? = null
     private var installedUncaughtHandler: Thread.UncaughtExceptionHandler? = null
     private lateinit var backPressedCallback: OnBackPressedCallback
+    private val startupOrderLog = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    /** Read-only snapshot of startup ordering milestones (TDD-035.9 §4). */
+    val startupOrderingEvents: List<String>
+        get() = startupOrderLog.toList()
+
+    @Volatile
+    var isHeavyStartupRunning: Boolean = false
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -226,6 +235,7 @@ class MainActivity : ComponentActivity() {
         startupWatchdog.recordStage(StartupStage.WATCHDOG_ACTIVE)
         startupWatchdog.recordStage(StartupStage.ENGINE_CONSTRUCTED)
         loadingOverlay.show()
+        startupOrderLog.add("loading_screen_first")
 
         rootContainer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val w = right - left
@@ -334,10 +344,50 @@ class MainActivity : ComponentActivity() {
         updateUiOverlaysForState(glView.engine.currentAppState, glView.engine.isPaused)
         watchdogOverlay.updateSafeModeBanner(glView.engine.activeSafeModeConfig)
 
-        // 4. Start watchdog checks and execute engine startup inside the recoverable boundary
+        // 4. Start watchdog checks immediately (over the visible loading screen), then defer heavy
+        //    engine startup behind the first rendered loading-screen frame (TDD-035.9 §4).
         startupWatchdog.start()
+        startupOrderLog.add("watchdog_started")
         if (!watchdogOverlay.isVisible) {
+            val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+            rootContainer.post {
+                if (isFinishing || isDestroyed || watchdogOverlay.isVisible) return@post
+                if (isRobolectric) {
+                    runHeavyStartupStage()
+                } else {
+                    Thread({
+                        runHeavyStartupStage()
+                    }, "Tessellate-StartupWorker").apply {
+                        isDaemon = true
+                        start()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runHeavyStartupStage() {
+        isHeavyStartupRunning = true
+        startupOrderLog.add("heavy_init_started")
+        try {
             startupWatchdog.runProtectedEngineStartup()
+            startupOrderLog.add("heavy_init_finished")
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    loadingOverlay.refreshNow()
+                }
+            }
+        } catch (t: Throwable) {
+            startupOrderLog.add("heavy_init_failed")
+            android.util.Log.e("Tessellate.MainActivity", "Heavy startup failed behind loading screen", t)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    loadingOverlay.refreshNow()
+                    startupWatchdog.notifyStartupFailure(t)
+                }
+            }
+        } finally {
+            isHeavyStartupRunning = false
         }
     }
 
@@ -1149,7 +1199,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.argb(180, 14, 18, 28))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.argb(200, 70, 180, 240))
             }
             setOnClickListener { openCommandConsole() }
@@ -1172,7 +1222,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.argb(210, 12, 16, 24))
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.argb(220, 90, 165, 250))
             }
         }
@@ -1196,7 +1246,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.argb(170, 24, 30, 44))
-                cornerRadius = dp(6).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
             }
             setOnEditorActionListener { _, actionId, event ->
                 val isEnter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
@@ -1225,7 +1275,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.argb(215, 42, 132, 92))
-                cornerRadius = dp(6).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
             }
             setOnClickListener { submitConsoleCommand() }
         }
@@ -1249,7 +1299,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.argb(190, 120, 40, 48))
-                cornerRadius = dp(6).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
             }
             setOnClickListener { closeCommandConsole() }
         }

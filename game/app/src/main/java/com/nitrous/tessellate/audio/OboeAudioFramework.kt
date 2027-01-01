@@ -243,6 +243,7 @@ class AndroidOboeStreamDriver(
             }
             var fastWrites = 0
             var hadSuccessfulWrite = false
+            var consecutiveWriteErrors = 0
             while (running.get() && !Thread.currentThread().isInterrupted) {
                 callback.onAudioReady(blockBuffer, queriedFrames)
                 val activeTrack = audioTrack
@@ -259,13 +260,15 @@ class AndroidOboeStreamDriver(
                             if (audioTrack === activeTrack) {
                                 audioTrack = null
                             }
-                            if (hadSuccessfulWrite) {
-                                onDisconnected("AudioTrack write error: $written")
+                            consecutiveWriteErrors++
+                            if (hadSuccessfulWrite || consecutiveWriteErrors >= MAX_CONSECUTIVE_WRITE_ERRORS) {
+                                onDisconnected("AudioTrack write error: $written (errors=$consecutiveWriteErrors)")
                                 break
                             }
                             Thread.sleep(sleepMs)
                             continue
                         }
+                        consecutiveWriteErrors = 0
                         hadSuccessfulWrite = true
                         val elapsedNs = System.nanoTime() - t0
                         if (isRobolectric || elapsedNs < 200_000L) {
@@ -423,6 +426,7 @@ class AndroidOboeStreamDriver(
 
     companion object {
         const val CALLBACK_THREAD_NAME = "Tessellate-OboeCallback"
+        const val MAX_CONSECUTIVE_WRITE_ERRORS = 32
     }
 }
 

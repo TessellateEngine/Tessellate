@@ -320,7 +320,21 @@ class GlesGraphicsBackend : GraphicsBackend {
 
     override fun queryExtensions(): String? {
         return try {
-            GLES30.glGetString(GLES30.GL_EXTENSIONS)
+            val legacy = GLES30.glGetString(GLES30.GL_EXTENSIONS)
+            if (!legacy.isNullOrBlank()) {
+                return legacy
+            }
+            val countArr = IntArray(1)
+            GLES30.glGetIntegerv(GLES30.GL_NUM_EXTENSIONS, countArr, 0)
+            val count = countArr[0].coerceIn(0, 4096)
+            if (count <= 0) return null
+            val sb = StringBuilder(count * 24)
+            for (i in 0 until count) {
+                val ext = GLES30.glGetStringi(GLES30.GL_EXTENSIONS, i) ?: continue
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(ext)
+            }
+            sb.toString().takeIf { it.isNotEmpty() }
         } catch (_: Throwable) {
             null
         }
@@ -394,6 +408,15 @@ class GlesGraphicsBackend : GraphicsBackend {
             GLES30.glEnable(GLES30.GL_BLEND)
         } else {
             GLES30.glDisable(GLES30.GL_BLEND)
+        }
+    }
+
+    override fun setClipDistanceEnabled(index: Int, enabled: Boolean) {
+        val cap = GlConstants.GL_CLIP_DISTANCE0_EXT + index
+        if (enabled) {
+            GLES30.glEnable(cap)
+        } else {
+            GLES30.glDisable(cap)
         }
     }
 

@@ -58,6 +58,7 @@ class WorldRenderer(
     )
     val parallelMesher = ParallelChunkMesher()
     val skyboxAndFogRenderer = SkyboxAndFogRenderer(graphicsBackend)
+    val cloudSystem = CloudSystem(graphicsBackend)
     val lodRegenerationQueue = LodRegenerationQueue()
     val distantLodRenderer = DistantLodRenderer(graphicsBackend, lodRegenerationQueue)
     private val lodChunkScratch = ArrayList<Chunk>(64)
@@ -368,6 +369,7 @@ class WorldRenderer(
         lastFragmentShaderSource = opaqueFragmentSource
 
         skyboxAndFogRenderer.initGl()
+        cloudSystem.initGl()
         distantLodRenderer.initGl(skyboxAndFogRenderer.clipDistanceSupported)
         opaqueShader = Shader(vertexSource, opaqueFragmentSource, graphicsBackend).apply {
             compile()
@@ -853,12 +855,16 @@ class WorldRenderer(
             lodRotEnabled = lodRotEnabled
         )
         loadedChunkPosScratch.clear()
+        synchronized(meshSwapLock) {
+            for (i in 0 until chunkMeshes.size) {
+                loadedChunkPosScratch.add(chunkMeshes[i].chunk.pos)
+            }
+        }
         var l1Count = 0
         var l2Count = 0
         var l3Count = 0
         for (i in 0 until visibleChunks.size) {
             val mesh = visibleChunks[i]
-            loadedChunkPosScratch.add(mesh.chunk.pos)
             val dx = (mesh.originX + 8.0 - cameraX).toFloat()
             val dz = (mesh.originZ + 8.0 - cameraZ).toFloat()
             val dist = kotlin.math.sqrt(dx * dx + dz * dz)
@@ -1183,6 +1189,7 @@ class WorldRenderer(
         occlusionPyramidValid = false
         occlusionInitFailed = false
         skyboxAndFogRenderer.invalidate()
+        cloudSystem.invalidate()
         distantLodRenderer.invalidate()
 
         synchronized(meshSwapLock) {
@@ -1213,6 +1220,7 @@ class WorldRenderer(
         }
         releaseOcclusionGlResources()
         skyboxAndFogRenderer.release()
+        cloudSystem.release()
         distantLodRenderer.release()
     }
 
@@ -1795,7 +1803,9 @@ class WorldRenderer(
             var root = rootIndex
             val rootElem = list[root]
             val rootDist = rootElem.sortDistSq
-            while (true) {
+            var steps = 0
+            while (steps < heapSize) {
+                steps++
                 val left = (root shl 1) + 1
                 if (left >= heapSize) break
                 var largestChild = left

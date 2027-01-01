@@ -81,7 +81,7 @@ object SettingsInputDialogs {
             setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
                 setColor(theme.toArgb(theme.popoverBackground))
-                cornerRadius = 8.dp(ctx).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(1.dp(ctx), theme.toArgb(theme.border))
             }
         }
@@ -119,7 +119,7 @@ object SettingsInputDialogs {
         setPadding(12.dp(ctx), 10.dp(ctx), 12.dp(ctx), 10.dp(ctx))
         background = GradientDrawable().apply {
             setColor(theme.toArgb(theme.rowBackground))
-            cornerRadius = 6.dp(ctx).toFloat()
+            cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
             setStroke(1.dp(ctx), theme.toArgb(theme.border))
         }
         setSelection(text?.length ?: 0)
@@ -157,7 +157,7 @@ object SettingsInputDialogs {
             dialog.window?.setBackgroundDrawable(
                 GradientDrawable().apply {
                     setColor(theme.toArgb(theme.popoverBackground))
-                    cornerRadius = 10.dp(ctx).toFloat()
+                    cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                     setStroke(1.dp(ctx), theme.toArgb(theme.border))
                 }
             )
@@ -188,7 +188,7 @@ object SettingsInputDialogs {
                 setPadding(14.dp(ctx), 8.dp(ctx), 14.dp(ctx), 8.dp(ctx))
                 background = GradientDrawable().apply {
                     setColor(theme.toArgb(if (isAccent) theme.accent else theme.rowHoverBackground))
-                    cornerRadius = 6.dp(ctx).toFloat()
+                    cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                     setStroke(1.dp(ctx), theme.toArgb(if (isAccent) theme.accent else theme.border))
                 }
                 setOnClickListener { onClick() }
@@ -503,7 +503,7 @@ object SettingsInputDialogs {
         val previewSwatch = View(ctx).apply {
             background = GradientDrawable().apply {
                 setColor(ColorPickerMath.hsvToRgb(currentHsv).toArgbInt())
-                cornerRadius = 6.dp(ctx).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(1.dp(ctx), theme.toArgb(theme.border))
             }
         }
@@ -594,7 +594,7 @@ object SettingsInputDialogs {
                     contentDescription = "Swatch #${Integer.toHexString(argb)}"
                     background = GradientDrawable().apply {
                         setColor(argb)
-                        cornerRadius = 8.dp(ctx).toFloat()
+                        cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                         setStroke(1.dp(ctx), theme.toArgb(theme.border))
                     }
                     setOnClickListener {

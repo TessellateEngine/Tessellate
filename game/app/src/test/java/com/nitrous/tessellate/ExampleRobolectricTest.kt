@@ -269,14 +269,22 @@ class ExampleRobolectricTest {
         // Place a ceiling at y = 5.5 (blocks y=5) directly above player
         // Since player feet are at y=4, height is 1.3, top is at 5.3 (fits under ceiling at 5.5).
         // But standing height is 1.8, top is at 5.8 (collides with ceiling at 5.0..6.0).
-        world.setBlock(10, 5, 10, BlockType.STONE)
+        for (cx in 9..11) {
+            for (cz in 8..11) {
+                world.setBlock(cx, 5, cz, BlockType.STONE)
+            }
+        }
 
         // Try to release crouch under the low ceiling
         player.update(deltaTime = 0.05f, world = world, moveForward = 0f, moveStrafe = 0f, crouchInput = false)
         assertTrue("Player must remain crouching because ceiling is obstructed", player.isCrouching)
 
         // Remove ceiling
-        world.setBlock(10, 5, 10, BlockType.AIR)
+        for (cx in 9..11) {
+            for (cz in 8..11) {
+                world.setBlock(cx, 5, cz, BlockType.AIR)
+            }
+        }
         player.update(deltaTime = 0.05f, world = world, moveForward = 0f, moveStrafe = 0f, crouchInput = false)
         assertFalse("Player must stand up once ceiling clearance is restored", player.isCrouching)
     }

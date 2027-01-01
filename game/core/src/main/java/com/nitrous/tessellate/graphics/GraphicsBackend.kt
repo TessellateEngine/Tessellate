@@ -85,6 +85,7 @@ interface GraphicsBackend {
     fun setFrontFace(mode: Int)
     fun setCullFaceMode(mode: Int)
     fun setBlending(enabled: Boolean)
+    fun setClipDistanceEnabled(index: Int = 0, enabled: Boolean) {}
     fun setScissorTest(enabled: Boolean) {}
     fun setClearColor(r: Float, g: Float, b: Float, a: Float) {}
     fun setViewport(x: Int, y: Int, width: Int, height: Int) {}

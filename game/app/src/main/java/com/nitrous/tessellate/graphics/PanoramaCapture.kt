@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import com.nitrous.tessellate.karmi.dom.KarmiJsonArray as JSONArray
 import com.nitrous.tessellate.karmi.dom.KarmiJsonObject as JSONObject
 import java.io.BufferedOutputStream
@@ -372,7 +373,15 @@ class PanoramaCapture(
      */
     private fun deleteWorkDirAfterEncoders(session: ActiveSession) {
         scope.launch {
-            session.encodeJobs.forEach { it.join() }
+            session.encodeJobs.forEach { job ->
+                val finished = withTimeoutOrNull(ENCODE_JOIN_TIMEOUT_MS) {
+                    job.join()
+                    true
+                } ?: false
+                if (!finished) {
+                    Log.w(TAG, "Timed out waiting for panorama encoder job during cleanup after ${ENCODE_JOIN_TIMEOUT_MS}ms")
+                }
+            }
             session.workDir.deleteRecursively()
         }
     }
@@ -477,7 +486,13 @@ class PanoramaCapture(
         scope.launch {
             try {
                 for (job in session.encodeJobs) {
-                    job.join()
+                    val finished = withTimeoutOrNull(ENCODE_JOIN_TIMEOUT_MS) {
+                        job.join()
+                        true
+                    } ?: false
+                    if (!finished) {
+                        throw IllegalStateException("Panorama face encoder timed out after ${ENCODE_JOIN_TIMEOUT_MS}ms")
+                    }
                 }
                 if (session.cancelled) {
                     session.workDir.deleteRecursively()
@@ -623,9 +638,13 @@ class PanoramaCapture(
                         val entry = ZipEntry(file.name)
                         zos.putNextEntry(entry)
                         FileInputStream(file).use { fis ->
-                            while (true) {
+                            var totalBytes = 0L
+                            var reads = 0
+                            while (reads < MAX_ZIP_READ_ITERATIONS && totalBytes < MAX_ZIP_ENTRY_BYTES) {
+                                reads++
                                 val read = fis.read(buf)
                                 if (read <= 0) break
+                                totalBytes += read
                                 zos.write(buf, 0, read)
                             }
                         }
@@ -707,5 +726,9 @@ class PanoramaCapture(
             }
             return root.toString(2)
         }
+
+        const val ENCODE_JOIN_TIMEOUT_MS: Long = 10_000L
+        const val MAX_ZIP_ENTRY_BYTES: Long = 64L * 1024L * 1024L
+        const val MAX_ZIP_READ_ITERATIONS: Int = 8192
     }
 }

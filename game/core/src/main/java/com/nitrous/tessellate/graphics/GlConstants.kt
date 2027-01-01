@@ -30,12 +30,14 @@ object GlConstants {
     const val GL_NEAREST = 0x2600
     const val GL_LINEAR = 0x2601
     const val GL_CLAMP_TO_EDGE = 0x812F
+    const val GL_REPEAT = 0x2901
 
     const val GL_LEQUAL = 0x0203
     const val GL_CCW = 0x0901
     const val GL_BACK = 0x0405
     const val GL_SRC_ALPHA = 0x0302
     const val GL_ONE_MINUS_SRC_ALPHA = 0x0303
+    const val GL_CLIP_DISTANCE0_EXT = 0x3000
     const val GL_DEPTH_BUFFER_BIT = 0x00000100
     const val GL_COLOR_BUFFER_BIT = 0x00004000
 

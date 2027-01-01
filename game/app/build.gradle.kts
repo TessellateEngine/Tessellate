@@ -1,6 +1,7 @@
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Properties
 import java.util.zip.ZipInputStream
 
 plugins {
@@ -63,12 +64,47 @@ android {
     ndkVersion = detectedNdkVersion
   }
 
+  val versionPropsFile = rootProject.file("version.properties")
+  val versionProps = Properties().apply {
+    if (!versionPropsFile.isFile) {
+      throw GradleException("Missing version.properties at ${versionPropsFile.absolutePath}")
+    }
+    versionPropsFile.inputStream().use { load(it) }
+  }
+  val vMajor = versionProps.getProperty("major")?.trim()?.toLongOrNull()
+    ?: throw GradleException("Invalid or missing 'major' in version.properties")
+  val vMinor = versionProps.getProperty("minor")?.trim()?.toLongOrNull()
+    ?: throw GradleException("Invalid or missing 'minor' in version.properties")
+  val vPatch = versionProps.getProperty("patch")?.trim()?.toLongOrNull()
+    ?: throw GradleException("Invalid or missing 'patch' in version.properties")
+  val vSuffix = versionProps.getProperty("suffix")?.trim().orEmpty()
+  fun fnv1a32(input: String): Long {
+    var hash = 0x811c9dc5L
+    for (b in input.toByteArray(Charsets.UTF_8)) {
+      hash = hash xor (b.toLong() and 0xFFL)
+      hash = (hash * 0x01000193L) and 0xFFFFFFFFL
+    }
+    return hash
+  }
+  val computedVersionCode = (
+    vMajor * 100_000_000L +
+      vMinor * 1_000_000L +
+      vPatch * 1_000L +
+      (fnv1a32(vSuffix) % 3383L) +
+      1_000L
+    ).toInt()
+  val computedVersionName = if (vSuffix.isEmpty()) {
+    "$vMajor.$vMinor.$vPatch"
+  } else {
+    "$vMajor.$vMinor.$vPatch-$vSuffix"
+  }
+
   defaultConfig {
     applicationId = "com.nitrous.tessellate"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = computedVersionCode
+    versionName = computedVersionName
     buildConfigField("boolean", "HAS_NATIVE_OBOE", hasNativeOboeToolchain.toString())
     buildConfigField("boolean", "HAS_NATIVE_SIMD", hasNativeOboeToolchain.toString())
     if (hasNativeOboeToolchain) {

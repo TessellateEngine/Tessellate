@@ -63,6 +63,7 @@ import com.nitrous.tessellate.watchdog.SafeModeConfig
 import com.nitrous.tessellate.watchdog.StartupFailureCategory
 import com.nitrous.tessellate.watchdog.StartupStage
 import com.nitrous.tessellate.world.ChunkMesh
+import com.nitrous.tessellate.world.CloudForecastAssetLoader
 import com.nitrous.tessellate.world.WorldSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -760,6 +761,7 @@ class TessellateEngine(
                     // Best-effort cleanup
                 }
             }
+            initialSettingsDeferred.complete(Unit)
             updateStartupStage(StartupStage.FAILED, error)
         }
     }
@@ -2043,6 +2045,12 @@ class TessellateEngine(
             startupLifecycleTracker.endStage(StartupLifecycleStage.TEXTURE_ATLAS_BUILD, StageStatus.OK)
 
             glLifecycleStage = StartupLifecycleStage.RENDERER_INIT
+            // Load bundled 512x512 cloud forecast map (1 texel = 16x16 world blocks) before GL upload
+            CloudForecastAssetLoader.loadInto(
+                context.assets,
+                worldScene.worldRenderer.cloudSystem.cloudMap
+            )
+
             // Initialize World Scene with Player controller
             worldScene.init(this)
 
@@ -2451,6 +2459,7 @@ class TessellateEngine(
             isEngineDestroyed = true
             isStartupInitialized = false
             rendererInitialized = false
+            initialSettingsDeferred.complete(Unit)
             fastBootPrefetcher.cancelForShutdown()
             uiRenderer.settingsScreen.release()
             worldScene.worldRenderer.parallelMesher.shutdown()

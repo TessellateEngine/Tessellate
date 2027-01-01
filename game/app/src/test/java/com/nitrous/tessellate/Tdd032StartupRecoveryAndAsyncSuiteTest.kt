@@ -15,6 +15,8 @@ import com.nitrous.tessellate.registry.AndroidContentAssetSource
 import com.nitrous.tessellate.registry.AndroidRegistryBootstrap
 import com.nitrous.tessellate.save.ChunkFilenameCodec
 import com.nitrous.tessellate.save.PreparedWorldLoadResult
+import com.nitrous.tessellate.save.TmcfFormat
+import com.nitrous.tessellate.save.TmcfPos
 import com.nitrous.tessellate.save.WorldSaveData
 import com.nitrous.tessellate.save.WorldSaveManager
 import com.nitrous.tessellate.settings.GameSettings
@@ -522,7 +524,7 @@ class Tdd032AsyncTransitionsTest {
     @Test
     fun `missing world, corrupt metadata, and corrupt chunk fail non-destructively without triggering startup brick`() {
         val (worldDir, savedData) = createSavedWorldOnDisk("CorruptChunkWorld", blockEdit = 5 to BlockType.STONE)
-        val chunkFile = File(worldDir, "chunks/${ChunkFilenameCodec.encodeChunkFilename(ChunkPos(1, 0, 1))}")
+        val chunkFile = File(worldDir, "regions/${TmcfFormat.encodeFilename(TmcfPos.fromChunkPos(ChunkPos(1, 0, 1)))}")
         assertTrue(chunkFile.exists())
 
         val engine = TessellateEngine(context)

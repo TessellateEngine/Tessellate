@@ -1120,7 +1120,7 @@ class Tdd026dR8AndZeroAllocationTest {
             // Initial refresh triggers update #1
             assertTrue(ui.refreshThrottledHudTelemetry(force = false, nowMs = t0, sceneMode = SceneMode.WORLD))
             assertEquals(1, ui.hudTelemetryUpdateCount)
-            assertEquals("XYZ: 12.0, 64.0, -8.0", ui.cachedCoordText)
+            assertEquals("XYZ: 12.0 / 64.0 / -8.0", ui.cachedCoordText)
 
             // Move player; ticks 1..9 within < 500ms must NOT regenerate HUD telemetry strings
             player.posX = 99.5
@@ -1132,20 +1132,20 @@ class Tdd026dR8AndZeroAllocationTest {
                 )
                 assertFalse("Tick $tick (<10 ticks & <500ms) must be throttled", updated)
                 assertEquals(1, ui.hudTelemetryUpdateCount)
-                assertEquals("XYZ: 12.0, 64.0, -8.0", ui.cachedCoordText)
+                assertEquals("XYZ: 12.0 / 64.0 / -8.0", ui.cachedCoordText)
             }
 
             // Tick 10 (even at only 160ms elapsed) triggers refresh #2
             assertTrue(ui.refreshThrottledHudTelemetry(force = false, nowMs = t0 + 160L, sceneMode = SceneMode.WORLD))
             assertEquals(2, ui.hudTelemetryUpdateCount)
-            assertEquals("XYZ: 99.5, 64.0, -8.0", ui.cachedCoordText)
+            assertEquals("XYZ: 99.5 / 64.0 / -8.0", ui.cachedCoordText)
 
             // Elapsed >= 500ms triggers refresh #3 even before 10 ticks
             player.posX = 144.2
             assertFalse(ui.refreshThrottledHudTelemetry(force = false, nowMs = t0 + 176L, sceneMode = SceneMode.WORLD))
             assertTrue(ui.refreshThrottledHudTelemetry(force = false, nowMs = t0 + 660L, sceneMode = SceneMode.WORLD))
             assertEquals(3, ui.hudTelemetryUpdateCount)
-            assertEquals("XYZ: 144.2, 64.0, -8.0", ui.cachedCoordText)
+            assertEquals("XYZ: 144.2 / 64.0 / -8.0", ui.cachedCoordText)
         } finally {
             engine.worldScene.destroySession()
         }

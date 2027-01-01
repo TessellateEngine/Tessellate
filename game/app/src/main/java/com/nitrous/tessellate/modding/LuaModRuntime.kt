@@ -906,6 +906,7 @@ class LuaModRuntime(
         globals.set("player", playerTable)
 
         globals.set("camera", buildLowercaseCameraApiTable(modId))
+        globals.set("clouds", buildCloudsApiTable())
 
         val settingsTable = buildLowercaseSettingsApiTable(modId)
         LuaApiCompletionBridge.attachSettingsApi(
@@ -1463,6 +1464,55 @@ class LuaModRuntime(
             }
         })
 
+        return table
+    }
+
+    private fun buildCloudsApiTable(): LuaTable {
+        val table = LuaTable()
+        table.set("setDirection", object : org.luaj.vm2.lib.ThreeArgFunction() {
+            override fun call(dx: LuaValue, dz: LuaValue, speed: LuaValue): LuaValue {
+                val cs = engine.worldScene.worldRenderer.cloudSystem
+                val newDx = if (dx.isnumber()) dx.tofloat() else cs.config.driftDirX
+                val newDz = if (dz.isnumber()) dz.tofloat() else cs.config.driftDirZ
+                val newSpeed = if (speed.isnumber()) speed.tofloat() else cs.config.driftSpeedBlocksPerSec
+                cs.setDirection(newDx, newDz, newSpeed)
+                return LuaValue.TRUE
+            }
+        })
+        table.set("setTier", object : org.luaj.vm2.lib.OneArgFunction() {
+            override fun call(tierArg: LuaValue): LuaValue {
+                val cs = engine.worldScene.worldRenderer.cloudSystem
+                val nextTier = com.nitrous.tessellate.world.CloudRenderTier.fromWireId(
+                    if (tierArg.isstring()) tierArg.tojstring() else null
+                )
+                cs.updateConfig(cs.config.copy(tier = nextTier))
+                return LuaValue.valueOf(nextTier.wireId)
+            }
+        })
+        table.set("setWeather", object : org.luaj.vm2.lib.OneArgFunction() {
+            override fun call(variantArg: LuaValue): LuaValue {
+                val cs = engine.worldScene.worldRenderer.cloudSystem
+                val nextVariant = com.nitrous.tessellate.world.CloudWeatherVariant.fromWireId(
+                    if (variantArg.isstring()) variantArg.tojstring() else null
+                )
+                cs.updateConfig(cs.config.copy(weatherVariant = nextVariant))
+                return LuaValue.valueOf(nextVariant.wireId)
+            }
+        })
+        table.set("getConfig", object : org.luaj.vm2.lib.ZeroArgFunction() {
+            override fun call(): LuaValue {
+                val cfg = engine.worldScene.worldRenderer.cloudSystem.config
+                return LuaTable().apply {
+                    set("tier", LuaValue.valueOf(cfg.tier.wireId))
+                    set("weather", LuaValue.valueOf(cfg.weatherVariant.wireId))
+                    set("dirX", LuaValue.valueOf(cfg.driftDirX.toDouble()))
+                    set("dirZ", LuaValue.valueOf(cfg.driftDirZ.toDouble()))
+                    set("speed", LuaValue.valueOf(cfg.driftSpeedBlocksPerSec.toDouble()))
+                    set("altitudeY", LuaValue.valueOf(cfg.cloudAltitudeY.toDouble()))
+                    set("distanceChunks", LuaValue.valueOf(cfg.cloudDistanceChunks))
+                }
+            }
+        })
         return table
     }
 

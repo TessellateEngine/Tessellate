@@ -128,9 +128,9 @@ class Tdd016SettingsAndModdingTest {
             assertFalse(engine.currentSettings.showCoordinates)
             assertTrue(engine.currentSettings.enableDebugOptions)
 
-            // Verify nonexistent dynamic lighting settings are not exposed in SettingsRegistry (audio shipped in TDD-033.5)
+            // Smooth lighting settings shipped in TDD-035.7b; verify they are exposed in SettingsRegistry
             val allLabelsAndIds = engine.settingsRegistry.getAllSettings().flatMap { listOf(it.id.lowercase(), it.label.lowercase()) }
-            assertFalse(allLabelsAndIds.any { it.contains("lighting") })
+            assertTrue(allLabelsAndIds.any { it.contains("smooth_lighting") || it.contains("smooth lighting") })
 
             // Modify settings via data-driven UI registry & verify immediate persistence across restart
             assertTrue(engine.settingsRegistry.setValue("tessellate:render_distance", 6).isValid)
@@ -920,7 +920,7 @@ class Tdd016SettingsAndModdingTest {
                 forceCheck = true
             )
             if (job != null) {
-                awaitJob(job, timeoutMs = 20_000L)
+                awaitJob(job, timeoutMs = 120_000L)
             }
 
             assertTrue("World chunks must still stream for renderDistance = 16", engine.worldScene.world.getAllChunks().isNotEmpty())

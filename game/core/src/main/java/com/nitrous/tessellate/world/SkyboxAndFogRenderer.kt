@@ -119,9 +119,43 @@ class SkyboxAndFogRenderer(
         return next
     }
 
-    fun renderSkybox(state: SkyFogState = lastState, cloudTimeSeconds: Float = 0f, fovDeg: Float = 60f, cameraYawDeg: Float = 0f, cameraPitchDeg: Float = 0f) {
+    private val rotViewScratch = FloatArray(16) { if (it % 5 == 0) 1f else 0f }
+
+    @Volatile
+    var lastViewMatrixTranslationStripped: Boolean = false
+        private set
+
+    fun renderSkybox(
+        state: SkyFogState = lastState,
+        cloudTimeSeconds: Float = 0f,
+        fovDeg: Float = 60f,
+        cameraYawDeg: Float = 0f,
+        cameraPitchDeg: Float = 0f,
+        viewMatrix: FloatArray? = null
+    ) {
         val shader = skyShader ?: return
         if (shader.programId == 0 || skyVao == 0) return
+
+        // Enforce strictly rotation-only view matrix (translation stripped) so sky stays at infinity (TDD-036 §2)
+        if (viewMatrix != null && viewMatrix.size >= 16) {
+            System.arraycopy(viewMatrix, 0, rotViewScratch, 0, 16)
+        } else {
+            val yawRad = (cameraYawDeg * (PI / 180.0))
+            val pitchRad = (cameraPitchDeg * (PI / 180.0))
+            val cy = cos(yawRad).toFloat()
+            val sy = sin(yawRad).toFloat()
+            val cp = cos(pitchRad).toFloat()
+            val sp = sin(pitchRad).toFloat()
+            rotViewScratch[0] = cy;       rotViewScratch[4] = 0f;  rotViewScratch[8] = sy;       rotViewScratch[12] = 0f
+            rotViewScratch[1] = sy * sp;  rotViewScratch[5] = cp;  rotViewScratch[9] = -cy * sp; rotViewScratch[13] = 0f
+            rotViewScratch[2] = -sy * cp; rotViewScratch[6] = sp;  rotViewScratch[10] = cy * cp; rotViewScratch[14] = 0f
+            rotViewScratch[3] = 0f;       rotViewScratch[7] = 0f;  rotViewScratch[11] = 0f;      rotViewScratch[15] = 1f
+        }
+        rotViewScratch[12] = 0f
+        rotViewScratch[13] = 0f
+        rotViewScratch[14] = 0f
+        rotViewScratch[15] = 1f
+        lastViewMatrixTranslationStripped = true
 
         backend.setDepthTest(false)
         backend.setDepthMask(false)
@@ -134,6 +168,7 @@ class SkyboxAndFogRenderer(
         shader.setUniform1f("uFovRad", (fovDeg * (PI / 180.0)).toFloat())
         shader.setUniform1f("uYawRad", (cameraYawDeg * (PI / 180.0)).toFloat())
         shader.setUniform1f("uPitchRad", (cameraPitchDeg * (PI / 180.0)).toFloat())
+        shader.setUniformMatrix4fv("uRotOnlyView", rotViewScratch)
         backend.bindVertexArray(skyVao)
         backend.drawArrays(GlConstants.GL_TRIANGLES, 0, 3)
         backend.bindVertexArray(0)
@@ -348,24 +383,26 @@ class SkyboxAndFogRenderer(
             uniform float uFovRad;
             uniform float uYawRad;
             uniform float uPitchRad;
+            uniform mat4 uRotOnlyView;
             out vec4 fragColor;
 
             void main() {
                 vec2 ndc = vUv * 2.0 - 1.0;
-                float elev = clamp(ndc.y * 0.5 + 0.5 + uPitchRad * 0.35, 0.0, 1.0);
-                vec3 col = mix(uHorizonColor, uZenithColor, pow(elev, 0.65));
+                float halfTan = tan(max(0.1, uFovRad) * 0.5);
+                // Construct view-space ray and transform by transpose of rotation-only view matrix (exact inverse, zero translation)
+                vec3 viewRay = normalize(vec3(ndc.x * halfTan, ndc.y * halfTan, -1.0));
+                mat3 rotT = transpose(mat3(uRotOnlyView));
+                vec3 worldDir = normalize(rotT * viewRay);
+                float elev = clamp(worldDir.y * 0.5 + 0.5, 0.0, 1.0);
+                vec3 col = mix(uHorizonColor, uZenithColor, pow(clamp(worldDir.y, 0.0, 1.0), 0.65));
 
-                // Procedural sun disc
-                vec3 dir = normalize(vec3(ndc.x * tan(uFovRad * 0.5), ndc.y * tan(uFovRad * 0.5) + uPitchRad, 1.0));
-                float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
+                // Procedural sun disc locked in world direction at infinity
+                float sunAmt = max(dot(worldDir, normalize(uSunDir)), 0.0);
                 col += vec3(1.0, 0.92, 0.72) * smoothstep(0.994, 0.999, sunAmt);
 
-                // Lightweight procedural cloud band above horizon
-                if (elev > 0.35) {
-                    float c = sin(ndc.x * 6.0 + uCloudTime * 0.08 + uYawRad) * cos(elev * 14.0 + uCloudTime * 0.05);
-                    float cloudMask = smoothstep(0.55, 0.85, c) * smoothstep(0.35, 0.65, elev);
-                    col = mix(col, vec3(0.96, 0.97, 1.0), cloudMask * 0.45);
-                }
+                // Subtle horizon glow band (real clouds render in world space via CloudSystem)
+                float horizonGlow = (1.0 - smoothstep(0.0, 0.18, abs(worldDir.y))) * 0.12;
+                col = mix(col, uHorizonColor, horizonGlow * (1.0 - elev * 0.5));
                 fragColor = vec4(col, 1.0);
             }
         """.trimIndent()

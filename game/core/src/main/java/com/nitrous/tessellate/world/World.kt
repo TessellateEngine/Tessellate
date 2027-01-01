@@ -1560,11 +1560,14 @@ internal class ChunkFastMap(initialCapacity: Int = 1024) {
 
     fun get(key: Long): Chunk? {
         var slot = mix(key)
-        while (true) {
+        var probes = 0
+        while (probes < capacity) {
             val v = values[slot] ?: return null
             if (keys[slot] == key) return v
             slot = (slot + 1) and mask
+            probes++
         }
+        return null
     }
 
     fun put(key: Long, chunk: Chunk) {
@@ -1572,7 +1575,8 @@ internal class ChunkFastMap(initialCapacity: Int = 1024) {
             rehash(capacity * 2)
         }
         var slot = mix(key)
-        while (true) {
+        var probes = 0
+        while (probes < capacity) {
             val existing = values[slot]
             if (existing == null) {
                 keys[slot] = key
@@ -1585,18 +1589,26 @@ internal class ChunkFastMap(initialCapacity: Int = 1024) {
                 return
             }
             slot = (slot + 1) and mask
+            probes++
         }
+        rehash(capacity * 2)
+        val fallbackSlot = mix(key)
+        keys[fallbackSlot] = key
+        values[fallbackSlot] = chunk
+        count++
     }
 
     fun remove(key: Long): Chunk? {
         var slot = mix(key)
-        while (true) {
+        var probes = 0
+        while (probes < capacity) {
             val existing = values[slot] ?: return null
             if (keys[slot] == key) {
                 count--
                 var hole = slot
                 var next = (hole + 1) and mask
-                while (values[next] != null) {
+                var shifts = 0
+                while (values[next] != null && shifts < capacity) {
                     val ideal = mix(keys[next])
                     val distFromIdealToNext = (next - ideal) and mask
                     val distFromIdealToHole = (hole - ideal) and mask
@@ -1606,13 +1618,16 @@ internal class ChunkFastMap(initialCapacity: Int = 1024) {
                         hole = next
                     }
                     next = (next + 1) and mask
+                    shifts++
                 }
                 values[hole] = null
                 keys[hole] = 0L
                 return existing
             }
             slot = (slot + 1) and mask
+            probes++
         }
+        return null
     }
 
     fun clear() {

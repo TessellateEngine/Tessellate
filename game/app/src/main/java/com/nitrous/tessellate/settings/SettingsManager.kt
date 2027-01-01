@@ -647,17 +647,80 @@ class SettingsManager(
         return null
     }
 
+    @Volatile
+    internal var testDiskReadOverride: ((attempt: Int) -> GameSettings?)? = null
+
+    @Volatile
+    internal var lastReadAttemptCount: Int = 0
+        private set
+
+    @Volatile
+    internal var lastReadRetryCount: Int = 0
+        private set
+
     private fun readSettingsWithOutcomeFromDisk(): SettingsLoadOutcome = synchronized(fileLock) {
-        val evaluated = evaluateSettingsOnDiskLocked()
-        if (evaluated.outcome.source != SettingsLoadSource.PRIMARY &&
-            evaluated.outcome.source != SettingsLoadSource.MISSING
-        ) {
-            Log.w(
-                TAG,
-                "Settings loaded from ${evaluated.outcome.source} (${evaluated.outcome.reason ?: "fallback"})."
-            )
+        var lastOutcome: SettingsLoadOutcome? = null
+        var lastError: Throwable? = null
+        var attempt = 0
+
+        while (attempt <= MAX_SETTINGS_READ_RETRIES) {
+            val override = testDiskReadOverride
+            val evaluated: EvaluatedSettings? = try {
+                if (override != null) {
+                    val result = override.invoke(attempt)
+                    if (result != null) {
+                        val clean = sanitize(result)
+                        EvaluatedSettings(
+                            validation = SettingsValidationResult.Valid(clean),
+                            outcome = SettingsLoadOutcome(clean, SettingsLoadSource.PRIMARY)
+                        )
+                    } else {
+                        null
+                    }
+                } else {
+                    evaluateSettingsOnDiskLocked()
+                }
+            } catch (t: Throwable) {
+                lastError = t
+                null
+            }
+
+            lastReadAttemptCount = attempt + 1
+            lastReadRetryCount = attempt
+
+            if (evaluated != null) {
+                lastOutcome = evaluated.outcome
+                val src = evaluated.outcome.source
+                if (src == SettingsLoadSource.PRIMARY ||
+                    src == SettingsLoadSource.BACKUP ||
+                    src == SettingsLoadSource.MISSING
+                ) {
+                    if (src == SettingsLoadSource.BACKUP) {
+                        Log.w(
+                            TAG,
+                            "Settings loaded from BACKUP (${evaluated.outcome.reason ?: "fallback"}) on attempt ${attempt + 1}."
+                        )
+                    } else if (src == SettingsLoadSource.MISSING) {
+                        Log.i(TAG, "No settings.json found on disk; booting with defaults.")
+                    }
+                    return@synchronized evaluated.outcome
+                }
+            }
+            attempt++
         }
-        evaluated.outcome
+
+        val fallbackOutcome = lastOutcome ?: SettingsLoadOutcome(
+            settings = GameSettings(),
+            source = SettingsLoadSource.DEFAULTS,
+            reason = lastError?.message ?: "Settings read failed after $MAX_SETTINGS_READ_RETRIES retries"
+        )
+        Log.e(
+            TAG,
+            "Settings read failed after $MAX_SETTINGS_READ_RETRIES retries (${lastReadAttemptCount} attempts); " +
+                "using ${fallbackOutcome.source} (${fallbackOutcome.reason ?: "defaults"}) and continuing boot.",
+            lastError
+        )
+        fallbackOutcome
     }
 
     /**
@@ -1178,6 +1241,7 @@ class SettingsManager(
     companion object {
         const val TAG = "SettingsManager"
         const val SETTINGS_FILE_NAME = "settings.json"
+        const val MAX_SETTINGS_READ_RETRIES = 32
 
         fun resolveSettingsFile(context: Context): File {
             return File(WorldSaveManager.getBaseFilesDir(context), SETTINGS_FILE_NAME)

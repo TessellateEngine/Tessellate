@@ -134,7 +134,7 @@ class StartupLoadingOverlayController(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.rgb(20, 26, 38), Color.rgb(12, 16, 24))
             ).apply {
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(2), Color.rgb(72, 164, 212))
             }
         }
@@ -183,7 +183,7 @@ class StartupLoadingOverlayController(
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.argb(220, 125, 32, 42))
-                cornerRadius = dp(6).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(235, 105, 105))
             }
         }
@@ -201,7 +201,7 @@ class StartupLoadingOverlayController(
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 background = GradientDrawable().apply {
                     setColor(Color.rgb(10, 14, 21))
-                    cornerRadius = dp(8).toFloat()
+                    cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                     setStroke(dp(1), Color.rgb(46, 60, 84))
                 }
                 addView(
@@ -239,7 +239,7 @@ class StartupLoadingOverlayController(
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(10, 14, 21))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(46, 60, 84))
             }
         }
@@ -332,7 +332,7 @@ class StartupLoadingOverlayController(
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(10, 14, 21))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(46, 60, 84))
             }
         }

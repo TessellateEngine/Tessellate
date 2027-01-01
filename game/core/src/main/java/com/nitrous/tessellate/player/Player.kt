@@ -91,6 +91,32 @@ class Player(
     private var voidDamageAccumSeconds: Float = 0f
     var onVoidDamage: ((Float) -> Unit)? = null
 
+    // TDD-036 §4 physics state & telemetry (zero allocations)
+    private var physicsAccumulatorSeconds: Double = 0.0
+
+    @Volatile
+    var isFrozenUnloadedChunk: Boolean = false
+        private set
+
+    @Volatile
+    var lastSubstepCount: Int = 0
+        private set
+
+    @Volatile
+    var lastDepenetrationApplied: Double = 0.0
+        private set
+
+    @Volatile
+    var wasDepenetrationClamped: Boolean = false
+        private set
+
+    val pendingPhysicsAccumulatorSeconds: Double
+        get() = physicsAccumulatorSeconds
+
+    fun resetPhysicsAccumulator() {
+        physicsAccumulatorSeconds = 0.0
+    }
+
     val currentHeight: Double
         get() = if (isCrouching) crouchHeight else standingHeight
 
@@ -136,7 +162,8 @@ class Player(
     }
 
     /**
-     * Updates player physics for a frame with delta time and touch inputs.
+     * Updates player physics using a fixed-timestep accumulator (TDD-036 §4.3).
+     * Lag spikes run multiple bounded fixed substeps instead of giant position leaps.
      */
     fun update(
         deltaTime: Float,
@@ -146,7 +173,75 @@ class Player(
         crouchInput: Boolean,
         jumpInput: Boolean = false
     ) {
-        val dt = deltaTime.coerceIn(0.001f, 0.05f).toDouble()
+        val rawDt = deltaTime.toDouble()
+        if (!rawDt.isFinite() || rawDt <= 0.0) {
+            lastSubstepCount = 0
+            return
+        }
+
+        // Accumulate elapsed time; bound maximum backlog so a massive pause cannot spiral forever (NHPHP)
+        val maxAccum = FIXED_TIMESTEP_SECONDS * MAX_SUBSTEPS_PER_UPDATE
+        physicsAccumulatorSeconds = (physicsAccumulatorSeconds + rawDt).coerceAtMost(maxAccum)
+
+        var substeps = 0
+        lastDepenetrationApplied = 0.0
+        wasDepenetrationClamped = false
+
+        while (physicsAccumulatorSeconds + 1e-9 >= FIXED_TIMESTEP_SECONDS && substeps < MAX_SUBSTEPS_PER_UPDATE) {
+            physicsAccumulatorSeconds = (physicsAccumulatorSeconds - FIXED_TIMESTEP_SECONDS).coerceAtLeast(0.0)
+            stepPhysicsFixed(
+                dt = FIXED_TIMESTEP_SECONDS,
+                world = world,
+                moveForward = moveForward,
+                moveStrafe = moveStrafe,
+                crouchInput = crouchInput,
+                jumpInput = jumpInput
+            )
+            substeps++
+            if (isFrozenUnloadedChunk) {
+                // Hold position cleanly until chunk finishes loading
+                physicsAccumulatorSeconds = 0.0
+                break
+            }
+        }
+        lastSubstepCount = substeps
+    }
+
+    private fun isPositionChunkLoaded(x: Double, y: Double, z: Double, world: World): Boolean {
+        val cx = floor(x).toLong() shr 4
+        val cz = floor(z).toLong() shr 4
+        val footCy = (floor(y).toLong() shr 4).toInt()
+        val headCy = (floor(y + currentHeight - 0.01).toLong() shr 4).toInt()
+        if (footCy in world.minChunkY..world.maxChunkY && !world.hasChunk(cx, footCy.toLong(), cz)) {
+            return false
+        }
+        if (headCy != footCy && headCy in world.minChunkY..world.maxChunkY && !world.hasChunk(cx, headCy.toLong(), cz)) {
+            return false
+        }
+        return true
+    }
+
+    private fun stepPhysicsFixed(
+        dt: Double,
+        world: World,
+        moveForward: Float,
+        moveStrafe: Float,
+        crouchInput: Boolean,
+        jumpInput: Boolean
+    ) {
+        // §4.1 Unloaded-chunk freeze: never fall or walk through an unloaded chunk
+        if (!isPositionChunkLoaded(posX, posY, posZ, world)) {
+            isFrozenUnloadedChunk = true
+            velX = 0.0
+            velY = 0.0
+            velZ = 0.0
+            updateBoundingBox()
+            return
+        }
+        isFrozenUnloadedChunk = false
+
+        // §4.2 Gentle axis-separated depenetration if currently overlapping a solid block
+        resolveInsideBlockDepenetration(world)
 
         // 1. Process Crouching state with ceiling clearance check (crouch button doubles as descend while flying)
         if (!isFlying) {
@@ -167,9 +262,6 @@ class Player(
         }
 
         val yawRad = Math.toRadians(yaw.toDouble())
-        // In our coordinate system:
-        // Forward vector on XZ plane: (sin(yaw), -cos(yaw))
-        // Right strafe vector on XZ plane: (cos(yaw), sin(yaw))
         val forwardDirX = sin(yawRad)
         val forwardDirZ = -cos(yawRad)
         val rightDirX = cos(yawRad)
@@ -205,8 +297,95 @@ class Player(
             }
         }
 
+        val stepDx = velX * dt
+        val stepDy = velY * dt
+        val stepDz = velZ * dt
+
+        // Prevent stepping/falling directly into an unloaded chunk
+        if (!isPositionChunkLoaded(posX + stepDx, posY + stepDy, posZ + stepDz, world)) {
+            isFrozenUnloadedChunk = true
+            velX = 0.0
+            velY = 0.0
+            velZ = 0.0
+            updateBoundingBox()
+            return
+        }
+
         // 4. Move with 3-Axis Separated AABB Collision Resolution
-        moveWithCollision(velX * dt, velY * dt, velZ * dt, world, dt)
+        moveWithCollision(stepDx, stepDy, stepDz, world, dt)
+    }
+
+    /**
+     * §4.2 Inside-block blowout fix: resolves overlapping solid blocks one axis at a time,
+     * capping each push-out strictly to `min(penetrationDepth, MAX_DEPENETRATION_PER_TICK)`.
+     */
+    private fun resolveInsideBlockDepenetration(world: World) {
+        updateBoundingBox()
+        val minX = floor(boundingBox.minX).toLong()
+        val maxX = floor(boundingBox.maxX).toLong()
+        val minY = floor(boundingBox.minY).toLong()
+        val maxY = floor(boundingBox.maxY).toLong()
+        val minZ = floor(boundingBox.minZ).toLong()
+        val maxZ = floor(boundingBox.maxZ).toLong()
+
+        val blockBox = scratchBlockBox
+        for (bx in minX..maxX) {
+            for (by in minY..maxY) {
+                for (bz in minZ..maxZ) {
+                    if (!world.getBlock(bx, by, bz).isSolid) continue
+                    blockBox.set(
+                        bx.toDouble(), by.toDouble(), bz.toDouble(),
+                        bx + 1.0, by + 1.0, bz + 1.0
+                    )
+                    if (!boundingBox.intersects(blockBox)) continue
+
+                    val penNegX = boundingBox.maxX - blockBox.minX
+                    val penPosX = blockBox.maxX - boundingBox.minX
+                    val penNegY = boundingBox.maxY - blockBox.minY
+                    val penPosY = blockBox.maxY - boundingBox.minY
+                    val penNegZ = boundingBox.maxZ - blockBox.minZ
+                    val penPosZ = blockBox.maxZ - boundingBox.minZ
+
+                    // Ignore grazing contact inside tolerance
+                    val minPenX = if (penNegX < penPosX) penNegX else penPosX
+                    val minPenY = if (penNegY < penPosY) penNegY else penPosY
+                    val minPenZ = if (penNegZ < penPosZ) penNegZ else penPosZ
+                    val minPen = minOf(minPenX, minPenY, minPenZ)
+                    if (minPen <= 1e-4) continue
+
+                    val push = if (minPen > MAX_DEPENETRATION_PER_TICK) {
+                        wasDepenetrationClamped = true
+                        MAX_DEPENETRATION_PER_TICK
+                    } else {
+                        minPen
+                    }
+                    lastDepenetrationApplied += push
+
+                    // Resolve strictly along the single shallowest penetration axis
+                    when {
+                        minPen == minPenY -> {
+                            if (penPosY <= penNegY) {
+                                posY += push
+                                if (velY < 0.0) velY = 0.0
+                            } else {
+                                posY -= push
+                                if (velY > 0.0) velY = 0.0
+                            }
+                        }
+                        minPen == minPenX -> {
+                            if (penPosX <= penNegX) posX += push else posX -= push
+                            velX = 0.0
+                        }
+                        else -> {
+                            if (penPosZ <= penNegZ) posZ += push else posZ -= push
+                            velZ = 0.0
+                        }
+                    }
+                    updateBoundingBox()
+                    return // One axis-separated step per tick prevents launch oscillations
+                }
+            }
+        }
     }
 
     private fun tryAutoJump(world: World, stepDx: Double, stepDz: Double) {
@@ -289,15 +468,28 @@ class Player(
                             )
                             if (testBoxY.intersects(blockBox)) {
                                 if (resolvedDy < 0.0) {
-                                    // Landed on block top
-                                    posY = blockBox.maxY
+                                    // Landed on block top (clamp correction to prevent inside-block launch)
+                                    val delta = blockBox.maxY - posY
+                                    posY = if (delta > MAX_DEPENETRATION_PER_TICK) {
+                                        wasDepenetrationClamped = true
+                                        posY + MAX_DEPENETRATION_PER_TICK
+                                    } else {
+                                        blockBox.maxY
+                                    }
                                     resolvedDy = 0.0
                                     velY = 0.0
                                     isGrounded = true
                                     collidedY = true
                                 } else if (resolvedDy > 0.0) {
                                     // Hit block ceiling
-                                    posY = blockBox.minY - currentHeight
+                                    val targetY = blockBox.minY - currentHeight
+                                    val delta = posY - targetY
+                                    posY = if (delta > MAX_DEPENETRATION_PER_TICK) {
+                                        wasDepenetrationClamped = true
+                                        posY - MAX_DEPENETRATION_PER_TICK
+                                    } else {
+                                        targetY
+                                    }
                                     resolvedDy = 0.0
                                     velY = 0.0
                                     collidedY = true
@@ -346,9 +538,23 @@ class Player(
                             )
                             if (testBoxX.intersects(blockBox)) {
                                 if (resolvedDx > 0.0) {
-                                    posX = blockBox.minX - radius - 0.001
+                                    val targetX = blockBox.minX - radius - 0.001
+                                    val pushBack = posX - targetX
+                                    posX = if (pushBack > MAX_DEPENETRATION_PER_TICK) {
+                                        wasDepenetrationClamped = true
+                                        posX - MAX_DEPENETRATION_PER_TICK
+                                    } else {
+                                        targetX
+                                    }
                                 } else {
-                                    posX = blockBox.maxX + radius + 0.001
+                                    val targetX = blockBox.maxX + radius + 0.001
+                                    val pushBack = targetX - posX
+                                    posX = if (pushBack > MAX_DEPENETRATION_PER_TICK) {
+                                        wasDepenetrationClamped = true
+                                        posX + MAX_DEPENETRATION_PER_TICK
+                                    } else {
+                                        targetX
+                                    }
                                 }
                                 resolvedDx = 0.0
                                 velX = 0.0
@@ -394,9 +600,23 @@ class Player(
                             )
                             if (testBoxZ.intersects(blockBox)) {
                                 if (resolvedDz > 0.0) {
-                                    posZ = blockBox.minZ - radius - 0.001
+                                    val targetZ = blockBox.minZ - radius - 0.001
+                                    val pushBack = posZ - targetZ
+                                    posZ = if (pushBack > MAX_DEPENETRATION_PER_TICK) {
+                                        wasDepenetrationClamped = true
+                                        posZ - MAX_DEPENETRATION_PER_TICK
+                                    } else {
+                                        targetZ
+                                    }
                                 } else {
-                                    posZ = blockBox.maxZ + radius + 0.001
+                                    val targetZ = blockBox.maxZ + radius + 0.001
+                                    val pushBack = targetZ - posZ
+                                    posZ = if (pushBack > MAX_DEPENETRATION_PER_TICK) {
+                                        wasDepenetrationClamped = true
+                                        posZ + MAX_DEPENETRATION_PER_TICK
+                                    } else {
+                                        targetZ
+                                    }
                                 }
                                 resolvedDz = 0.0
                                 velZ = 0.0
@@ -505,5 +725,11 @@ class Player(
         const val HAND_MINING_SPEED: Float = 1.0f
         const val VOID_DAMAGE_PER_TICK: Float = 4.0f
         const val VOID_DAMAGE_INTERVAL_SECONDS: Float = 0.5f
+        /** Exact binary float 1/64s (64 Hz) eliminates floating-point accumulator drift. */
+        const val FIXED_TIMESTEP_SECONDS: Double = 1.0 / 64.0
+        /** Bounded substep count per frame prevents spiral-of-death hangs on extreme pauses. */
+        const val MAX_SUBSTEPS_PER_UPDATE: Int = 12
+        /** Hard cap on depenetration push-out per axis per substep (prevents inside-block launches). */
+        const val MAX_DEPENETRATION_PER_TICK: Double = 0.25
     }
 }

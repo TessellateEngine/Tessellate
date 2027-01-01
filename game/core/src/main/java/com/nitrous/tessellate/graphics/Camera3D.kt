@@ -93,6 +93,33 @@ class Camera3D(
     }
 
     /**
+     * Copies the view matrix with translation strictly stripped (rotation-only transform)
+     * so skybox and infinite-horizon layers never parallax with camera movement (TDD-036 §2).
+     */
+    @Synchronized
+    fun copyRotationOnlyViewMatrix(dest: FloatArray) {
+        if (dest.size >= 16) {
+            System.arraycopy(viewMatrix, 0, dest, 0, 16)
+            dest[12] = 0f
+            dest[13] = 0f
+            dest[14] = 0f
+            dest[15] = 1f
+        }
+    }
+
+    /**
+     * Copies `projectionMatrix * rotationOnlyViewMatrix` into [dest] using caller-provided [rotViewScratch]
+     * (zero allocations per frame).
+     */
+    @Synchronized
+    fun copyRotationOnlyViewProjectionMatrix(dest: FloatArray, rotViewScratch: FloatArray) {
+        if (dest.size >= 16 && rotViewScratch.size >= 16) {
+            copyRotationOnlyViewMatrix(rotViewScratch)
+            Matrix4.multiply(dest, projectionMatrix, rotViewScratch)
+        }
+    }
+
+    /**
      * Updates First-Person camera transformation placed at the player's eye level.
      * The GPU [viewMatrix] is always camera-relative (eye fixed at `(0, 0, 0)`), preserving full
      * 32-bit float precision regardless of world coordinate magnitude.

@@ -24,6 +24,10 @@ import com.nitrous.tessellate.registry.AndroidRegistryBootstrap
 import com.nitrous.tessellate.registry.CommandDefinitionJson
 import com.nitrous.tessellate.registry.RegistryFrozenException
 import com.nitrous.tessellate.save.EntityPersistenceRegistry
+import com.nitrous.tessellate.save.TmcfContainerStore
+import com.nitrous.tessellate.save.TmcfFormat
+import com.nitrous.tessellate.save.TmcfPos
+import com.nitrous.tessellate.save.TmcfReadOutcome
 import com.nitrous.tessellate.save.WorldSaveData
 import com.nitrous.tessellate.save.WorldSaveManager
 import com.nitrous.tessellate.scene.WorldScene
@@ -881,11 +885,12 @@ class Tdd015SaveSystemAndPersistenceTest {
             engine.saveAndQuitToWorldSelect()
             assertEquals(AppState.WORLD_SELECT, engine.currentAppState)
 
-            // Verify power-user directory structure: files/saves/Bakery Save/{level.json, chunks/, entities/}
+            // Verify power-user directory structure: files/saves/Bakery Save/{level.json, regions/, entities/}
             val worldDir = File(baseFilesDir, "saves/Bakery Save")
             assertTrue(worldDir.exists() && worldDir.isDirectory)
             assertTrue(File(worldDir, "level.json").exists())
-            assertTrue(File(worldDir, "chunks/c_1_0_1.bin").exists())
+            val tmcfFile = File(worldDir, "regions/${TmcfFormat.encodeFilename(TmcfPos.fromChunkPos(ChunkPos(1, 0, 1)))}")
+            assertTrue(tmcfFile.exists())
             assertTrue(File(worldDir, "entities/c_1_0_1.json").exists())
         } finally {
             engine.worldScene.destroySession()
@@ -951,28 +956,28 @@ class Tdd015SaveSystemAndPersistenceTest {
             engine.worldScene.world.setBlock(20, 82, 20, BlockType.STONE)
             engine.saveAndQuitToWorldSelect()
 
-            // Y=0 has stone/dirt/grass -> saved using Osmium Protocol
-            val floorChunkFile = File(worldDir, "chunks/c_1_0_1.bin")
-            assertTrue(floorChunkFile.exists())
-            assertTrue(floorChunkFile.length() > 0)
+            val tmcfStore = TmcfContainerStore(File(worldDir, "regions"))
+            val tmcfFile = tmcfStore.fileFor(TmcfPos.fromChunkPos(ChunkPos(1, 0, 1)))
+            assertTrue(tmcfFile.exists())
+            assertTrue(tmcfFile.length() > 0)
 
-            // Y=5 had one stone block -> saved using Osmium Protocol
-            val editedSkyChunkFile = File(worldDir, "chunks/c_1_5_1.bin")
-            assertTrue(editedSkyChunkFile.exists())
-            assertTrue(editedSkyChunkFile.length() > 0)
+            // Y=0 has stone/dirt/grass -> saved in .tmcf container
+            assertTrue(tmcfStore.readChunk(ChunkPos(1, 0, 1)) is TmcfReadOutcome.Valid)
+
+            // Y=5 had one stone block -> saved in .tmcf container
+            assertTrue(tmcfStore.readChunk(ChunkPos(1, 5, 1)) is TmcfReadOutcome.Valid)
 
             // Y=7 is 100% air -> must NOT be saved
-            val emptySkyChunkFile = File(worldDir, "chunks/c_1_7_1.bin")
-            assertFalse("100% air chunk must NOT be saved to disk", emptySkyChunkFile.exists())
+            assertTrue("100% air chunk must NOT be saved to disk", tmcfStore.readChunk(ChunkPos(1, 7, 1)) is TmcfReadOutcome.Missing)
 
-            // Reload and clear the single block at (20, 82, 20) -> stale c_1_5_1.bin must be deleted
+            // Reload and clear the single block at (20, 82, 20) -> stale chunk record must be deleted
             val savedData = WorldSaveManager.listSavedWorlds(context).first { it.worldName == "AirOptWorld" }
             engine.loadSavedWorld(savedData)
             assertEquals(BlockType.STONE, engine.worldScene.world.getBlock(20, 82, 20))
             engine.worldScene.world.setBlock(20, 82, 20, BlockType.AIR)
             engine.saveAndQuitToWorldSelect()
 
-            assertFalse("Chunk mined to 100% air must delete its .bin file", editedSkyChunkFile.exists())
+            assertTrue("Chunk mined to 100% air must be removed from .tmcf", tmcfStore.readChunk(ChunkPos(1, 5, 1)) is TmcfReadOutcome.Missing)
         } finally {
             engine.worldScene.destroySession()
         }
@@ -1010,7 +1015,7 @@ class Tdd015SaveSystemAndPersistenceTest {
             // Chunk (0, 1, 0) must be unloaded and removed from active world memory
             assertFalse(world.hasChunk(0, 1, 0))
             assertTrue("Modded entity in unloaded chunk must be removed from active list", world.entities.none { it === gas })
-            assertTrue(File(worldDir, "chunks/c_0_1_0.bin").exists())
+            assertTrue(File(worldDir, "regions/${TmcfFormat.encodeFilename(TmcfPos.fromChunkPos(ChunkPos(0, 1, 0)))}").exists())
             assertTrue(File(worldDir, "entities/c_0_1_0.json").exists())
 
             // Walk back near (8, 8) -> chunk (0, 1, 0) reloads asynchronously with block & GasVolume entity!

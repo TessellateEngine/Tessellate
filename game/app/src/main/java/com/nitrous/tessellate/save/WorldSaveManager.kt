@@ -20,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +61,9 @@ class WorldSaveManager(
     }
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher + ioExceptionHandler)
     private val queueLock = Any()
+
+    @Volatile
+    var syncWaitTimeoutMs: Long = DEFAULT_SYNC_WAIT_TIMEOUT_MS
     private val fileLocks = ConcurrentHashMap<ChunkPos, Any>()
     private val masterLock = Any()
     private val levelLock = Any()
@@ -1306,7 +1310,9 @@ class WorldSaveManager(
             lastSaveJob = deferred
         }
         return runBlocking {
-            deferred.await()
+            withTimeoutOrNull(syncWaitTimeoutMs) {
+                deferred.await()
+            } ?: false
         }
     }
 
@@ -1392,15 +1398,20 @@ class WorldSaveManager(
         val deferred = saveWorldSnapshotAsync(saveData, loadedChunks, activeEntities, chunksY)
         flushBlocking()
         return runBlocking {
-            deferred.await()
+            withTimeoutOrNull(syncWaitTimeoutMs) {
+                deferred.await()
+            } ?: false
         }
     }
 
     /**
-     * Blocks until all queued writes on the single [Dispatchers.IO] queue have drained completely.
+     * Blocks until all queued writes on the single [Dispatchers.IO] queue have drained completely,
+     * bounded by [MAX_FLUSH_ITERATIONS] and [syncWaitTimeoutMs] so it can never hang indefinitely.
      */
     fun flushBlocking() {
-        while (true) {
+        var iterations = 0
+        while (iterations < MAX_FLUSH_ITERATIONS) {
+            iterations++
             val activeWorker = synchronized(queueLock) {
                 val job = workerJob
                 if (job != null && job.isActive) {
@@ -1412,9 +1423,19 @@ class WorldSaveManager(
                 }
             } ?: break
 
-            runBlocking {
-                activeWorker.join()
+            val completed = runBlocking {
+                withTimeoutOrNull(syncWaitTimeoutMs) {
+                    activeWorker.join()
+                    true
+                } ?: false
             }
+            if (!completed) {
+                Log.w(TAG, "flushBlocking timed out after ${syncWaitTimeoutMs}ms (iteration=$iterations); continuing fail-fast.")
+                break
+            }
+        }
+        if (iterations >= MAX_FLUSH_ITERATIONS) {
+            Log.w(TAG, "flushBlocking hit iteration cap ($MAX_FLUSH_ITERATIONS); aborting wait.")
         }
     }
 
@@ -1439,6 +1460,8 @@ class WorldSaveManager(
 
     companion object {
         private const val TAG = "WorldSaveManager"
+        const val DEFAULT_SYNC_WAIT_TIMEOUT_MS: Long = 15_000L
+        const val MAX_FLUSH_ITERATIONS: Int = 1024
         const val SAVES_DIR_NAME = "saves"
         const val CHUNKS_DIR_NAME = "chunks"
         const val MASTERS_DIR_NAME = "masters"

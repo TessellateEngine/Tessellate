@@ -139,6 +139,10 @@ class WorldScene(
     private val pickupEntitiesScratch = ArrayList<com.nitrous.tessellate.entity.Entity>()
     private val renderEntitiesScratch = ArrayList<com.nitrous.tessellate.entity.Entity>()
     private val viewProjScratch = com.nitrous.tessellate.math.Matrix4.create()
+    private val rotOnlyViewScratch = com.nitrous.tessellate.math.Matrix4.create()
+
+    @Volatile
+    var drawCallRecorder: com.nitrous.tessellate.graphics.DrawCallRecorder? = null
     private val placementBoxScratch = AABB(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
     @Volatile
@@ -758,20 +762,29 @@ class WorldScene(
         )
         val meshBuildMs = if (profileEnabled) (System.nanoTime() - meshStartNs) * FrameProfiler.NS_TO_MS else 0f
 
-        // Render procedural skybox before world geometry so distance fog blends seamlessly into horizon
+        val recorder = drawCallRecorder
+        val skyState = worldRenderer.skyboxAndFogRenderer.lastState
+        val worldTimeSeconds = renderFrameIndex / 60.0
+
+        // Render procedural skybox using strictly rotation-only view matrix (zero parallax, TDD-036 §2)
+        camera.copyRotationOnlyViewMatrix(rotOnlyViewScratch)
+        recorder?.beginPass("skybox")
         worldRenderer.skyboxAndFogRenderer.renderSkybox(
-            state = worldRenderer.skyboxAndFogRenderer.lastState,
-            cloudTimeSeconds = (renderFrameIndex / 60f),
+            state = skyState,
+            cloudTimeSeconds = worldTimeSeconds.toFloat(),
             fovDeg = camera.fovDegrees,
             cameraYawDeg = camera.yaw,
-            cameraPitchDeg = camera.pitch
+            cameraPitchDeg = camera.pitch,
+            viewMatrix = rotOnlyViewScratch
         )
+        recorder?.endPass()
 
         worldRenderer.lodRegenerationQueue.updatePlayerSpeed(player.velX, player.velY, player.velZ)
 
         // Render visible world chunks and targeted block wireframe outline using matrix snapshot
         val renderStartNs = if (profileEnabled) System.nanoTime() else 0L
         camera.copyViewProjectionMatrix(viewProjScratch)
+        recorder?.beginPass("chunks")
         worldRenderer.render(
             viewProjectionMatrix = viewProjScratch,
             texturePipeline = pipeline,
@@ -780,6 +793,24 @@ class WorldScene(
             cameraY = camera.eyeY,
             cameraZ = camera.eyeZ
         )
+        recorder?.endPass()
+
+        // Render world-anchored, drifting, wrapped, frustum-culled cloud canopy (TDD-036 §2)
+        recorder?.beginPass("clouds")
+        worldRenderer.cloudSystem.render(
+            viewProjMatrix = viewProjScratch,
+            cameraX = camera.eyeX,
+            cameraY = camera.eyeY,
+            cameraZ = camera.eyeZ,
+            worldTimeSeconds = worldTimeSeconds,
+            skyZenithR = (skyState.zenithR * 0.35f + 0.65f).coerceIn(0f, 1f),
+            skyZenithG = (skyState.zenithG * 0.35f + 0.65f).coerceIn(0f, 1f),
+            skyZenithB = (skyState.zenithB * 0.35f + 0.65f).coerceIn(0f, 1f),
+            horizonR = skyState.horizonR,
+            horizonG = skyState.horizonG,
+            horizonB = skyState.horizonB
+        )
+        recorder?.endPass()
 
         // Render dynamic entities via independent draw path outside chunk meshes with world lightIntended
         world.copyEntitiesTo(renderEntitiesScratch)
@@ -790,6 +821,7 @@ class WorldScene(
             distantViewDistanceChunks = worldRenderer.distantViewDistanceChunks,
             lodRotEnabled = worldRenderer.lodRotEnabled
         )
+        recorder?.beginPass("entities")
         entityRenderer.render(
             entities = renderEntitiesScratch,
             camera = camera,
@@ -800,9 +832,11 @@ class WorldScene(
             layer2EntitiesEnabled = worldRenderer.layer2EntitiesEnabled,
             layer3EntityPolicy = worldRenderer.layer3EntityPolicy
         )
+        recorder?.endPass()
 
         // Render wireframe AABB hitboxes when Show Hitboxes debug toggle is active
         if (worldRenderer.showHitboxes) {
+            recorder?.beginPass("hitboxes")
             worldRenderer.renderHitboxes(
                 viewProjMatrix = viewProjScratch,
                 entities = renderEntitiesScratch,
@@ -811,6 +845,7 @@ class WorldScene(
                 cameraY = camera.eyeY,
                 cameraZ = camera.eyeZ
             )
+            recorder?.endPass()
         }
 
         // Render player first-person hand / held block in foreground depth layer shaded by lightIntended

@@ -68,6 +68,12 @@ class DistantLodRenderer(
     @Volatile var maxCachedChunkRadius: Int = 0
         private set
 
+    val isShaderReady: Boolean
+        get() = lodShader != null && (lodShader?.programId ?: 0) != 0
+
+    val usesHardwareClipDistance: Boolean
+        get() = clipDistanceEnabled
+
     // Reusable CPU staging buffer to avoid per-chunk/per-frame allocations
     private var stagingFloats = FloatArray(INITIAL_STAGING_FLOATS)
     private var stagingBuffer: FloatBuffer = ByteBuffer
@@ -77,14 +83,27 @@ class DistantLodRenderer(
 
     fun initGl(clipDistanceSupported: Boolean) {
         release()
-        clipDistanceEnabled = clipDistanceSupported
-        val vs = SkyboxAndFogRenderer.buildLodVertexShader(clipDistanceSupported)
-        val fs = SkyboxAndFogRenderer.buildLodFragmentShader(clipDistanceSupported)
-        val compiled = Shader(vs, fs, graphicsBackend)
-        if (compiled.compile() && compiled.programId != 0) {
-            lodShader = compiled
+        val tryHwClip = clipDistanceSupported
+        var compiled = compileLodShader(tryHwClip)
+        if (compiled == null && tryHwClip) {
+            // Some GLES 3.x drivers advertise GL_EXT_clip_cull_distance but reject #extension : require
+            compiled = compileLodShader(false)
+            clipDistanceEnabled = false
         } else {
-            compiled.release()
+            clipDistanceEnabled = tryHwClip && compiled != null
+        }
+        lodShader = compiled
+    }
+
+    private fun compileLodShader(useHardwareClip: Boolean): Shader? {
+        val vs = SkyboxAndFogRenderer.buildLodVertexShader(useHardwareClip)
+        val fs = SkyboxAndFogRenderer.buildLodFragmentShader(useHardwareClip)
+        val candidate = Shader(vs, fs, graphicsBackend)
+        return if (candidate.compile() && candidate.programId != 0) {
+            candidate
+        } else {
+            candidate.release()
+            null
         }
     }
 
@@ -128,9 +147,10 @@ class DistantLodRenderer(
             val pos = chunk.pos
             val existing = entries[pos]
             val rev = chunk.meshDirtyEpoch
-            if (existing == null || existing.sourceRevision != rev) {
-                lodRegenerationQueue.invalidate(pos, rev)
-            }
+            if (existing != null && existing.sourceRevision == rev) continue
+            val queued = lodRegenerationQueue.getLodWithStaleFallback(pos)
+            if (queued != null && queued.chunkRevision == rev) continue
+            lodRegenerationQueue.invalidate(pos, rev)
         }
 
         // Process a strictly bounded number of chunk LOD rebuilds per update slice
@@ -243,50 +263,73 @@ class DistantLodRenderer(
         if (shader.programId == 0) return 0
 
         val maxDistBlocks = distantViewDistanceChunks.coerceAtLeast(1) * Chunk.SIZE.toFloat()
-        val clipRadius = if (lodRotEnabled) 0f else layerThresholds.layer2EndBlocks
+        val loadedCutoffBlocks = layerThresholds.layer2EndBlocks
+        val loadedClipRadius = if (lodRotEnabled) 0f else layerThresholds.layer1EndBlocks
 
         graphicsBackend.setBlending(false)
         graphicsBackend.setDepthTest(true)
         graphicsBackend.setDepthFunc(GlConstants.GL_LEQUAL)
         graphicsBackend.setCullFace(lodBackfaceCulling)
 
-        shader.bind()
-        shader.setUniformMatrix4fv("uMVPMatrix", viewProjectionMatrix)
-        shader.setUniform1f("uClipRadius", clipRadius)
-        shader.setUniform3f("uSunDir", fogState.sunDirX, fogState.sunDirY, fogState.sunDirZ)
-        shader.setUniform3f("uFogColor", fogState.horizonR, fogState.horizonG, fogState.horizonB)
-        shader.setUniform1f("uFogStart", fogState.fogStartBlocks)
-        shader.setUniform1f("uFogEnd", fogState.fogEndBlocks)
-        shader.setUniform1i("uFogEnabled", if (fogState.fogEnabled) 1 else 0)
-        shader.setUniform1i("uFadeEnabled", if (lodFadeEnabled && clipRadius > 0f) 1 else 0)
-        shader.setUniform1f("uFadeStart", (clipRadius - Chunk.SIZE).coerceAtLeast(0f))
-        shader.setUniform1f("uFadeEnd", clipRadius)
+        val useHwClip = clipDistanceEnabled
+        if (useHwClip) {
+            graphicsBackend.setClipDistanceEnabled(0, true)
+        }
 
         var drawn = 0
         var verts = 0
-        for (entry in entries.values) {
-            if (entry.vaoId == 0 || entry.vertexCount <= 0) continue
-            val dx = (entry.centerX - cameraX).toFloat()
-            val dz = (entry.centerZ - cameraZ).toFloat()
-            val dist = sqrt(dx * dx + dz * dz)
-            if (dist > maxDistBlocks) continue
-            // Full/Layer-2 chunks already render geometry for loaded chunks closer than layer2EndBlocks
-            if (!lodRotEnabled && dist < layerThresholds.layer2EndBlocks && loadedChunkPositions.contains(entry.pos)) {
-                continue
+        try {
+            shader.bind()
+            shader.setUniformMatrix4fv("uMVPMatrix", viewProjectionMatrix)
+            shader.setUniform1f("uClipRadius", loadedClipRadius)
+            shader.setUniform3f("uSunDir", fogState.sunDirX, fogState.sunDirY, fogState.sunDirZ)
+            shader.setUniform3f("uFogColor", fogState.horizonR, fogState.horizonG, fogState.horizonB)
+            shader.setUniform1f("uFogStart", fogState.fogStartBlocks)
+            shader.setUniform1f("uFogEnd", fogState.fogEndBlocks)
+            shader.setUniform1i("uFogEnabled", if (fogState.fogEnabled) 1 else 0)
+            shader.setUniform1i("uFadeEnabled", if (lodFadeEnabled && loadedClipRadius > 0f) 1 else 0)
+            shader.setUniform1f("uFadeStart", (loadedClipRadius - Chunk.SIZE).coerceAtLeast(0f))
+            shader.setUniform1f("uFadeEnd", loadedClipRadius)
+
+            var activeClip = loadedClipRadius
+            for (entry in entries.values) {
+                if (entry.vaoId == 0 || entry.vertexCount <= 0) continue
+                val dx = (entry.centerX - cameraX).toFloat()
+                val dz = (entry.centerZ - cameraZ).toFloat()
+                val dist = sqrt(dx * dx + dz * dz)
+                if (dist > maxDistBlocks) continue
+                val isLoaded = loadedChunkPositions.contains(entry.pos)
+                // Skip loaded chunks that Layer 1/2 already draw in full detail
+                if (!lodRotEnabled && isLoaded && dist < loadedCutoffBlocks) {
+                    continue
+                }
+                // Unloaded cached LOD entries must NEVER be discarded by the full-chunk clip radius
+                val desiredClip = if (!isLoaded || lodRotEnabled) 0f else loadedClipRadius
+                if (desiredClip != activeClip) {
+                    activeClip = desiredClip
+                    shader.setUniform1f("uClipRadius", activeClip)
+                    shader.setUniform1i("uFadeEnabled", if (lodFadeEnabled && activeClip > 0f) 1 else 0)
+                    shader.setUniform1f("uFadeStart", (activeClip - Chunk.SIZE).coerceAtLeast(0f))
+                    shader.setUniform1f("uFadeEnd", activeClip)
+                }
+                shader.setUniform3f(
+                    "uCameraOffset",
+                    (entry.pos.x * Chunk.SIZE - cameraX).toFloat(),
+                    (entry.pos.y * Chunk.SIZE - cameraY).toFloat(),
+                    (entry.pos.z * Chunk.SIZE - cameraZ).toFloat()
+                )
+                graphicsBackend.bindVertexArray(entry.vaoId)
+                graphicsBackend.drawArrays(GlConstants.GL_TRIANGLES, 0, entry.vertexCount)
+                drawn++
+                verts += entry.vertexCount
             }
-            shader.setUniform3f(
-                "uCameraOffset",
-                (entry.pos.x * Chunk.SIZE - cameraX).toFloat(),
-                (entry.pos.y * Chunk.SIZE - cameraY).toFloat(),
-                (entry.pos.z * Chunk.SIZE - cameraZ).toFloat()
-            )
-            graphicsBackend.bindVertexArray(entry.vaoId)
-            graphicsBackend.drawArrays(GlConstants.GL_TRIANGLES, 0, entry.vertexCount)
-            drawn++
-            verts += entry.vertexCount
+            graphicsBackend.bindVertexArray(0)
+            shader.unbind()
+        } finally {
+            if (useHwClip) {
+                graphicsBackend.setClipDistanceEnabled(0, false)
+            }
         }
-        graphicsBackend.bindVertexArray(0)
-        shader.unbind()
 
         lastLodDrawCount = drawn
         lastLodVertexCount = verts

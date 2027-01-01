@@ -65,6 +65,18 @@ class NativeBufferPool(
     val inFlightCount: Int
         get() = synchronized(lock) { inFlight.size }
 
+    private var allocatedCount: Int = 0
+
+    val totalAllocatedCount: Int
+        get() = synchronized(lock) { allocatedCount }
+
+    @Volatile
+    var peakInFlightCount: Int = 0
+        private set
+
+    @Volatile
+    var memoryPressure: Boolean = false
+
     fun setEnabled(enabled: Boolean) {
         synchronized(lock) {
             isEnabled = enabled
@@ -84,8 +96,13 @@ class NativeBufferPool(
         if (isInitialized) return
         available.clear()
         inFlight.clear()
-        repeat(capacity) {
-            available.addLast(allocateDirect(defaultBufferBytes))
+        allocatedCount = 0
+        trackedDirectBytes = 0L
+        val targetCap = configuredCapacity
+        val targetBytes = configuredBufferBytes
+        repeat(targetCap) {
+            available.addLast(allocateDirect(targetBytes))
+            allocatedCount++
         }
         isInitialized = true
     }
@@ -101,10 +118,19 @@ class NativeBufferPool(
                 initializePoolLocked()
             }
             if (available.isEmpty()) {
+                if (allocatedCount < configuredCapacity) {
+                    val growSize = maxOf(requiredBytes, configuredBufferBytes)
+                    val grown = allocateDirect(growSize)
+                    allocatedCount++
+                    grown.clear()
+                    grown.limit(requiredBytes)
+                    borrowCount++
+                    return grown
+                }
                 exhaustedWarningCount++
                 fallbackCount++
                 val msg =
-                    "NativeBufferPool exhausted (0/$capacity available, ${inFlight.size} in flight); " +
+                    "NativeBufferPool exhausted (0/$configuredCapacity available, ${inFlight.size} in flight); " +
                         "falling back to standard JVM heap buffer."
                 LOGGER.warning(msg)
                 onWarning?.invoke(msg)
@@ -113,8 +139,10 @@ class NativeBufferPool(
 
             var buf = available.removeFirst()
             if (buf.capacity() < requiredBytes) {
+                val oldBytes = buf.capacity().toLong()
                 val nextSize = maxOf(requiredBytes, buf.capacity() * 2)
                 buf = allocateDirect(nextSize)
+                trackedDirectBytes = (trackedDirectBytes - oldBytes).coerceAtLeast(0L)
             }
             buf.clear()
             buf.limit(requiredBytes)
@@ -161,6 +189,9 @@ class NativeBufferPool(
                 return
             }
             inFlight.addLast(InFlightEntry(buffer, uploadedFrameIndex))
+            if (inFlight.size > peakInFlightCount) {
+                peakInFlightCount = inFlight.size
+            }
         }
     }
 
@@ -172,8 +203,11 @@ class NativeBufferPool(
         synchronized(lock) {
             if (!isInitialized) return
             buffer.clear()
-            if (available.size < capacity) {
+            if (available.size < configuredCapacity) {
                 available.addLast(buffer)
+            } else {
+                allocatedCount = (allocatedCount - 1).coerceAtLeast(0)
+                trackedDirectBytes = (trackedDirectBytes - buffer.capacity().toLong()).coerceAtLeast(0L)
             }
         }
     }
@@ -181,7 +215,8 @@ class NativeBufferPool(
     /**
      * Continuous 1-buffer-per-tick Flood GC.
      * Inspects only the oldest in-flight buffer; if `uploadedFrameIndex < currentFrameIndex`,
-     * reclaims **exactly 1** buffer back into the available pool. Never batch-sweeps.
+     * reclaims **exactly 1** buffer back into the available pool up to [configuredCapacity].
+     * Never drops buffers below [configuredCapacity] or prematurely caps the pool at 50.
      */
     fun floodGcTick(currentFrameIndex: Long): Boolean {
         synchronized(lock) {
@@ -191,8 +226,11 @@ class NativeBufferPool(
             }
             inFlight.removeFirst()
             head.buffer.clear()
-            if (available.size < capacity) {
+            if (available.size < configuredCapacity && (!memoryPressure || available.isEmpty())) {
                 available.addLast(head.buffer)
+            } else {
+                allocatedCount = (allocatedCount - 1).coerceAtLeast(0)
+                trackedDirectBytes = (trackedDirectBytes - head.buffer.capacity().toLong()).coerceAtLeast(0L)
             }
             reclaimedCount++
             return true
@@ -207,6 +245,7 @@ class NativeBufferPool(
         synchronized(lock) {
             available.clear()
             inFlight.clear()
+            allocatedCount = 0
             trackedDirectBytes = 0L
             isInitialized = false
         }

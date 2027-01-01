@@ -367,6 +367,8 @@ class Tdd0355aTrfAndBuildHeightTest {
             assertTrue(player.isInVoidDamageZone)
             assertEquals(1, voidDmgCalls)
 
+            player.posX = 0.5
+            player.posZ = 0.5
             player.posY = -131.0
             player.update(0.05f, world, 0f, 0f, crouchInput = false, jumpInput = false)
             assertTrue("Expected teleport back above surface, got ${player.posY}", player.posY > 0.0)

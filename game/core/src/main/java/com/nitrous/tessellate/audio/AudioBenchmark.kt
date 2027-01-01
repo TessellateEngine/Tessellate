@@ -94,6 +94,16 @@ object BenchmarkPathCatalog {
         add(BenchmarkPathDescriptor("Boot.enableFastBootPrefetch", "FastBoot Prefetch", "Boot", BenchmarkEligibility.ELIGIBLE, "Class prefetch startup cost."))
         add(BenchmarkPathDescriptor("Ui.enableTextLayoutCache", "Text Layout Cache", "UI", BenchmarkEligibility.ELIGIBLE, "Glyph measurement cache hit rate."))
         add(BenchmarkPathDescriptor("Renderer.useNativeMemoryPooling", "Native Memory Pooling", "Memory", BenchmarkEligibility.ELIGIBLE, "Direct ByteBuffer GC avoidance."))
+        // --- Eligible: TDD-036 Expanded Paths (Clouds, Skybox, Distant View, Physics, Save, Codecs, Scripting) ---
+        add(BenchmarkPathDescriptor("renderer.clouds", "Cloud Canopy & Blobs", "Rendering", BenchmarkEligibility.ELIGIBLE, "Blob batching, frustum culling, and flat vs fancy prisms."))
+        add(BenchmarkPathDescriptor("renderer.skybox", "Skybox Pass", "Rendering", BenchmarkEligibility.ELIGIBLE, "Rotation-only sky shader cost per frame."))
+        add(BenchmarkPathDescriptor("renderer.distant_view", "Distant View LOD", "Rendering", BenchmarkEligibility.ELIGIBLE, "Layer 3 far terrain draw and fog cost."))
+        add(BenchmarkPathDescriptor("physics.fixed_timestep", "Fixed-Timestep Physics", "Simulation", BenchmarkEligibility.ELIGIBLE, "60Hz substep accumulator cost under lag spikes."))
+        add(BenchmarkPathDescriptor("physics.collision_depenetration", "Collision & Depenetration", "Simulation", BenchmarkEligibility.ELIGIBLE, "Axis-separated AABB resolution and clamped push-out."))
+        add(BenchmarkPathDescriptor("save.tmcf_roundtrip", "TMCF Region Save I/O", "Storage", BenchmarkEligibility.ELIGIBLE, "Region container encode/decode latency."))
+        add(BenchmarkPathDescriptor("codec.karmi_json", "Karmi JSON Codec", "Codecs", BenchmarkEligibility.ELIGIBLE, "Forked JSON encode/decode throughput & allocations."))
+        add(BenchmarkPathDescriptor("codec.cborealis", "CBORealis Codec", "Codecs", BenchmarkEligibility.ELIGIBLE, "Forked CBOR encode/decode throughput & allocations."))
+        add(BenchmarkPathDescriptor("scripting.luakt", "LuaKT Runtime", "Scripting", BenchmarkEligibility.ELIGIBLE, "Mod script execution & bridge call overhead."))
 
         // --- Explicitly NOT benchmarkable (TDD-035e §2.1) ---
         add(BenchmarkPathDescriptor("settings.keybinds", "Keybinds", "Controls", BenchmarkEligibility.NOT_BENCHMARKABLE, "User input preference with zero runtime cost."))
@@ -214,7 +224,13 @@ enum class BenchmarkSettingKey {
     RESAMPLING_QUALITY,
     OCCLUSION_GRID_SIZE,
     RECOMPUTE_INTERVAL_TICKS,
-    PERFORMANCE_MODE
+    PERFORMANCE_MODE,
+    CLOUD_TIER,
+    CLOUD_DISTANCE_CHUNKS,
+    RENDER_DISTANCE_CHUNKS,
+    DISTANT_VIEW_ENABLED,
+    SMOOTH_LIGHTING_PROFILE,
+    FIXED_PHYSICS_SUBSTEPS
 }
 
 /**
@@ -460,6 +476,54 @@ object AudioBenchmarkRunner {
                     "Uses smooth contiguous quality transitions."
                 },
                 currentDisplayValue = currentPerfMode?.let { if (it) "On (Performance Hold)" else "Off (Contiguous Tiers)" } ?: "Default"
+            ),
+            ProposedSettingChange(
+                key = BenchmarkSettingKey.CLOUD_TIER,
+                label = "Cloud Quality",
+                recommendedDisplayValue = if (recurringUnderruns || p95 > 0.75f) "Flat (2D Quads)" else "Fancy (3D Prisms)",
+                rawValue = if (recurringUnderruns || p95 > 0.75f) "tier=flat" else "tier=fancy",
+                reason = "Matches cloud prism vs quad fill cost to measured headroom.",
+                currentDisplayValue = "Default"
+            ),
+            ProposedSettingChange(
+                key = BenchmarkSettingKey.CLOUD_DISTANCE_CHUNKS,
+                label = "Cloud Distance",
+                recommendedDisplayValue = if (recurringUnderruns || p95 > 0.70f) "12 chunks" else if (p95 > 0.45f) "16 chunks" else "24 chunks",
+                rawValue = "chunks=${if (recurringUnderruns || p95 > 0.70f) 12 else if (p95 > 0.45f) 16 else 24}",
+                reason = "Distance-skips distant cloud blobs prior to frustum culling.",
+                currentDisplayValue = "Default"
+            ),
+            ProposedSettingChange(
+                key = BenchmarkSettingKey.RENDER_DISTANCE_CHUNKS,
+                label = "Render Distance",
+                recommendedDisplayValue = if (recurringUnderruns || p95 > 0.75f) "4 chunks" else if (p95 > 0.45f) "6 chunks" else "8 chunks",
+                rawValue = "chunks=${if (recurringUnderruns || p95 > 0.75f) 4 else if (p95 > 0.45f) 6 else 8}",
+                reason = "Chunk draw volume scales quadratically with radius.",
+                currentDisplayValue = "Default"
+            ),
+            ProposedSettingChange(
+                key = BenchmarkSettingKey.DISTANT_VIEW_ENABLED,
+                label = "Distant View (LOD)",
+                recommendedDisplayValue = if (recurringUnderruns || p95 > 0.80f) "Off" else "On",
+                rawValue = "enabled=${!(recurringUnderruns || p95 > 0.80f)}",
+                reason = "Keeps Layer 3 horizon active while headroom permits.",
+                currentDisplayValue = "Default"
+            ),
+            ProposedSettingChange(
+                key = BenchmarkSettingKey.SMOOTH_LIGHTING_PROFILE,
+                label = "Smooth Lighting Profile",
+                recommendedDisplayValue = if (recurringUnderruns || p95 > 0.75f) "Basic" else if (p95 > 0.45f) "Medium" else "Agony",
+                rawValue = "profile=${if (recurringUnderruns || p95 > 0.75f) "Basic" else if (p95 > 0.45f) "Medium" else "Agony"}",
+                reason = "Balances per-vertex light sampling against frame headroom.",
+                currentDisplayValue = "Default"
+            ),
+            ProposedSettingChange(
+                key = BenchmarkSettingKey.FIXED_PHYSICS_SUBSTEPS,
+                label = "Physics Substep Cap",
+                recommendedDisplayValue = if (recurringUnderruns || p95 > 0.75f) "6 substeps" else "12 substeps",
+                rawValue = "maxSubsteps=${if (recurringUnderruns || p95 > 0.75f) 6 else 12}",
+                reason = "Bounds worst-case catch-up work during lag spikes.",
+                currentDisplayValue = "Default"
             )
         )
 
@@ -612,6 +676,14 @@ object AudioBenchmarkRunner {
                 }
                 BenchmarkSettingKey.PERFORMANCE_MODE -> {
                     audioManager.setAdaptiveRatePerformanceMode(proposal.recommendedPerformanceMode)
+                }
+                BenchmarkSettingKey.CLOUD_TIER,
+                BenchmarkSettingKey.CLOUD_DISTANCE_CHUNKS,
+                BenchmarkSettingKey.RENDER_DISTANCE_CHUNKS,
+                BenchmarkSettingKey.DISTANT_VIEW_ENABLED,
+                BenchmarkSettingKey.SMOOTH_LIGHTING_PROFILE,
+                BenchmarkSettingKey.FIXED_PHYSICS_SUBSTEPS -> {
+                    // Applied by the engine/settings layer outside AudioManager
                 }
             }
         }

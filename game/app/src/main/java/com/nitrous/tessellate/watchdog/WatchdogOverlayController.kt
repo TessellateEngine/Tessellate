@@ -106,7 +106,7 @@ class WatchdogOverlayController(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.rgb(26, 31, 42), Color.rgb(16, 20, 28))
             ).apply {
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(2), Color.rgb(224, 82, 82))
             }
             elevation = dp(14).toFloat()
@@ -121,7 +121,7 @@ class WatchdogOverlayController(
             setPadding(dp(10), dp(4), dp(10), dp(4))
             background = GradientDrawable().apply {
                 setColor(Color.argb(210, 125, 32, 42))
-                cornerRadius = dp(6).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(235, 105, 105))
             }
         }
@@ -158,7 +158,7 @@ class WatchdogOverlayController(
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(10, 14, 21))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(52, 65, 88))
             }
         }
@@ -231,7 +231,7 @@ class WatchdogOverlayController(
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(34, 128, 86))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(88, 218, 156))
             }
             setOnClickListener {
@@ -279,7 +279,7 @@ class WatchdogOverlayController(
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(102, 34, 42))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(218, 92, 106))
             }
             setOnClickListener { onCloseClicked() }
@@ -333,7 +333,7 @@ class WatchdogOverlayController(
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(42, 98, 162))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(112, 178, 245))
             }
             setOnClickListener {
@@ -357,7 +357,7 @@ class WatchdogOverlayController(
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(138, 92, 24))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(245, 190, 78))
             }
             setOnClickListener {
@@ -381,7 +381,7 @@ class WatchdogOverlayController(
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(42, 52, 74))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(116, 138, 178))
             }
             setOnClickListener {
@@ -422,7 +422,7 @@ class WatchdogOverlayController(
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(10, 14, 21))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(66, 92, 136))
             }
         }
@@ -453,7 +453,7 @@ class WatchdogOverlayController(
             minimumHeight = dp(48)
             background = GradientDrawable().apply {
                 setColor(Color.rgb(48, 66, 96))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
             }
             setOnClickListener { closeDiagnosticsPanel() }
         }
@@ -510,7 +510,7 @@ class WatchdogOverlayController(
             setPadding(dp(10), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.argb(228, 96, 60, 14))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
                 setStroke(dp(1), Color.rgb(245, 188, 66))
             }
             elevation = dp(8).toFloat()
@@ -537,7 +537,7 @@ class WatchdogOverlayController(
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(52, 72, 108))
-                cornerRadius = dp(6).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
             }
             setOnClickListener {
                 diagnosticsProvider?.invoke()?.let { showDiagnostics(it) }
@@ -557,7 +557,7 @@ class WatchdogOverlayController(
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(36, 124, 84))
-                cornerRadius = dp(6).toFloat()
+                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
             }
             setOnClickListener {
                 onRestartNormalClicked?.invoke()

@@ -93,7 +93,10 @@ class TexturedUiRenderer(
         val titleCenterX: Float,
         val titleCenterY: Float,
         val titleScale: Int,
-        val buttonFontScale: Int
+        val buttonFontScale: Int,
+        val versionRightX: Float,
+        val versionBottomY: Float,
+        val versionScale: Int
     )
 
     private val mainMenuLayoutLock = Any()
@@ -124,6 +127,16 @@ class TexturedUiRenderer(
     @Volatile
     var menuButtonFontScale: Int = 2
         private set
+    val menuVersionLabel: String = "v${com.nitrous.tessellate.BuildConfig.VERSION_NAME}"
+    @Volatile
+    var menuVersionRightX: Float = 1892f
+        private set
+    @Volatile
+    var menuVersionBottomY: Float = 1052f
+        private set
+    @Volatile
+    var menuVersionScale: Int = 2
+        private set
 
     @Volatile
     private var mainMenuSnapshot = MainMenuSnapshot(
@@ -131,7 +144,10 @@ class TexturedUiRenderer(
         titleCenterX = menuTitleCenterX,
         titleCenterY = menuTitleCenterY,
         titleScale = menuTitleScale,
-        buttonFontScale = menuButtonFontScale
+        buttonFontScale = menuButtonFontScale,
+        versionRightX = menuVersionRightX,
+        versionBottomY = menuVersionBottomY,
+        versionScale = menuVersionScale
     )
 
     // Dynamic HUD canvas & GL texture (compact landscape size)
@@ -150,6 +166,9 @@ class TexturedUiRenderer(
     private val hudRightBase = ArrayList<HudLine>(12)
     private val hudLeftComposed = ArrayList<HudLine>(32)
     private val hudRightComposed = ArrayList<HudLine>(32)
+    private class HudInteractiveTarget(val rect: RectF, val onInteract: () -> Unit)
+    private val hudInteractiveTargets = ArrayList<HudInteractiveTarget>(4)
+    private var hudDrawRect = RectF()
     @Volatile
     private var hudTickDirty: Boolean = true
     @Volatile
@@ -810,12 +829,19 @@ class TexturedUiRenderer(
             val modsTop = (h - btnH - 28f).coerceAtLeast(availableTop)
             modsButton.rect.set(modsLeft, modsTop, modsLeft + modsW, modsTop + btnH)
 
+            menuVersionScale = 2
+            menuVersionRightX = (w - 28f).coerceAtLeast(16f)
+            menuVersionBottomY = (h - 28f).coerceAtLeast(availableTop)
+
             mainMenuSnapshot = MainMenuSnapshot(
                 buttons = (mainMenuButtons + modsButton).map { it.copyForSnapshot() },
                 titleCenterX = menuTitleCenterX,
                 titleCenterY = menuTitleCenterY,
                 titleScale = menuTitleScale,
-                buttonFontScale = menuButtonFontScale
+                buttonFontScale = menuButtonFontScale,
+                versionRightX = menuVersionRightX,
+                versionBottomY = menuVersionBottomY,
+                versionScale = menuVersionScale
             )
         }
     }
@@ -1003,6 +1029,22 @@ class TexturedUiRenderer(
         for (button in snap.buttons) {
             drawWidgetButton(shader, pipeline, button, snap.buttonFontScale)
         }
+
+        // Bottom-right version label (read verbatim from BuildConfig.VERSION_NAME; never parsed)
+        bitmapFontRenderer.drawTextRightAligned(
+            shader = shader,
+            orthoMatrix = orthoMatrix,
+            quadVaoId = quadVaoId,
+            text = menuVersionLabel,
+            rightX = snap.versionRightX,
+            bottomY = snap.versionBottomY,
+            scale = snap.versionScale,
+            r = 0.88f,
+            g = 0.90f,
+            b = 0.92f,
+            a = 0.95f,
+            shadow = true
+        )
 
         val restartBanner = engine.modRegistry.restartBannerMessage
         if (!restartBanner.isNullOrBlank()) {
@@ -2225,6 +2267,7 @@ class TexturedUiRenderer(
             val desiredW = hudWidth.toFloat() * scaleFactor
             val drawW = minOf(desiredW, maxDrawW)
             val drawH = hudHeight.toFloat() * (drawW / hudWidth.toFloat())
+            hudDrawRect.set(16f, 16f, 16f + drawW, 16f + drawH)
             drawTexturedQuad(
                 shader = shader,
                 textureHandle = hudTextureHandle,
@@ -2236,6 +2279,24 @@ class TexturedUiRenderer(
                 whiteOverlay = false
             )
         }
+    }
+
+    /**
+     * Strict pass-through touch handler for the F3 Debug HUD (TDD-035.9 §6).
+     * Returns `true` ONLY when a line explicitly declares `isInteractive = true` with an action
+     * and the touch falls inside that line's rendered bounds. All other HUD areas pass straight
+     * through to the world/camera/controls underneath.
+     */
+    fun handleDebugHudTouch(x: Float, y: Float): Boolean {
+        if (!showDebugHud || hudInteractiveTargets.isEmpty()) return false
+        for (i in 0 until hudInteractiveTargets.size) {
+            val target = hudInteractiveTargets[i]
+            if (target.rect.contains(x, y)) {
+                target.onInteract.invoke()
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -2367,6 +2428,18 @@ class TexturedUiRenderer(
         engine.debugHudLineRegistry.composeColumn(HudColumn.LEFT, hudLeftBase, hudLeftComposed)
         engine.debugHudLineRegistry.composeColumn(HudColumn.RIGHT, hudRightBase, hudRightComposed)
 
+        hudInteractiveTargets.clear()
+        val scaleFactor = uiScale.coerceIn(0.75f, 1.25f)
+        val rightLimit = when {
+            !btnRegenRect.isEmpty -> btnRegenRect.left - 16f
+            !btnMenuRect.isEmpty -> btnMenuRect.left - 16f
+            else -> screenWidth - 16f
+        }
+        val maxDrawW = (rightLimit - 16f).coerceAtLeast(220f)
+        val drawW = minOf(hudWidth.toFloat() * scaleFactor, maxDrawW)
+        val sx = if (hudWidth > 0) drawW / hudWidth.toFloat() else 1f
+        val sy = sx
+
         val lineSpacing = 24f
         var leftY = 24f
         for (i in 0 until hudLeftComposed.size) {
@@ -2376,6 +2449,21 @@ class TexturedUiRenderer(
             if (line.isPixelLabel) paint.textSize = 20f
             paint.color = line.colorArgb
             canvas.drawText(line.text, 8f, leftY, paint)
+            val action = line.onInteract
+            if (line.isInteractive && action != null) {
+                val w = paint.measureText(line.text)
+                hudInteractiveTargets.add(
+                    HudInteractiveTarget(
+                        RectF(
+                            16f + 8f * sx,
+                            16f + (leftY - 18f) * sy,
+                            16f + (8f + w) * sx,
+                            16f + (leftY + 6f) * sy
+                        ),
+                        action
+                    )
+                )
+            }
             if (line.isPixelLabel) paint.textSize = prevSize
             leftY += lineSpacing
             if (leftY > hudHeight - 6f) break
@@ -2389,7 +2477,22 @@ class TexturedUiRenderer(
             if (line.isPixelLabel) paint.textSize = 20f
             paint.color = line.colorArgb
             val w = paint.measureText(line.text)
-            canvas.drawText(line.text, (hudWidth - 8f - w).coerceAtLeast(8f), rightY, paint)
+            val drawX = (hudWidth - 8f - w).coerceAtLeast(8f)
+            canvas.drawText(line.text, drawX, rightY, paint)
+            val action = line.onInteract
+            if (line.isInteractive && action != null) {
+                hudInteractiveTargets.add(
+                    HudInteractiveTarget(
+                        RectF(
+                            16f + drawX * sx,
+                            16f + (rightY - 18f) * sy,
+                            16f + (drawX + w) * sx,
+                            16f + (rightY + 6f) * sy
+                        ),
+                        action
+                    )
+                )
+            }
             if (line.isPixelLabel) paint.textSize = prevSize
             rightY += lineSpacing
             if (rightY > hudHeight - 6f) break
@@ -2677,6 +2780,11 @@ class TexturedUiRenderer(
         if (isWorld && !btnRegenRect.isEmpty && btnRegenRect.contains(x, y)) {
             activeRegenHudPointerId = pointerId
             isRegenHudHovered = true
+            return true
+        }
+
+        // 4. F3 Debug HUD lines are strictly pass-through unless explicitly interactive (TDD-035.9 §6)
+        if (handleDebugHudTouch(x, y)) {
             return true
         }
 

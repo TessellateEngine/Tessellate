@@ -35,7 +35,9 @@ data class HudLine(
     val column: HudColumn,
     val colorArgb: Int = DEFAULT_TEXT_COLOR,
     val cadence: HudRefreshCadence = HudRefreshCadence.TICK_20HZ,
-    val isPixelLabel: Boolean = false
+    val isPixelLabel: Boolean = false,
+    val isInteractive: Boolean = false,
+    val onInteract: (() -> Unit)? = null
 ) {
     companion object {
         const val DEFAULT_TEXT_COLOR: Int = 0xFFFFFFFF.toInt()
