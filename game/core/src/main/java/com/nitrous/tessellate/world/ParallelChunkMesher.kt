@@ -10,8 +10,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Level
 import java.util.logging.Logger
@@ -19,22 +21,56 @@ import java.util.logging.Logger
 /**
  * Bounded background chunk-meshing worker pool in `:core` (platform-independent):
  * - Uses `max(1, availableProcessors() - 1)` daemon worker threads so the GL/UI thread stays smooth.
+ * - Dynamically resizes the underlying [ThreadPoolExecutor] whenever [workerThreadCount] changes.
  * - Workers generate raw [FloatArray] vertex buffers via [ChunkGeometryBuilder] off-thread without
  *   touching OpenGL or Android APIs.
  * - Outputs [ChunkMeshOutput] objects via [ConcurrentLinkedQueue] for the render thread in `:app`
  *   to upload to OpenGL.
  */
 class ParallelChunkMesher(
-    @Volatile var workerThreadCount: Int = defaultWorkerThreadCount(),
+    workerThreadCount: Int = defaultWorkerThreadCount(),
     @Volatile var inFlightBudget: Int = DEFAULT_IN_FLIGHT_BUDGET
 ) {
+    private val resizeLock = Any()
     private val threadId = AtomicInteger(1)
-    private val executor = Executors.newFixedThreadPool(workerThreadCount.coerceAtLeast(1)) { runnable ->
+    private val initialWorkers = workerThreadCount.coerceIn(1, MAX_WORKER_THREADS)
+    private val executor = ThreadPoolExecutor(
+        initialWorkers,
+        initialWorkers,
+        0L,
+        TimeUnit.MILLISECONDS,
+        LinkedBlockingQueue<Runnable>(MAX_EXECUTOR_QUEUE_CAPACITY)
+    ) { runnable ->
         Thread(runnable, "Tessellate-Mesher-${threadId.getAndIncrement()}").apply {
             isDaemon = true
             priority = Thread.MIN_PRIORITY
         }
     }
+
+    @Volatile
+    var workerThreadCount: Int = initialWorkers
+        set(value) {
+            val clamped = value.coerceIn(1, MAX_WORKER_THREADS)
+            synchronized(resizeLock) {
+                if (field == clamped && executor.corePoolSize == clamped && executor.maximumPoolSize == clamped) {
+                    return
+                }
+                field = clamped
+                // JDK ThreadPoolExecutor invariant: corePoolSize <= maximumPoolSize at every step.
+                if (clamped > executor.maximumPoolSize) {
+                    executor.maximumPoolSize = clamped
+                    executor.corePoolSize = clamped
+                } else {
+                    executor.corePoolSize = clamped
+                    executor.maximumPoolSize = clamped
+                }
+            }
+        }
+
+    val activeExecutorCorePoolSize: Int get() = executor.corePoolSize
+    val activeExecutorMaxPoolSize: Int get() = executor.maximumPoolSize
+    val activeExecutorPoolSize: Int get() = executor.poolSize
+
     val dispatcher: CoroutineDispatcher = executor.asCoroutineDispatcher()
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         if (throwable !is CancellationException) {
@@ -231,6 +267,8 @@ class ParallelChunkMesher(
         private val LOGGER: Logger = Logger.getLogger(ParallelChunkMesher::class.java.name)
         const val MAX_QUEUED_CHUNKS: Int = 24
         const val DEFAULT_IN_FLIGHT_BUDGET: Int = 50
+        const val MAX_WORKER_THREADS: Int = 16
+        const val MAX_EXECUTOR_QUEUE_CAPACITY: Int = 128
 
         fun defaultWorkerThreadCount(): Int {
             return (Runtime.getRuntime().availableProcessors() - 1).coerceAtLeast(1)

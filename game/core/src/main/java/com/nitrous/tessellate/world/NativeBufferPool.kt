@@ -75,6 +75,22 @@ class NativeBufferPool(
         private set
 
     @Volatile
+    var peakAllocatedCount: Int = 0
+        private set
+
+    @Volatile
+    var uploadCount: Long = 0L
+        private set
+
+    @Volatile
+    var lastUploadLatencyNs: Long = 0L
+        private set
+
+    @Volatile
+    var totalUploadLatencyNs: Long = 0L
+        private set
+
+    @Volatile
     var memoryPressure: Boolean = false
 
     fun setEnabled(enabled: Boolean) {
@@ -104,6 +120,9 @@ class NativeBufferPool(
             available.addLast(allocateDirect(targetBytes))
             allocatedCount++
         }
+        if (allocatedCount > peakAllocatedCount) {
+            peakAllocatedCount = allocatedCount
+        }
         isInitialized = true
     }
 
@@ -122,6 +141,9 @@ class NativeBufferPool(
                     val growSize = maxOf(requiredBytes, configuredBufferBytes)
                     val grown = allocateDirect(growSize)
                     allocatedCount++
+                    if (allocatedCount > peakAllocatedCount) {
+                        peakAllocatedCount = allocatedCount
+                    }
                     grown.clear()
                     grown.limit(requiredBytes)
                     borrowCount++
@@ -241,6 +263,16 @@ class NativeBufferPool(
         fallbackCount++
     }
 
+    /** Records measured GPU buffer staging + upload duration in nanoseconds for pool profiling. */
+    fun recordUploadLatency(durationNs: Long) {
+        val safeNs = durationNs.coerceAtLeast(0L)
+        synchronized(lock) {
+            uploadCount++
+            lastUploadLatencyNs = safeNs
+            totalUploadLatencyNs += safeNs
+        }
+    }
+
     fun release() {
         synchronized(lock) {
             available.clear()
@@ -294,7 +326,11 @@ class NativeBufferPool(
                 reclaimedCount = reclaimedCount,
                 fallbackCount = fallbackCount,
                 exhaustedWarnings = exhaustedWarningCount,
-                trackedDirectBytes = trackedDirectBytes
+                trackedDirectBytes = trackedDirectBytes,
+                peakAllocatedCount = peakAllocatedCount,
+                uploadCount = uploadCount,
+                lastUploadLatencyNs = lastUploadLatencyNs,
+                totalUploadLatencyNs = totalUploadLatencyNs
             )
         }
 

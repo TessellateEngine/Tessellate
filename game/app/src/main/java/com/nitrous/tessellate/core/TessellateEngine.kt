@@ -875,6 +875,10 @@ class TessellateEngine(
             worldScene.asyncMeshPrebuildEnabled =
                 sanitized.asyncMeshPrebuild && !(safeMode.enabled && safeMode.disableAsyncMeshPrebuild)
             worldScene.worldRenderer.showHitboxes = sanitized.showHitboxes
+            worldScene.worldRenderer.nativeBufferPool.reconfigureLimits(
+                newCapacity = sanitized.nativePoolCapacity,
+                newBufferBytes = sanitized.nativeBufferSizeKb * 1024
+            )
             worldScene.worldRenderer.useNativeMemoryPooling = sanitized.useNativeMemoryPooling
             worldScene.worldRenderer.subDataUploadEnabled = sanitized.enableChunkSubDataUpload
             worldScene.worldRenderer.parallelMeshingEnabled =
@@ -903,10 +907,6 @@ class TessellateEngine(
             }
             worldScene.world.tickScheduler.maxCatchupTicks = sanitized.simulationCatchUpLimit
             worldScene.world.tickScheduler.overBudgetThresholdMicros = sanitized.simulationTimeBudgetMs.toLong() * 1_000L
-            worldScene.worldRenderer.nativeBufferPool.reconfigureLimits(
-                newCapacity = sanitized.nativePoolCapacity,
-                newBufferBytes = sanitized.nativeBufferSizeKb * 1024
-            )
 
             fastBootPrefetcher.enabled = sanitized.enableFastBootPrefetch
             if (sanitized.enableFastBootPrefetch && isStartupInitialized) {
@@ -936,7 +936,10 @@ class TessellateEngine(
                     newDistance = sanitized.renderDistance,
                     playerX = worldScene.player.posX,
                     playerZ = worldScene.player.posZ,
-                    meshPrebuilder = if (sanitized.asyncMeshPrebuild) texturePipeline else null
+                    meshPrebuilder = if (
+                        sanitized.asyncMeshPrebuild &&
+                        !(safeMode.enabled && safeMode.disableAsyncMeshPrebuild)
+                    ) texturePipeline else null
                 )
             }
 
@@ -2022,8 +2025,8 @@ class TessellateEngine(
                 return
             }
 
-            // Initialize texture pipeline on the active GL thread
-            texturePipeline.initGl()
+            // Initialize texture pipeline on the active GL thread (atlas built once below after asset load)
+            texturePipeline.initGl(buildAtlasNow = false)
 
             // Load prototype/controller textures and build static texture atlas (countable!)
             glLifecycleStage = StartupLifecycleStage.TEXTURE_ATLAS_BUILD

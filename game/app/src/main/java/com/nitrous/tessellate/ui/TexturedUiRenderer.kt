@@ -337,10 +337,14 @@ class TexturedUiRenderer(
         computeLayout(engine.currentSceneMode)
     }
 
+    @Volatile
+    private var guiReplayInvalidationPending: Boolean = false
+
     fun reloadUiLayout(bypassUserOverrides: Boolean = false) {
         uiLayout = UiLayoutLoader.load(context, bypassUserOverrides = bypassUserOverrides)
         bitmapFontRenderer.bypassUserOverrides = bypassUserOverrides
         bitmapFontRenderer.reloadFont()
+        guiReplayInvalidationPending = true
     }
 
     fun initGl() {
@@ -907,6 +911,19 @@ class TexturedUiRenderer(
         runtime.backend.setDepthTest(false)
         runtime.backend.setCullFace(false)
         runtime.backend.setBlending(true)
+
+        if (guiReplayInvalidationPending) {
+            guiReplayInvalidationPending = false
+            uiBatchRenderer.invalidateGuiReplay()
+            lastGuiAppState = null
+        }
+        if (bitmapFontRenderer.consumePendingGlReload() ||
+            (bitmapFontRenderer.fontTextureHandle == 0 && !bitmapFontRenderer.hasGlReloadFailed)
+        ) {
+            bitmapFontRenderer.initGl()
+            uiBatchRenderer.invalidateGuiReplay()
+            lastGuiAppState = null
+        }
 
         uiBatchRenderer.begin(orthoMatrix)
         shader.bind()
@@ -2336,7 +2353,10 @@ class TexturedUiRenderer(
                     cadence = HudRefreshCadence.FRAME_UI_HZ
                 )
             )
-            // Bare / compound tick & mesh summary (no rigid key:value formatting)
+            // F3 field key:
+            //   TPS = simulation ticks/sec (target 20)
+            //   T   = totalSimulationTicks executed since world start/reset
+            //   M   = mesher queuedCount / inFlightCount (dirty jobs waiting / jobs active or awaiting GL upload)
             hudLeftBase.add(
                 HudLine(
                     id = "tm_compound",
@@ -2372,6 +2392,11 @@ class TexturedUiRenderer(
                     colorArgb = if (hit != null) 0xFFFFDC50.toInt() else 0xFFA0AABE.toInt()
                 )
             )
+            // F3 field key:
+            //   Ch = loaded 16x16x16 chunk cubes in memory across all 40 vertical layers (cy -8..31), incl. empty air
+            //   E  = active non-removed entities in loaded chunks
+            //   L  = pending Lazyprop voxel light propagation nodes in LightEngine queue
+            //   activePath = EAGER (<=1.5ms/tick) or LAZYPROP (fallback after 3 consecutive ticks >1.5ms)
             hudRightBase.add(
                 HudLine(
                     id = "chunks_entities",
@@ -2379,6 +2404,7 @@ class TexturedUiRenderer(
                     column = HudColumn.RIGHT
                 )
             )
+            // V = active audio voices / configured budget; ATC = audibility culling (on/off)
             hudRightBase.add(
                 HudLine(
                     id = "audio_summary",
@@ -2386,6 +2412,7 @@ class TexturedUiRenderer(
                     column = HudColumn.RIGHT
                 )
             )
+            // UI / GUI = decoupled HUD and menu/screen refresh rate caps in Hz (max = uncapped)
             hudRightBase.add(
                 HudLine(
                     id = "ui_gui_hz",
@@ -2397,6 +2424,7 @@ class TexturedUiRenderer(
                 )
             )
             if (showRamUsage) {
+                // Pool = NativeBufferPool inFlight/capacity; FB = JVM heap fallback allocation count
                 hudRightBase.add(
                     HudLine(
                         id = "native_pool",
@@ -2804,6 +2832,7 @@ class TexturedUiRenderer(
         hudTextureHandle = 0
         hudTextureAllocated = false
         lastGuiAppState = null
+        guiReplayInvalidationPending = false
         modIconTextureHandles.clear()
         modIconFailedIds.clear()
     }

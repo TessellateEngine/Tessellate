@@ -291,12 +291,20 @@ class CloudMapTexture(
         for (blob in builtBlobs) {
             grouped.getOrPut(blob.shapeSignature) { ArrayList() }.add(blob)
         }
+        val finalBlobs = ArrayList<CloudBlob>(builtBlobs.size)
         val builtBatches = ArrayList<CloudShapeBatch>(grouped.size)
         for ((sig, list) in grouped) {
+            // Share one greedy-merged geometry template across every blob with the same shape signature
+            val sharedGeometry = CloudBlobMergedGeometry.build(list[0].widthCells, list[0].depthCells, list[0].localCellsXZ)
+            for (i in 0 until list.size) {
+                val updated = list[i].copy(mergedGeometry = sharedGeometry)
+                list[i] = updated
+                finalBlobs.add(updated)
+            }
             builtBatches.add(CloudShapeBatch(shapeSignature = sig, blobs = list))
         }
 
-        blobs = builtBlobs
+        blobs = finalBlobs
         shapeBatches = builtBatches
     }
 
@@ -345,6 +353,224 @@ class CloudMapTexture(
 }
 
 /**
+ * Precomputed greedy-merged local-space mesh for a [CloudBlob].
+ *
+ * Contiguous horizontal cells are merged into maximal rectangles for top/bottom faces, and
+ * perimeter vertical faces are emitted ONLY on exposed exterior edges and greedy-merged along
+ * contiguous spans. A solid `w x d` rectangle emits exactly **6 quads / 12 tris** in FANCY mode
+ * (instead of `w * d * 12`) and **1 quad / 2 tris** in FLAT mode (instead of `w * d * 2`).
+ */
+class CloudBlobMergedGeometry(
+    /** Packed `(x0, z0, x1, z1)` rects in local cell coordinates (`4` floats per flat quad). */
+    val flatRects: FloatArray,
+    /**
+     * Packed `(ax, ayFlag, az, bx, byFlag, bz, cx, cyFlag, cz, dx, dyFlag, dz, shade)` quads
+     * (`13` floats per fancy quad). `yFlag == 0f` maps to `relBottomY`, `1f` maps to `relTopY`.
+     */
+    val fancyQuads: FloatArray
+) {
+    val flatQuadCount: Int get() = flatRects.size / 4
+    val flatTriangleCount: Int get() = flatQuadCount * 2
+    val fancyQuadCount: Int get() = fancyQuads.size / 13
+    val fancyTriangleCount: Int get() = fancyQuadCount * 2
+
+    companion object {
+        val EMPTY = CloudBlobMergedGeometry(FloatArray(0), FloatArray(0))
+
+        private const val SHADE_TOP = 1.0f
+        private const val SHADE_BOTTOM = 0.72f
+        private const val SHADE_NORTH = 0.86f
+        private const val SHADE_SOUTH = 0.86f
+        private const val SHADE_WEST = 0.80f
+        private const val SHADE_EAST = 0.90f
+
+        fun build(widthCells: Int, depthCells: Int, localCellsXZ: IntArray): CloudBlobMergedGeometry {
+            if (widthCells <= 0 || depthCells <= 0 || localCellsXZ.isEmpty()) return EMPTY
+            val grid = BooleanArray(widthCells * depthCells)
+            var i = 0
+            while (i + 1 < localCellsXZ.size) {
+                val rx = localCellsXZ[i]
+                val rz = localCellsXZ[i + 1]
+                if (rx in 0 until widthCells && rz in 0 until depthCells) {
+                    grid[rz * widthCells + rx] = true
+                }
+                i += 2
+            }
+
+            // 1. Greedy 2D rectangle merge for Top (+Y) / Bottom (-Y) / Flat quads
+            val consumed = BooleanArray(widthCells * depthCells)
+            val flatList = ArrayList<Float>(16)
+            for (z in 0 until depthCells) {
+                val rowOff = z * widthCells
+                var x = 0
+                while (x < widthCells) {
+                    val idx = rowOff + x
+                    if (!grid[idx] || consumed[idx]) {
+                        x++
+                        continue
+                    }
+                    var w = 1
+                    while (x + w < widthCells) {
+                        val ni = rowOff + x + w
+                        if (!grid[ni] || consumed[ni]) break
+                        w++
+                    }
+                    var d = 1
+                    outer@ while (z + d < depthCells) {
+                        val nextRow = (z + d) * widthCells
+                        for (dx in 0 until w) {
+                            val ni = nextRow + x + dx
+                            if (!grid[ni] || consumed[ni]) break@outer
+                        }
+                        d++
+                    }
+                    for (dz in 0 until d) {
+                        val rOff = (z + dz) * widthCells
+                        for (dx in 0 until w) {
+                            consumed[rOff + x + dx] = true
+                        }
+                    }
+                    flatList.add(x.toFloat())
+                    flatList.add(z.toFloat())
+                    flatList.add((x + w).toFloat())
+                    flatList.add((z + d).toFloat())
+                    x += w
+                }
+            }
+
+            val flatArr = FloatArray(flatList.size) { flatList[it] }
+            val fancyList = ArrayList<Float>((flatArr.size / 4) * 2 * 13 + 64)
+
+            // Emit Top (+Y) and Bottom (-Y) from greedy merged rects
+            var r = 0
+            while (r + 3 < flatArr.size) {
+                val x0 = flatArr[r]
+                val z0 = flatArr[r + 1]
+                val x1 = flatArr[r + 2]
+                val z1 = flatArr[r + 3]
+                // Top (+Y)
+                appendQuad(fancyList, x0, 1f, z0, x1, 1f, z0, x1, 1f, z1, x0, 1f, z1, SHADE_TOP)
+                // Bottom (-Y)
+                appendQuad(fancyList, x0, 0f, z1, x1, 0f, z1, x1, 0f, z0, x0, 0f, z0, SHADE_BOTTOM)
+                r += 4
+            }
+
+            // 2. Exposed perimeter side faces, greedy-merged along contiguous spans
+            for (z in 0 until depthCells) {
+                val rowOff = z * widthCells
+                // North (-Z): edge at z where cell (x, z - 1) is empty
+                var x = 0
+                while (x < widthCells) {
+                    val exposed = grid[rowOff + x] && (z == 0 || !grid[(z - 1) * widthCells + x])
+                    if (!exposed) {
+                        x++
+                        continue
+                    }
+                    var run = 1
+                    while (x + run < widthCells) {
+                        val nx = x + run
+                        val nextExposed = grid[rowOff + nx] && (z == 0 || !grid[(z - 1) * widthCells + nx])
+                        if (!nextExposed) break
+                        run++
+                    }
+                    val x0 = x.toFloat()
+                    val x1 = (x + run).toFloat()
+                    val zf = z.toFloat()
+                    appendQuad(fancyList, x0, 0f, zf, x1, 0f, zf, x1, 1f, zf, x0, 1f, zf, SHADE_NORTH)
+                    x += run
+                }
+
+                // South (+Z): edge at z + 1 where cell (x, z + 1) is empty
+                x = 0
+                while (x < widthCells) {
+                    val exposed = grid[rowOff + x] && (z == depthCells - 1 || !grid[(z + 1) * widthCells + x])
+                    if (!exposed) {
+                        x++
+                        continue
+                    }
+                    var run = 1
+                    while (x + run < widthCells) {
+                        val nx = x + run
+                        val nextExposed = grid[rowOff + nx] && (z == depthCells - 1 || !grid[(z + 1) * widthCells + nx])
+                        if (!nextExposed) break
+                        run++
+                    }
+                    val x0 = x.toFloat()
+                    val x1 = (x + run).toFloat()
+                    val zf = (z + 1).toFloat()
+                    appendQuad(fancyList, x1, 0f, zf, x0, 0f, zf, x0, 1f, zf, x1, 1f, zf, SHADE_SOUTH)
+                    x += run
+                }
+            }
+
+            for (x in 0 until widthCells) {
+                // West (-X): edge at x where cell (x - 1, z) is empty
+                var z = 0
+                while (z < depthCells) {
+                    val exposed = grid[z * widthCells + x] && (x == 0 || !grid[z * widthCells + (x - 1)])
+                    if (!exposed) {
+                        z++
+                        continue
+                    }
+                    var run = 1
+                    while (z + run < depthCells) {
+                        val nz = z + run
+                        val nextExposed = grid[nz * widthCells + x] && (x == 0 || !grid[nz * widthCells + (x - 1)])
+                        if (!nextExposed) break
+                        run++
+                    }
+                    val xf = x.toFloat()
+                    val z0 = z.toFloat()
+                    val z1 = (z + run).toFloat()
+                    appendQuad(fancyList, xf, 0f, z1, xf, 0f, z0, xf, 1f, z0, xf, 1f, z1, SHADE_WEST)
+                    z += run
+                }
+
+                // East (+X): edge at x + 1 where cell (x + 1, z) is empty
+                z = 0
+                while (z < depthCells) {
+                    val exposed = grid[z * widthCells + x] && (x == widthCells - 1 || !grid[z * widthCells + (x + 1)])
+                    if (!exposed) {
+                        z++
+                        continue
+                    }
+                    var run = 1
+                    while (z + run < depthCells) {
+                        val nz = z + run
+                        val nextExposed = grid[nz * widthCells + x] && (x == widthCells - 1 || !grid[nz * widthCells + (x + 1)])
+                        if (!nextExposed) break
+                        run++
+                    }
+                    val xf = (x + 1).toFloat()
+                    val z0 = z.toFloat()
+                    val z1 = (z + run).toFloat()
+                    appendQuad(fancyList, xf, 0f, z0, xf, 0f, z1, xf, 1f, z1, xf, 1f, z0, SHADE_EAST)
+                    z += run
+                }
+            }
+
+            val fancyArr = FloatArray(fancyList.size) { fancyList[it] }
+            return CloudBlobMergedGeometry(flatRects = flatArr, fancyQuads = fancyArr)
+        }
+
+        private fun appendQuad(
+            out: MutableList<Float>,
+            ax: Float, ayFlag: Float, az: Float,
+            bx: Float, byFlag: Float, bz: Float,
+            cx: Float, cyFlag: Float, cz: Float,
+            dx: Float, dyFlag: Float, dz: Float,
+            shade: Float
+        ) {
+            out.add(ax); out.add(ayFlag); out.add(az)
+            out.add(bx); out.add(byFlag); out.add(bz)
+            out.add(cx); out.add(cyFlag); out.add(cz)
+            out.add(dx); out.add(dyFlag); out.add(dz)
+            out.add(shade)
+        }
+    }
+}
+
+/**
  * Contiguous shape extracted from the cloud map texture.
  */
 data class CloudBlob(
@@ -355,7 +581,8 @@ data class CloudBlob(
     val depthCells: Int,
     val cellCount: Int,
     val shapeSignature: Long,
-    val localCellsXZ: IntArray
+    val localCellsXZ: IntArray,
+    val mergedGeometry: CloudBlobMergedGeometry = CloudBlobMergedGeometry.build(widthCells, depthCells, localCellsXZ)
 )
 
 /**
@@ -378,7 +605,10 @@ data class CloudFrameStats(
     val cellsRendered: Int,
     val driftOffsetX: Double,
     val driftOffsetZ: Double,
-    val tier: CloudRenderTier
+    val tier: CloudRenderTier,
+    val mergedQuadsRendered: Int = 0,
+    val trianglesRendered: Int = 0,
+    val unmergedEquivalentTriangles: Int = 0
 )
 
 /**
@@ -480,13 +710,12 @@ class CloudSystem(
     }
 
     private fun uploadCloudMapTexture() {
-        val buf = ByteBuffer.allocateDirect(cloudMap.texels.size).order(ByteOrder.nativeOrder())
-        buf.put(cloudMap.texels).position(0)
         backend.bindTexture(GlConstants.GL_TEXTURE_2D, mapTextureId)
         backend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_MIN_FILTER, GlConstants.GL_NEAREST)
         backend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_MAG_FILTER, GlConstants.GL_NEAREST)
         backend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_S, GlConstants.GL_REPEAT)
         backend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_T, GlConstants.GL_REPEAT)
+        // Cloud geometry is synthesized directly from cloudMap.shapeBatches on CPU; allocate GPU texture storage only.
         backend.uploadTexture2D(
             GlConstants.GL_TEXTURE_2D,
             0,
@@ -499,7 +728,6 @@ class CloudSystem(
             null
         )
         backend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
-        // Release buf immediately; authoritative pattern lives in cloudMap.texels
     }
 
     /**
@@ -575,7 +803,12 @@ class CloudSystem(
         var renderedBlobs = 0
         var batchesSubmitted = 0
         var cellsRendered = 0
+        var mergedQuadsRendered = 0
+        var trianglesRendered = 0
+        var unmergedEquivalentTriangles = 0
         var floatWritePos = 0
+        val floatsPerQuad = 6 * FLOATS_PER_VERTEX
+        val thickness = relTopY - relBottomY
 
         val batches = cloudMap.shapeBatches
         for (bi in 0 until batches.size) {
@@ -614,23 +847,50 @@ class CloudSystem(
                     continue
                 }
 
-                val coords = blob.localCellsXZ
-                val floatsPerCell = if (isFancy) FANCY_FLOATS_PER_CELL else FLAT_FLOATS_PER_CELL
-                var c = 0
-                while (c < coords.size) {
-                    if (floatWritePos + floatsPerCell > vertexCapacityFloats) break
-                    val x0 = relMinX + coords[c] * cell
-                    val z0 = relMinZ + coords[c + 1] * cell
-                    val x1 = x0 + cell
-                    val z1 = z0 + cell
-                    floatWritePos = if (isFancy) {
-                        emitFancyPrism(vertexScratch, floatWritePos, x0, relBottomY, z0, x1, relTopY, z1, alpha)
-                    } else {
-                        emitFlatQuad(vertexScratch, floatWritePos, x0, relBottomY, z0, x1, z1, alpha)
+                val merged = blob.mergedGeometry
+                if (isFancy) {
+                    val quads = merged.fancyQuads
+                    val neededFloats = merged.fancyQuadCount * floatsPerQuad
+                    if (floatWritePos + neededFloats > vertexCapacityFloats) continue
+                    var q = 0
+                    while (q + 12 < quads.size) {
+                        val ax = relMinX + quads[q] * cell
+                        val ay = relBottomY + quads[q + 1] * thickness
+                        val az = relMinZ + quads[q + 2] * cell
+                        val bx = relMinX + quads[q + 3] * cell
+                        val by = relBottomY + quads[q + 4] * thickness
+                        val bz = relMinZ + quads[q + 5] * cell
+                        val cx = relMinX + quads[q + 6] * cell
+                        val cy = relBottomY + quads[q + 7] * thickness
+                        val cz = relMinZ + quads[q + 8] * cell
+                        val dx = relMinX + quads[q + 9] * cell
+                        val dy = relBottomY + quads[q + 10] * thickness
+                        val dz = relMinZ + quads[q + 11] * cell
+                        val shade = quads[q + 12]
+                        floatWritePos = putQuad(vertexScratch, floatWritePos, ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, shade, alpha)
+                        mergedQuadsRendered++
+                        trianglesRendered += 2
+                        q += 13
                     }
-                    cellsRendered++
-                    c += 2
+                    unmergedEquivalentTriangles += blob.cellCount * 12
+                } else {
+                    val rects = merged.flatRects
+                    val neededFloats = merged.flatQuadCount * floatsPerQuad
+                    if (floatWritePos + neededFloats > vertexCapacityFloats) continue
+                    var q = 0
+                    while (q + 3 < rects.size) {
+                        val x0 = relMinX + rects[q] * cell
+                        val z0 = relMinZ + rects[q + 1] * cell
+                        val x1 = relMinX + rects[q + 2] * cell
+                        val z1 = relMinZ + rects[q + 3] * cell
+                        floatWritePos = emitFlatQuad(vertexScratch, floatWritePos, x0, relBottomY, z0, x1, z1, alpha)
+                        mergedQuadsRendered++
+                        trianglesRendered += 2
+                        q += 4
+                    }
+                    unmergedEquivalentTriangles += blob.cellCount * 2
                 }
+                cellsRendered += blob.cellCount
                 renderedBlobs++
                 batchHadVisible = true
             }
@@ -680,7 +940,10 @@ class CloudSystem(
             cellsRendered = cellsRendered,
             driftOffsetX = driftX,
             driftOffsetZ = driftZ,
-            tier = cfg.tier
+            tier = cfg.tier,
+            mergedQuadsRendered = mergedQuadsRendered,
+            trianglesRendered = trianglesRendered,
+            unmergedEquivalentTriangles = unmergedEquivalentTriangles
         )
         lastFrameStats = stats
         return stats

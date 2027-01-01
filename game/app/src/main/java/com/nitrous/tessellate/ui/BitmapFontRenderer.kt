@@ -72,7 +72,8 @@ class BitmapFontRenderer(
 
     private val pageTextureHandles = mutableListOf<Int>()
     private val loadedPageBitmaps = mutableListOf<Bitmap>()
-    private val glyphMap = mutableMapOf<Int, FontGlyphMetrics>()
+    @Volatile
+    private var glyphMap: Map<Int, FontGlyphMetrics> = emptyMap()
 
     private var activeConfig: BitmapFontConfig = defaultFontConfig()
     private var isFontDataLoaded: Boolean = false
@@ -93,53 +94,89 @@ class BitmapFontRenderer(
         }
     }
 
+    private val fontLock = Any()
+
+    @Volatile
+    private var glOwnerThread: Thread? = null
+
+    @Volatile
+    var pendingGlReload: Boolean = false
+        private set
+
+    @Volatile
+    var hasGlReloadFailed: Boolean = false
+        private set
+
+    fun consumePendingGlReload(): Boolean {
+        if (!pendingGlReload) return false
+        pendingGlReload = false
+        return true
+    }
+
     fun initGl() {
+        glOwnerThread = Thread.currentThread()
+        pendingGlReload = false
+        hasGlReloadFailed = false
         release()
-        loadFontMetadataAndBitmaps(keepBitmaps = true)
+        synchronized(fontLock) {
+            loadFontMetadataAndBitmaps(keepBitmaps = true)
 
-        if (loadedPageBitmaps.isEmpty()) {
-            val fallbackBmp = createFontAtlasBitmap()
-            loadedPageBitmaps.add(fallbackBmp)
-        }
+            if (loadedPageBitmaps.isEmpty()) {
+                val fallbackBmp = createFontAtlasBitmap()
+                loadedPageBitmaps.add(fallbackBmp)
+            }
 
-        for (bmp in loadedPageBitmaps) {
-            val handle = graphicsBackend.createTexture()
-            graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
-            graphicsBackend.setTextureParameteri(
-                GlConstants.GL_TEXTURE_2D,
-                GlConstants.GL_TEXTURE_MIN_FILTER,
-                GlConstants.GL_NEAREST
-            )
-            graphicsBackend.setTextureParameteri(
-                GlConstants.GL_TEXTURE_2D,
-                GlConstants.GL_TEXTURE_MAG_FILTER,
-                GlConstants.GL_NEAREST
-            )
-            graphicsBackend.setTextureParameteri(
-                GlConstants.GL_TEXTURE_2D,
-                GlConstants.GL_TEXTURE_WRAP_S,
-                GlConstants.GL_CLAMP_TO_EDGE
-            )
-            graphicsBackend.setTextureParameteri(
-                GlConstants.GL_TEXTURE_2D,
-                GlConstants.GL_TEXTURE_WRAP_T,
-                GlConstants.GL_CLAMP_TO_EDGE
-            )
-            BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bmp)
-            pageTextureHandles.add(handle)
-            bmp.recycle()
+            for (bmp in loadedPageBitmaps) {
+                val handle = graphicsBackend.createTexture()
+                if (handle == 0) {
+                    Log.e(TAG, "Failed to allocate OpenGL bitmap font texture handle")
+                    bmp.recycle()
+                    continue
+                }
+                graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, handle)
+                graphicsBackend.setTextureParameteri(
+                    GlConstants.GL_TEXTURE_2D,
+                    GlConstants.GL_TEXTURE_MIN_FILTER,
+                    GlConstants.GL_NEAREST
+                )
+                graphicsBackend.setTextureParameteri(
+                    GlConstants.GL_TEXTURE_2D,
+                    GlConstants.GL_TEXTURE_MAG_FILTER,
+                    GlConstants.GL_NEAREST
+                )
+                graphicsBackend.setTextureParameteri(
+                    GlConstants.GL_TEXTURE_2D,
+                    GlConstants.GL_TEXTURE_WRAP_S,
+                    GlConstants.GL_CLAMP_TO_EDGE
+                )
+                graphicsBackend.setTextureParameteri(
+                    GlConstants.GL_TEXTURE_2D,
+                    GlConstants.GL_TEXTURE_WRAP_T,
+                    GlConstants.GL_CLAMP_TO_EDGE
+                )
+                BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bmp)
+                pageTextureHandles.add(handle)
+                bmp.recycle()
+            }
+            graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
+            loadedPageBitmaps.clear()
+            fontTextureHandle = pageTextureHandles.firstOrNull() ?: 0
+            hasGlReloadFailed = (fontTextureHandle == 0)
         }
-        graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
-        loadedPageBitmaps.clear()
-        fontTextureHandle = pageTextureHandles.firstOrNull() ?: 0
         textLayoutCache?.invalidateOnAtlasChange()
     }
 
-    fun reloadFont() {
-        if (pageTextureHandles.isNotEmpty()) {
+    fun reloadFont(onGlThread: Boolean = (glOwnerThread != null && Thread.currentThread() === glOwnerThread)) {
+        if (pageTextureHandles.isNotEmpty() && onGlThread) {
             initGl()
         } else {
-            loadFontMetadataAndBitmaps(keepBitmaps = false)
+            synchronized(fontLock) {
+                loadFontMetadataAndBitmaps(keepBitmaps = false)
+            }
+            if (pageTextureHandles.isNotEmpty() || glOwnerThread != null) {
+                pendingGlReload = true
+            }
+            textLayoutCache?.invalidateOnAtlasChange()
         }
     }
 
@@ -151,7 +188,7 @@ class BitmapFontRenderer(
 
     private fun loadFontMetadataAndBitmaps(keepBitmaps: Boolean) {
         recyclePendingBitmaps()
-        glyphMap.clear()
+        val nextGlyphs = HashMap<Int, FontGlyphMetrics>(128)
         textLayoutCache?.invalidateOnFontChange()
 
         val skipOverrides = bypassUserOverrides
@@ -170,7 +207,7 @@ class BitmapFontRenderer(
                 continue
             }
 
-            indexPageGlyphs(pageIndex, page, pageBitmap, config)
+            indexPageGlyphs(pageIndex, page, pageBitmap, config, nextGlyphs)
 
             if (keepBitmaps) {
                 loadedPageBitmaps.add(pageBitmap)
@@ -179,11 +216,11 @@ class BitmapFontRenderer(
             }
         }
 
-        if (glyphMap.isEmpty()) {
+        if (nextGlyphs.isEmpty()) {
             val fallbackBmp = createFontAtlasBitmap()
             val fallbackConfig = defaultFontConfig()
             activeConfig = fallbackConfig
-            indexPageGlyphs(0, fallbackConfig.pages.first(), fallbackBmp, fallbackConfig)
+            indexPageGlyphs(0, fallbackConfig.pages.first(), fallbackBmp, fallbackConfig, nextGlyphs)
             if (keepBitmaps) {
                 loadedPageBitmaps.add(fallbackBmp)
             } else {
@@ -191,6 +228,7 @@ class BitmapFontRenderer(
             }
         }
 
+        glyphMap = nextGlyphs
         isFontDataLoaded = true
     }
 
@@ -198,7 +236,8 @@ class BitmapFontRenderer(
         pageIndex: Int,
         page: BitmapFontPageConfig,
         bmp: Bitmap,
-        config: BitmapFontConfig
+        config: BitmapFontConfig,
+        targetMap: MutableMap<Int, FontGlyphMetrics>
     ) {
         val cols = page.cols.coerceAtLeast(1)
         val rows = page.rows.coerceAtLeast(1)
@@ -258,7 +297,7 @@ class BitmapFontRenderer(
                     }
 
                     val v2 = (cellTopPx + cellPxH * defaultVFrac) / bmpH.toFloat()
-                    glyphMap[cp] = FontGlyphMetrics(
+                    targetMap[cp] = FontGlyphMetrics(
                         pageIndex = pageIndex,
                         u1 = u1,
                         v1 = v1,
@@ -633,6 +672,9 @@ class BitmapFontRenderer(
         recyclePendingBitmaps()
         pageTextureHandles.clear()
         fontTextureHandle = 0
+        glOwnerThread = null
+        pendingGlReload = false
+        hasGlReloadFailed = false
     }
 
     fun release() {

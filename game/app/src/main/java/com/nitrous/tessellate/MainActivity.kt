@@ -401,6 +401,46 @@ class MainActivity : ComponentActivity() {
         handleWatchdogAction(issue, RecoveryAction.REPLACE_WITH_REPAIRED)
     }
 
+    @Volatile
+    private var isRecoveryWorkerRunning: Boolean = false
+
+    @Volatile
+    internal var forceAsyncRecoveryForTest: Boolean = false
+
+    private fun runRecoveryTask(taskName: String, work: () -> Unit) {
+        if (isRecoveryWorkerRunning) {
+            android.util.Log.w(
+                "Tessellate.MainActivity",
+                "Ignoring duplicate recovery action '$taskName': recovery worker already active"
+            )
+            return
+        }
+        val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+        val shouldRunAsync = !isRobolectric || forceAsyncRecoveryForTest || isHeavyStartupRunning
+        if (!shouldRunAsync) {
+            isRecoveryWorkerRunning = true
+            try {
+                work()
+            } finally {
+                isRecoveryWorkerRunning = false
+            }
+            return
+        }
+        isRecoveryWorkerRunning = true
+        Thread({
+            try {
+                work()
+            } catch (t: Throwable) {
+                android.util.Log.e("Tessellate.MainActivity", "Recovery task '$taskName' failed", t)
+            } finally {
+                isRecoveryWorkerRunning = false
+            }
+        }, "Tessellate-RecoveryWorker-$taskName").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     private fun handleWatchdogAction(issue: WatchdogIssue, action: RecoveryAction) {
         when (action) {
             RecoveryAction.CLOSE_APP -> {
@@ -415,30 +455,48 @@ class MainActivity : ComponentActivity() {
             else -> Unit
         }
 
-        when (val result = startupWatchdog.executeAction(issue, action)) {
-            is RecoveryActionResult.ShowIssue -> {
-                watchdogOverlay.show(result.nextIssue)
-            }
-            RecoveryActionResult.Recovered -> {
-                watchdogOverlay.hide()
-                val engine = surfaceView?.engine
-                if (engine != null && !engine.isStartupInitialized) {
-                    startupWatchdog.runProtectedEngineStartup(engine.activeSafeModeConfig)
+        runRecoveryTask(action.name) {
+            val result = startupWatchdog.executeAction(issue, action)
+            when (result) {
+                is RecoveryActionResult.ShowIssue -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            watchdogOverlay.show(result.nextIssue)
+                            refreshBackCallbackEnabled()
+                        }
+                    }
                 }
-                engine?.activeSafeModeConfig?.let { watchdogOverlay.updateSafeModeBanner(it) }
-                surfaceView?.requestRender()
+                RecoveryActionResult.Recovered -> {
+                    val engine = surfaceView?.engine
+                    if (engine != null && !engine.isStartupInitialized) {
+                        startupWatchdog.runProtectedEngineStartup(engine.activeSafeModeConfig)
+                    }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            watchdogOverlay.hide()
+                            engine?.activeSafeModeConfig?.let { watchdogOverlay.updateSafeModeBanner(it) }
+                            surfaceView?.requestRender()
+                            refreshBackCallbackEnabled()
+                        }
+                    }
+                }
             }
         }
-        refreshBackCallbackEnabled()
     }
 
     private fun handleRestartNormallyFromSafeMode() {
-        val ok = startupWatchdog.restartNormally()
-        if (ok) {
-            surfaceView?.engine?.activeSafeModeConfig?.let { watchdogOverlay.updateSafeModeBanner(it) }
-            surfaceView?.requestRender()
+        runRecoveryTask("RESTART_NORMAL") {
+            val ok = startupWatchdog.restartNormally()
+            if (ok) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        surfaceView?.engine?.activeSafeModeConfig?.let { watchdogOverlay.updateSafeModeBanner(it) }
+                        surfaceView?.requestRender()
+                        refreshBackCallbackEnabled()
+                    }
+                }
+            }
         }
-        refreshBackCallbackEnabled()
     }
 
     private fun closeAppFromWatchdog() {

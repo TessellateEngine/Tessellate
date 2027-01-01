@@ -146,9 +146,12 @@ class WorldRenderer(
     private val meshUpdateLock = Any()
     private val chunkMeshMap = LinkedHashMap<ChunkPos, ChunkMesh>()
     private val chunkMeshes = mutableListOf<ChunkMesh>()
+    private val nonEmptyChunkMeshes = ArrayList<ChunkMesh>(128)
+    private var nonEmptyListDirty: Boolean = true
     private val visibleChunkMeshes = mutableListOf<ChunkMesh>()
     private val renderVisibleScratch = mutableListOf<ChunkMesh>()
     private val pendingReleaseMeshes = mutableListOf<ChunkMesh>()
+    private val pendingReleaseScratch = ArrayList<ChunkMesh>(32)
     private val dirtyQueueScratch = mutableListOf<ChunkMesh>()
     private var syncedWorldRef: World? = null
     private var syncedTopologyVersion: Long = -1L
@@ -219,6 +222,23 @@ class WorldRenderer(
     val loadedMeshCount: Int
         get() = synchronized(meshSwapLock) { chunkMeshes.size }
 
+    val nonEmptyMeshCount: Int
+        get() = synchronized(meshSwapLock) {
+            if (nonEmptyListDirty) rebuildNonEmptyListLocked()
+            nonEmptyChunkMeshes.size
+        }
+
+    private fun rebuildNonEmptyListLocked() {
+        nonEmptyChunkMeshes.clear()
+        for (i in 0 until chunkMeshes.size) {
+            val m = chunkMeshes[i]
+            if (!m.chunk.isEmpty || (m.rebuildCount > 0 && m.indexCount > 0)) {
+                nonEmptyChunkMeshes.add(m)
+            }
+        }
+        nonEmptyListDirty = false
+    }
+
     /**
      * Thread-safe deferred request to flush and rebuild chunk GPU buffers at the next safe
      * GL-thread frame boundary, without destroying resources currently in use mid-draw.
@@ -276,6 +296,8 @@ class WorldRenderer(
             pendingReleaseMeshes.addAll(chunkMeshes)
             chunkMeshMap.clear()
             chunkMeshes.clear()
+            nonEmptyChunkMeshes.clear()
+            nonEmptyListDirty = true
             visibleChunkMeshes.clear()
             syncedWorldRef = null
             syncedTopologyVersion = -1L
@@ -342,6 +364,7 @@ class WorldRenderer(
             if (changed) {
                 chunkMeshes.clear()
                 chunkMeshes.addAll(chunkMeshMap.values)
+                nonEmptyListDirty = true
             }
             syncedWorldRef = currentWorld
             syncedTopologyVersion = currentVersion
@@ -489,17 +512,20 @@ class WorldRenderer(
     ) {
         if (uploadToGpu) {
             processPendingGpuFlushIfSafe(texturePipeline, isGlThread = true)
-            val toRelease: List<ChunkMesh>? = synchronized(meshSwapLock) {
+            var releaseCount = 0
+            synchronized(meshSwapLock) {
                 if (pendingReleaseMeshes.isNotEmpty()) {
-                    ArrayList(pendingReleaseMeshes).also { pendingReleaseMeshes.clear() }
-                } else {
-                    null
+                    pendingReleaseScratch.clear()
+                    pendingReleaseScratch.addAll(pendingReleaseMeshes)
+                    pendingReleaseMeshes.clear()
+                    releaseCount = pendingReleaseScratch.size
                 }
             }
-            if (toRelease != null) {
-                for (i in 0 until toRelease.size) {
-                    toRelease[i].release()
+            if (releaseCount > 0) {
+                for (i in 0 until releaseCount) {
+                    pendingReleaseScratch[i].release()
                 }
+                pendingReleaseScratch.clear()
             }
         }
 
@@ -663,8 +689,9 @@ class WorldRenderer(
             var rendered = 0
             var culled = 0
             synchronized(meshSwapLock) {
-                for (i in 0 until chunkMeshes.size) {
-                    val m = chunkMeshes[i]
+                rebuildNonEmptyListLocked()
+                for (i in 0 until nonEmptyChunkMeshes.size) {
+                    val m = nonEmptyChunkMeshes[i]
                     rendered += m.generatedFacesCount
                     culled += m.culledFacesCount
                 }
@@ -730,13 +757,18 @@ class WorldRenderer(
         synchronized(meshSwapLock) {
             outList.clear()
             totalChunks = chunkMeshes.size
-            for (i in 0 until totalChunks) {
-                val mesh = chunkMeshes[i]
+            if (nonEmptyListDirty) {
+                rebuildNonEmptyListLocked()
+            }
+            val candidateCount = nonEmptyChunkMeshes.size
+            emptySkipped = (totalChunks - candidateCount).coerceAtLeast(0)
+            for (i in 0 until candidateCount) {
+                val mesh = nonEmptyChunkMeshes[i]
                 // Skip chunks still gated by eager worldgen lighting or atomic structoid commits (TDD-035c)
                 if (!mesh.chunk.isGenerationCompleteAndVisible) {
                     continue
                 }
-                // Skip completely empty or cleanly rebuilt zero-index chunks before frustum tests
+                // Skip cleanly rebuilt zero-index chunks before frustum tests
                 if (mesh.chunk.isEmpty || (mesh.rebuildCount > 0 && mesh.indexCount <= 0)) {
                     emptySkipped++
                     continue

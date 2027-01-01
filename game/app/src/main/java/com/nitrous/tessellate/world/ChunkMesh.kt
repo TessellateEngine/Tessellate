@@ -26,6 +26,9 @@ class ChunkMesh(
     val chunk: Chunk,
     var graphicsBackend: GraphicsBackend = GlesGraphicsBackend()
 ) : PrebuiltChunkMesh {
+    /** Bounded recycler receiving detached CPU arrays after synchronous GPU upload or release. */
+    var arrayRecycler: ChunkMeshArrayRecycler = ChunkMeshArrayRecycler.shared
+
     /** World-space bounding box of this 16x16x16 chunk for frustum culling. */
     val worldBounds: AABB = AABB(
         minX = chunk.chunkX.toDouble() * Chunk.SIZE,
@@ -548,20 +551,33 @@ class ChunkMesh(
     }
 
     private fun trimCpuArrays() {
+        val recycler = arrayRecycler
+        val ov = rawOpaqueVertices
+        val oi = rawOpaqueIndices
         rawOpaqueVertices = ChunkGeometryBuilder.EMPTY_FLOAT_ARRAY
         rawOpaqueIndices = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY
         opaqueVertexFloatLength = 0
         opaqueIndexArrayLength = 0
+        if (ov.isNotEmpty()) recycler.returnFloatArray(ov)
+        if (oi.isNotEmpty()) recycler.returnShortArray(oi)
 
+        val cv = rawCutoutVertices
+        val ci = rawCutoutIndices
         rawCutoutVertices = ChunkGeometryBuilder.EMPTY_FLOAT_ARRAY
         rawCutoutIndices = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY
         cutoutVertexFloatLength = 0
         cutoutIndexArrayLength = 0
+        if (cv.isNotEmpty()) recycler.returnFloatArray(cv)
+        if (ci.isNotEmpty()) recycler.returnShortArray(ci)
 
+        val tv = rawTransparentVertices
+        val ti = rawTransparentIndices
         rawTransparentVertices = ChunkGeometryBuilder.EMPTY_FLOAT_ARRAY
         rawTransparentIndices = ChunkGeometryBuilder.EMPTY_SHORT_ARRAY
         transparentVertexFloatLength = 0
         transparentIndexArrayLength = 0
+        if (tv.isNotEmpty()) recycler.returnFloatArray(tv)
+        if (ti.isNotEmpty()) recycler.returnShortArray(ti)
     }
 
     fun buildMesh(
@@ -601,13 +617,17 @@ class ChunkMesh(
         bufferPool: NativeBufferPool? = null,
         currentFrameIndex: Long = 0L
     ) {
+        val uploadStartNs = if (bufferPool != null) System.nanoTime() else 0L
         val staging = threadLocalStaging.get()!!
         val vBytes = vertexFloatLength * 4
         val vDecision = vboTracker.decideUpload(vBytes)
         val pooledV = bufferPool?.borrowAndStageFloats(vertices, vertexFloatLength)
         if (pooledV != null) {
-            uploadWithDecision(GlConstants.GL_ARRAY_BUFFER, vboId, pooledV, vDecision.method, vDecision.newCapacityBytes, vBytes)
-            bufferPool.markUploaded(pooledV, currentFrameIndex)
+            try {
+                uploadWithDecision(GlConstants.GL_ARRAY_BUFFER, vboId, pooledV, vDecision.method, vDecision.newCapacityBytes, vBytes)
+            } finally {
+                bufferPool.releaseBuffer(pooledV)
+            }
         } else {
             val vBuf = staging.ensureVertexBuffer(vBytes)
             vBuf.clear()
@@ -620,8 +640,11 @@ class ChunkMesh(
         val iDecision = eboTracker.decideUpload(iBytes)
         val pooledI = bufferPool?.borrowAndStageShorts(indices, indexLength)
         if (pooledI != null) {
-            uploadWithDecision(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId, pooledI, iDecision.method, iDecision.newCapacityBytes, iBytes)
-            bufferPool.markUploaded(pooledI, currentFrameIndex)
+            try {
+                uploadWithDecision(GlConstants.GL_ELEMENT_ARRAY_BUFFER, eboId, pooledI, iDecision.method, iDecision.newCapacityBytes, iBytes)
+            } finally {
+                bufferPool.releaseBuffer(pooledI)
+            }
         } else {
             val iBuf = staging.ensureIndexBuffer(iBytes)
             iBuf.clear()
@@ -632,6 +655,9 @@ class ChunkMesh(
 
         graphicsBackend.bindBuffer(GlConstants.GL_ARRAY_BUFFER, 0)
         graphicsBackend.bindBuffer(GlConstants.GL_ELEMENT_ARRAY_BUFFER, 0)
+        if (bufferPool != null) {
+            bufferPool.recordUploadLatency(System.nanoTime() - uploadStartNs)
+        }
     }
 
     private fun uploadWithDecision(

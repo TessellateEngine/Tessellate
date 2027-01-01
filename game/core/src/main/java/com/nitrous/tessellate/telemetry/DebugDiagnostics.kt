@@ -11,10 +11,12 @@ import com.nitrous.tessellate.world.LightingMode
  * traverse live collections to build these snapshots.
  */
 data class LightingDiagnosticsSnapshot(
+    /** Pending Lazyprop voxel light propagation nodes in queue (F3: `L`). Healthy: near 0 when idle. */
     val queueSize: Int,
     val processedNodes: Long,
     val lastTickMicros: Long,
     val maxBudgetMicros: Long,
+    /** Active light propagation path (F3: `EAGER` or `LAZYPROP`). Switches after 3 consecutive ticks > 1.5 ms. */
     val activePath: ActiveLightPath,
     val mode: LightingMode,
     val fallbackThresholdMicros: Long,
@@ -23,7 +25,9 @@ data class LightingDiagnosticsSnapshot(
 
 data class MesherDiagnosticsSnapshot(
     val workerThreads: Int,
+    /** Dirty chunk mesh jobs waiting to start (first value in F3 `M:queued/inFlight`). */
     val queuedCount: Int,
+    /** Total in-flight mesh jobs across workers + completed queue (second value in F3 `M:queued/inFlight`). */
     val inFlightCount: Int,
     val inFlightBudget: Int,
     val completedPendingCount: Int,
@@ -45,13 +49,23 @@ data class NativePoolDiagnosticsSnapshot(
     val reclaimedCount: Long,
     val fallbackCount: Long,
     val exhaustedWarnings: Long,
-    val trackedDirectBytes: Long
-)
+    val trackedDirectBytes: Long,
+    val peakAllocatedCount: Int = 0,
+    val uploadCount: Long = 0L,
+    val lastUploadLatencyNs: Long = 0L,
+    val totalUploadLatencyNs: Long = 0L
+) {
+    /** Mean GPU upload staging/submission duration in nanoseconds (0 when no uploads recorded). */
+    val averageUploadLatencyNs: Long
+        get() = if (uploadCount > 0L) totalUploadLatencyNs / uploadCount else 0L
+}
 
 data class WorldChunkAndEntitySnapshot(
+    /** Total loaded 16x16x16 chunk cubes in memory across all vertical layers (F3: `Ch`), including empty air chunks. */
     val loadedChunkCount: Int,
     val lastChunkGenMicros: Long,
     val totalChunksGenerated: Long,
+    /** Active non-removed entities in loaded chunks (F3: `E`). */
     val activeEntityCount: Int,
     val lastEntityTickMicros: Long,
     val lastTickedEntities: Int

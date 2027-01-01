@@ -228,13 +228,15 @@ class TexturePipeline(
      * Initializes GL-dependent texture resources.
      * MUST be called from the OpenGL render thread inside onSurfaceCreated.
      */
-    fun initGl() {
+    fun initGl(buildAtlasNow: Boolean = true) {
         isGlInitialized = true
         probeAnisotropyCapability()
         probeAstcCapability()
         createProceduralFallback()
-        reloadAll()
-        buildAtlas()
+        reloadAll(buildAtlasNow = false)
+        if (buildAtlasNow) {
+            buildAtlas()
+        }
     }
 
     internal fun probeAstcCapability() {
@@ -255,11 +257,13 @@ class TexturePipeline(
         }
         val supported = extensions?.contains(EXT_TEXTURE_FILTER_ANISOTROPIC, ignoreCase = true) == true
         isAnisotropicSupported = supported
-        if (supported) {
+        if (supported && graphicsBackend is GlesGraphicsBackend) {
             val maxBuf = FloatArray(1)
             GLES30.glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, maxBuf, 0)
             val hwMax = maxBuf[0]
             maxHardwareAnisotropy = if (hwMax.isFinite() && hwMax >= 1.0f) hwMax else TARGET_ANISOTROPY
+        } else if (supported) {
+            maxHardwareAnisotropy = TARGET_ANISOTROPY
         } else {
             maxHardwareAnisotropy = 1.0f
         }
@@ -828,6 +832,10 @@ class TexturePipeline(
     override fun getAllLoadedIds(): List<String> = textureHandles.keys.toList()
 
     override fun reloadAll() {
+        reloadAll(buildAtlasNow = true)
+    }
+
+    fun reloadAll(buildAtlasNow: Boolean) {
         val oldHandles = textureHandles.values.filter { it != 0 && it != proceduralDebugHandle }.toIntArray()
         for (old in oldHandles) {
             graphicsBackend.deleteTexture(old)
@@ -904,7 +912,9 @@ class TexturePipeline(
             }
         }
 
-        buildAtlas()
+        if (buildAtlasNow) {
+            buildAtlas()
+        }
     }
 
     private fun uploadUiBitmapToGl(bitmap: Bitmap): Int {
@@ -943,9 +953,11 @@ class TexturePipeline(
         // Upload pixel data
         BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bitmap)
 
-        // Generate Mipmaps for smooth distant rendering when running against real GLES
-        if (graphicsBackend is GlesGraphicsBackend) {
+        // Generate Mipmaps only when mipmapping is enabled on a real GLES backend
+        if (mipmappingEnabled && graphicsBackend is GlesGraphicsBackend) {
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        } else if (graphicsBackend is GlesGraphicsBackend) {
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, 0)
         }
 
         graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, 0)
@@ -964,12 +976,13 @@ class TexturePipeline(
         // Clamp wrap mode prevents sampling across atlas borders; mipCap <= 3 prevents gutter bleed
         graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_S, GlConstants.GL_CLAMP_TO_EDGE)
         graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GlConstants.GL_TEXTURE_WRAP_T, GlConstants.GL_CLAMP_TO_EDGE)
-        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, mipCap.coerceIn(0, ATLAS_MAX_MIP_LEVEL))
+        val effectiveMaxLevel = if (mipmappingEnabled) mipCap.coerceIn(0, ATLAS_MAX_MIP_LEVEL) else 0
+        graphicsBackend.setTextureParameteri(GlConstants.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, effectiveMaxLevel)
 
         applyAtlasFilterParameters(mode)
 
         BitmapTextureHelper.uploadBitmap2D(graphicsBackend, bitmap)
-        if (graphicsBackend is GlesGraphicsBackend) {
+        if (mipmappingEnabled && graphicsBackend is GlesGraphicsBackend) {
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         }
 
@@ -982,7 +995,8 @@ class TexturePipeline(
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, minFilter)
         val magFilter = computeEffectiveAtlasMagFilter(magnificationFilter)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, magFilter)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, mipCap.coerceIn(0, ATLAS_MAX_MIP_LEVEL))
+        val effectiveMaxLevel = if (mipmappingEnabled) mipCap.coerceIn(0, ATLAS_MAX_MIP_LEVEL) else 0
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, effectiveMaxLevel)
 
         val effectiveAniso = computeEffectiveAnisotropy(maxHardwareAnisotropy)
         appliedAtlasAnisotropy = effectiveAniso

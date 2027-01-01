@@ -45,7 +45,9 @@ class ChunkMeshOutput(
  * Packs 3 32-bit vertex words (`3 floats = 12 bytes`) into raw [FloatArray] buffers whose bit
  * representations never collide with IEEE-754 NaN/Infinity encodings.
  */
-class ChunkGeometryBuilder {
+class ChunkGeometryBuilder(
+    private val arrayRecycler: ChunkMeshArrayRecycler = ChunkMeshArrayRecycler.shared
+) {
 
     private val sliceKeysScratch = IntArray(SLICE_AREA)
     private val sliceBlocksScratch = ByteArray(SLICE_AREA)
@@ -366,6 +368,10 @@ class ChunkGeometryBuilder {
                             ((blockDataSnapshot[blockIdx]?.get("devpaint") as? TypedValue.BooleanValue)?.value == true)
 
                         val baseLightBiased = (neighborRenderedLight + LIGHT_BIAS).coerceIn(0, MAX_LIGHT_BIASED)
+                        // Hoist uniform packed light once per visible face (shared by flat fallback and greedy merge check)
+                        val uniformPackedLight = SmoothLightingMath.pack4(
+                            baseLightBiased, baseLightBiased, baseLightBiased, baseLightBiased
+                        )
                         val packedCornerLight: Int
                         val packedCornerAo: Int
                         if ((smoothActive || aoActive) && passMode != PASS_TRANSPARENT) {
@@ -389,9 +395,7 @@ class ChunkGeometryBuilder {
                             if (res.usedFastPath) fastPathFaces++
                             aoDarkenedCorners += res.darkenedCorners
                         } else {
-                            packedCornerLight = SmoothLightingMath.pack4(
-                                baseLightBiased, baseLightBiased, baseLightBiased, baseLightBiased
-                            )
+                            packedCornerLight = uniformPackedLight
                             packedCornerAo = 0
                             fastPathFaces++
                         }
@@ -399,9 +403,7 @@ class ChunkGeometryBuilder {
                         val cellIdx = (v shl 4) or u
                         // Pack merge key: include light/AO signature hash so uniform faces greedy-merge
                         // while smooth-lit or AO-varied corners split cleanly without artifacts!
-                        val uniformLight = (packedCornerLight == SmoothLightingMath.pack4(
-                            baseLightBiased, baseLightBiased, baseLightBiased, baseLightBiased
-                        ))
+                        val uniformLight = (packedCornerLight == uniformPackedLight)
                         val uniformAo = (packedCornerAo == 0)
                         val canMergeKey = uniformLight && uniformAo
                         val key = if (canMergeKey) {
@@ -479,19 +481,11 @@ class ChunkGeometryBuilder {
                                 if (cutoutVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
                                     val neededFloats = cutoutVOffset + FLOATS_PER_QUAD
                                     if (neededFloats > cutoutVerts.size) {
-                                        cutoutVerts = if (cutoutVerts.isEmpty()) {
-                                            FloatArray(maxOf(neededFloats, INITIAL_CUTOUT_VERT_FLOATS))
-                                        } else {
-                                            cutoutVerts.copyOf(maxOf(neededFloats, cutoutVerts.size * 2))
-                                        }
+                                        cutoutVerts = growFloatBuffer(cutoutVerts, cutoutVOffset, maxOf(neededFloats, INITIAL_CUTOUT_VERT_FLOATS))
                                     }
                                     val neededIdx = cutoutIOffset + INDICES_PER_QUAD
                                     if (neededIdx > cutoutInds.size) {
-                                        cutoutInds = if (cutoutInds.isEmpty()) {
-                                            ShortArray(maxOf(neededIdx, INITIAL_CUTOUT_INDS))
-                                        } else {
-                                            cutoutInds.copyOf(maxOf(neededIdx, cutoutInds.size * 2))
-                                        }
+                                        cutoutInds = growShortBuffer(cutoutInds, cutoutIOffset, maxOf(neededIdx, INITIAL_CUTOUT_INDS))
                                     }
                                     val startVert = cutoutVCount.toShort()
                                     val flipDiag = emitGreedyCubeQuad(
@@ -524,19 +518,11 @@ class ChunkGeometryBuilder {
                                 if (transVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
                                     val neededFloats = transVOffset + FLOATS_PER_QUAD
                                     if (neededFloats > transVerts.size) {
-                                        transVerts = if (transVerts.isEmpty()) {
-                                            FloatArray(maxOf(neededFloats, INITIAL_TRANS_VERT_FLOATS))
-                                        } else {
-                                            transVerts.copyOf(maxOf(neededFloats, transVerts.size * 2))
-                                        }
+                                        transVerts = growFloatBuffer(transVerts, transVOffset, maxOf(neededFloats, INITIAL_TRANS_VERT_FLOATS))
                                     }
                                     val neededIdx = transIOffset + INDICES_PER_QUAD
                                     if (neededIdx > transInds.size) {
-                                        transInds = if (transInds.isEmpty()) {
-                                            ShortArray(maxOf(neededIdx, INITIAL_TRANS_INDS))
-                                        } else {
-                                            transInds.copyOf(maxOf(neededIdx, transInds.size * 2))
-                                        }
+                                        transInds = growShortBuffer(transInds, transIOffset, maxOf(neededIdx, INITIAL_TRANS_INDS))
                                     }
                                     val startVert = transVCount.toShort()
                                     val flipDiag = emitGreedyCubeQuad(
@@ -569,19 +555,11 @@ class ChunkGeometryBuilder {
                                 if (opaqueVCount + 4 <= MAX_SHORT_INDEX_VERTICES) {
                                     val neededFloats = opaqueVOffset + FLOATS_PER_QUAD
                                     if (neededFloats > opaqueVerts.size) {
-                                        opaqueVerts = if (opaqueVerts.isEmpty()) {
-                                            FloatArray(maxOf(neededFloats, INITIAL_OPAQUE_VERT_FLOATS))
-                                        } else {
-                                            opaqueVerts.copyOf(maxOf(neededFloats, opaqueVerts.size * 2))
-                                        }
+                                        opaqueVerts = growFloatBuffer(opaqueVerts, opaqueVOffset, maxOf(neededFloats, INITIAL_OPAQUE_VERT_FLOATS))
                                     }
                                     val neededIdx = opaqueIOffset + INDICES_PER_QUAD
                                     if (neededIdx > opaqueInds.size) {
-                                        opaqueInds = if (opaqueInds.isEmpty()) {
-                                            ShortArray(maxOf(neededIdx, INITIAL_OPAQUE_INDS))
-                                        } else {
-                                            opaqueInds.copyOf(maxOf(neededIdx, opaqueInds.size * 2))
-                                        }
+                                        opaqueInds = growShortBuffer(opaqueInds, opaqueIOffset, maxOf(neededIdx, INITIAL_OPAQUE_INDS))
                                     }
                                     val startVert = opaqueVCount.toShort()
                                     val flipDiag = emitGreedyCubeQuad(
@@ -650,19 +628,11 @@ class ChunkGeometryBuilder {
 
                     val neededFloats = cutoutVOffset + FLOATS_PER_QUAD * 4
                     if (neededFloats > cutoutVerts.size) {
-                        cutoutVerts = if (cutoutVerts.isEmpty()) {
-                            FloatArray(maxOf(neededFloats, INITIAL_CUTOUT_VERT_FLOATS))
-                        } else {
-                            cutoutVerts.copyOf(maxOf(neededFloats, cutoutVerts.size * 2))
-                        }
+                        cutoutVerts = growFloatBuffer(cutoutVerts, cutoutVOffset, maxOf(neededFloats, INITIAL_CUTOUT_VERT_FLOATS))
                     }
                     val neededIdx = cutoutIOffset + INDICES_PER_QUAD * 4
                     if (neededIdx > cutoutInds.size) {
-                        cutoutInds = if (cutoutInds.isEmpty()) {
-                            ShortArray(maxOf(neededIdx, INITIAL_CUTOUT_INDS))
-                        } else {
-                            cutoutInds.copyOf(maxOf(neededIdx, cutoutInds.size * 2))
-                        }
+                        cutoutInds = growShortBuffer(cutoutInds, cutoutIOffset, maxOf(neededIdx, INITIAL_CUTOUT_INDS))
                     }
 
                     val fx = lx.toFloat()
@@ -792,6 +762,30 @@ class ChunkGeometryBuilder {
             cutoutQuadCount = cutoutQuads,
             cutoutFacesCount = cutoutFaces
         )
+    }
+
+    private fun growFloatBuffer(current: FloatArray, validLen: Int, minNeeded: Int): FloatArray {
+        val nextSize = if (current.isEmpty()) minNeeded else maxOf(minNeeded, current.size * 2)
+        val grown = arrayRecycler.borrowFloatArray(nextSize)
+        if (validLen > 0) {
+            System.arraycopy(current, 0, grown, 0, validLen)
+        }
+        if (current.isNotEmpty()) {
+            arrayRecycler.returnFloatArray(current)
+        }
+        return grown
+    }
+
+    private fun growShortBuffer(current: ShortArray, validLen: Int, minNeeded: Int): ShortArray {
+        val nextSize = if (current.isEmpty()) minNeeded else maxOf(minNeeded, current.size * 2)
+        val grown = arrayRecycler.borrowShortArray(nextSize)
+        if (validLen > 0) {
+            System.arraycopy(current, 0, grown, 0, validLen)
+        }
+        if (current.isNotEmpty()) {
+            arrayRecycler.returnShortArray(current)
+        }
+        return grown
     }
 
     private data class CornerSampleResult(
