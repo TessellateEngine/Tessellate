@@ -43,13 +43,116 @@ enum class StartupFailureCategory(
  * failure category and attempt count should be surfaced.
  */
 enum class RecoveryAction(val label: String) {
+    WAIT("Wait"),
     RETRY("Retry"),
     RESTORE_SETTINGS_BACKUP("Restore Backup"),
     REPLACE_WITH_REPAIRED("Replace"),
     REBUILD_CACHE("Rebuild Cache"),
-    ENTER_SAFE_MODE("Safe Mode"),
+    ENTER_SAFE_MODE("SafeMode"),
     OPEN_DIAGNOSTICS("Diagnostics"),
     CLOSE_APP("Close")
+}
+
+/**
+ * Explicit watchdog states with plain, informative titles and descriptions.
+ */
+enum class WatchdogState(
+    val title: String,
+    val isSlowOrBackground: Boolean,
+    val defaultStageLabel: String = "Startup"
+) {
+    SLOW_SETTINGS_LOAD(
+        title = "Suspiciously Slow Settings Load",
+        isSlowOrBackground = true,
+        defaultStageLabel = "Settings load"
+    ),
+    SLOW_REGISTRY_INIT(
+        title = "Suspiciously Slow Registry Initialization",
+        isSlowOrBackground = true,
+        defaultStageLabel = "Registry initialization"
+    ),
+    SLOW_TEXTURE_ATLAS_BUILD(
+        title = "Suspiciously Slow Texture Atlas Build",
+        isSlowOrBackground = true,
+        defaultStageLabel = "Texture atlas build"
+    ),
+    SLOW_RENDERER_INIT(
+        title = "Suspiciously Slow Renderer Initialization",
+        isSlowOrBackground = true,
+        defaultStageLabel = "Renderer initialization"
+    ),
+    SLOW_WORLD_INIT(
+        title = "Suspiciously Slow World Initialization",
+        isSlowOrBackground = true,
+        defaultStageLabel = "World initialization"
+    ),
+    SLOW_AUDIO_INIT(
+        title = "Suspiciously Slow Audio Initialization",
+        isSlowOrBackground = true,
+        defaultStageLabel = "Audio initialization"
+    ),
+    SLOW_CONTENT_SCAN(
+        title = "Suspiciously Slow Content Scan",
+        isSlowOrBackground = true,
+        defaultStageLabel = "Content scan"
+    ),
+    NO_PROGRESS_DETECTED(
+        title = "No Progress Detected",
+        isSlowOrBackground = false,
+        defaultStageLabel = "Startup"
+    ),
+    STAGE_TIMED_OUT(
+        title = "Stage Timed Out",
+        isSlowOrBackground = false,
+        defaultStageLabel = "Startup"
+    ),
+    OUT_OF_APP_MEMORY(
+        title = "Out Of App Memory",
+        isSlowOrBackground = false,
+        defaultStageLabel = "Startup"
+    ),
+    BACKGROUND_WORK_RUNNING(
+        title = "Background Work Still Running",
+        isSlowOrBackground = true,
+        defaultStageLabel = "Background work"
+    ),
+    SHUTDOWN_TRIP(
+        title = "Watchdog Tripped During Shutdown",
+        isSlowOrBackground = false,
+        defaultStageLabel = "Shutdown"
+    );
+
+    val isSlowStageState: Boolean
+        get() = when (this) {
+            SLOW_SETTINGS_LOAD,
+            SLOW_REGISTRY_INIT,
+            SLOW_TEXTURE_ATLAS_BUILD,
+            SLOW_RENDERER_INIT,
+            SLOW_WORLD_INIT,
+            SLOW_AUDIO_INIT,
+            SLOW_CONTENT_SCAN -> true
+            else -> false
+        }
+
+    fun descriptionFor(stageName: String = defaultStageLabel): String {
+        val label = stageName.ifBlank { defaultStageLabel }
+        return when {
+            isSlowStageState ->
+                "$label is taking longer than expected but is still reporting progress. You can wait for it to finish, or retry the step. If it keeps happening, check the log for stage timings."
+            this == NO_PROGRESS_DETECTED ->
+                "$label has stopped reporting progress. Retry the step, or close the app. If it repeats, the stage may be stuck \u2014 check the log."
+            this == STAGE_TIMED_OUT ->
+                "$label exceeded its time budget without finishing. Retry, or close the app."
+            this == OUT_OF_APP_MEMORY ->
+                "Ram was exceeded, you can retry if the app isn't dying."
+            this == BACKGROUND_WORK_RUNNING ->
+                "Startup is waiting on background work (meshing or chunk staging). Wait for it to finish, or retry."
+            this == SHUTDOWN_TRIP ->
+                "The watchdog fired while the app was closing. This is usually harmless \u2014 close the app to finish."
+            else ->
+                "$label encountered an issue."
+        }
+    }
 }
 
 data class StartupStageTiming(

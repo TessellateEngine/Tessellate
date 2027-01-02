@@ -2,20 +2,39 @@ package com.nitrous.tessellate.world
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.ShortBuffer
+import java.util.IdentityHashMap
 import java.util.logging.Logger
 
 /**
- * Platform-independent Native DirectByteBuffer Pool + continuous 1-buffer-per-tick Flood GC
- * living in `:core`.
+ * Watermark-driven Flood GC reclaim bands with asymmetric hysteresis (TDD-036.85 §3).
+ */
+enum class NativePoolReclaimBand(val label: String) {
+    /** <= 40% (and exit < 35%): 1 buffer/tick */
+    NORMAL("normal"),
+
+    /** Enter >= 70%, exit < 35%: 2 buffers/tick */
+    DOUBLE("double"),
+
+    /** Enter >= 91%, exit < 65%: 3 buffers/tick */
+    TRIPLE("triple"),
+
+    /** Enter >= 92%, exit < 85%: incremental backlog drain (K = ceil(backlog / N)) */
+    RAPID("rapid")
+}
+
+/**
+ * Platform-independent Native DirectByteBuffer Pool + watermark-driven Flood GC
+ * with asymmetric hysteresis and cached typed buffer wrappers living in `:core`.
  *
- * Lifecycle ownership (TDD-022.1):
- * - `:core` manages pre-allocation of [capacity] (50) [DirectByteBuffer] staging buffers, borrowing,
- *   raw array staging, in-flight frame tracking, and 1-per-tick reclamation when
- *   `uploadedFrameIndex < currentFrameIndex`.
- * - `:app` only binds the returned buffer to OpenGL ES (`glBufferData`) and reports completion via
- *   [markUploaded].
- * - When disabled or exhausted, returns `null` (invoking [onWarning] / JUL logger) so callers
- *   cleanly fall back to standard JVM heap staging buffers.
+ * Safety contract:
+ * - Only buffers with `uploadedFrameIndex < currentFrameIndex` (completed GPU uploads) are
+ *   eligible for reclamation; active in-flight buffers are never touched.
+ * - At 92–100% fill (`RAPID`), released backlog is drained incrementally over multiple ticks
+ *   (`K = ceil(backlog / RAPID_DRAIN_TICKS)`) rather than freed in one spike.
+ * - `FloatBuffer`/`ShortBuffer` wrappers are allocated once per backing [ByteBuffer] and cached
+ *   for zero per-borrow wrapper churn.
  */
 class NativeBufferPool(
     val capacity: Int = DEFAULT_POOL_CAPACITY,
@@ -27,9 +46,15 @@ class NativeBufferPool(
         val uploadedFrameIndex: Long
     )
 
+    private class BufferViews(
+        val floatView: FloatBuffer,
+        val shortView: ShortBuffer
+    )
+
     private val lock = Any()
     private val available = ArrayDeque<ByteBuffer>(capacity)
     private val inFlight = ArrayDeque<InFlightEntry>(capacity)
+    private val wrapperCache = IdentityHashMap<ByteBuffer, BufferViews>(capacity.coerceAtLeast(8))
 
     @Volatile
     var isEnabled: Boolean = false
@@ -57,6 +82,34 @@ class NativeBufferPool(
 
     @Volatile
     var trackedDirectBytes: Long = 0L
+        private set
+
+    @Volatile
+    var activeReclaimBand: NativePoolReclaimBand = NativePoolReclaimBand.NORMAL
+        private set
+
+    @Volatile
+    var lastFillPercent: Int = 0
+        private set
+
+    @Volatile
+    var lastTickReclaimBudget: Int = 1
+        private set
+
+    @Volatile
+    var lastTickReclaimedCount: Int = 0
+        private set
+
+    @Volatile
+    var bandTransitionCount: Long = 0L
+        private set
+
+    @Volatile
+    var wrapperAllocations: Long = 0L
+        private set
+
+    @Volatile
+    var wrapperCacheHits: Long = 0L
         private set
 
     val availableCount: Int
@@ -112,8 +165,13 @@ class NativeBufferPool(
         if (isInitialized) return
         available.clear()
         inFlight.clear()
+        wrapperCache.clear()
         allocatedCount = 0
         trackedDirectBytes = 0L
+        activeReclaimBand = NativePoolReclaimBand.NORMAL
+        lastFillPercent = 0
+        lastTickReclaimBudget = 1
+        lastTickReclaimedCount = 0
         val targetCap = configuredCapacity
         val targetBytes = configuredBufferBytes
         repeat(targetCap) {
@@ -162,6 +220,7 @@ class NativeBufferPool(
             var buf = available.removeFirst()
             if (buf.capacity() < requiredBytes) {
                 val oldBytes = buf.capacity().toLong()
+                wrapperCache.remove(buf)
                 val nextSize = maxOf(requiredBytes, buf.capacity() * 2)
                 buf = allocateDirect(nextSize)
                 trackedDirectBytes = (trackedDirectBytes - oldBytes).coerceAtLeast(0L)
@@ -174,13 +233,13 @@ class NativeBufferPool(
     }
 
     /**
-     * Borrows a pooled [DirectByteBuffer] and copies [floatLength] raw elements from [data] into it.
-     * Returns `null` when disabled or exhausted.
+     * Borrows a pooled [DirectByteBuffer] and copies [floatLength] raw elements from [data]
+     * using the buffer's cached [FloatBuffer] view (zero per-borrow wrapper allocation).
      */
     fun borrowAndStageFloats(data: FloatArray, floatLength: Int): ByteBuffer? {
         val bytes = floatLength * 4
         val buf = borrowBuffer(bytes) ?: return null
-        val view = buf.asFloatBuffer()
+        val view = getOrCreateViews(buf).floatView
         view.clear()
         view.put(data, 0, floatLength)
         view.flip()
@@ -188,17 +247,41 @@ class NativeBufferPool(
     }
 
     /**
-     * Borrows a pooled [DirectByteBuffer] and copies [shortLength] raw elements from [data] into it.
-     * Returns `null` when disabled or exhausted.
+     * Borrows a pooled [DirectByteBuffer] and copies [shortLength] raw elements from [data]
+     * using the buffer's cached [ShortBuffer] view (zero per-borrow wrapper allocation).
      */
     fun borrowAndStageShorts(data: ShortArray, shortLength: Int): ByteBuffer? {
         val bytes = shortLength * 2
         val buf = borrowBuffer(bytes) ?: return null
-        val view = buf.asShortBuffer()
+        val view = getOrCreateViews(buf).shortView
         view.clear()
         view.put(data, 0, shortLength)
         view.flip()
         return buf
+    }
+
+    private fun getOrCreateViews(buf: ByteBuffer): BufferViews {
+        synchronized(lock) {
+            val cached = wrapperCache[buf]
+            if (cached != null) {
+                wrapperCacheHits++
+                return cached
+            }
+            val created = createViewsLocked(buf)
+            wrapperCache[buf] = created
+            return created
+        }
+    }
+
+    private fun createViewsLocked(buf: ByteBuffer): BufferViews {
+        val prevPos = buf.position()
+        val prevLimit = buf.limit()
+        buf.clear()
+        val views = BufferViews(buf.asFloatBuffer(), buf.asShortBuffer())
+        buf.limit(prevLimit)
+        buf.position(prevPos)
+        wrapperAllocations++
+        return views
     }
 
     /**
@@ -228,6 +311,7 @@ class NativeBufferPool(
             if (available.size < configuredCapacity) {
                 available.addLast(buffer)
             } else {
+                wrapperCache.remove(buffer)
                 allocatedCount = (allocatedCount - 1).coerceAtLeast(0)
                 trackedDirectBytes = (trackedDirectBytes - buffer.capacity().toLong()).coerceAtLeast(0L)
             }
@@ -235,27 +319,70 @@ class NativeBufferPool(
     }
 
     /**
-     * Continuous 1-buffer-per-tick Flood GC.
-     * Inspects only the oldest in-flight buffer; if `uploadedFrameIndex < currentFrameIndex`,
-     * reclaims **exactly 1** buffer back into the available pool up to [configuredCapacity].
-     * Never drops buffers below [configuredCapacity] or prematurely caps the pool at 50.
+     * Watermark-driven Flood GC tick (backwards-compatible boolean return).
+     * Returns `true` if at least one completed in-flight buffer was reclaimed.
      */
-    fun floodGcTick(currentFrameIndex: Long): Boolean {
+    fun floodGcTick(currentFrameIndex: Long): Boolean = floodGcTickReclaimCount(currentFrameIndex) > 0
+
+    /**
+     * Evaluates the pool fill percentage against asymmetric hysteresis bands and reclaims up to
+     * that band's per-tick budget from completed in-flight buffers (`uploadedFrameIndex < currentFrameIndex`).
+     */
+    fun floodGcTickReclaimCount(currentFrameIndex: Long): Int {
         synchronized(lock) {
-            val head = inFlight.firstOrNull() ?: return false
-            if (head.uploadedFrameIndex >= currentFrameIndex) {
-                return false
+            val cap = configuredCapacity.coerceAtLeast(1)
+            val fillPct = (inFlight.size * 100) / cap
+            lastFillPercent = fillPct
+
+            val nextBand = nextReclaimBand(activeReclaimBand, fillPct)
+            if (nextBand != activeReclaimBand) {
+                activeReclaimBand = nextBand
+                bandTransitionCount++
             }
-            inFlight.removeFirst()
-            head.buffer.clear()
-            if (available.size < configuredCapacity && (!memoryPressure || available.isEmpty())) {
-                available.addLast(head.buffer)
-            } else {
-                allocatedCount = (allocatedCount - 1).coerceAtLeast(0)
-                trackedDirectBytes = (trackedDirectBytes - head.buffer.capacity().toLong()).coerceAtLeast(0L)
+
+            if (inFlight.isEmpty()) {
+                lastTickReclaimBudget = budgetForBand(activeReclaimBand, 0)
+                lastTickReclaimedCount = 0
+                return 0
             }
-            reclaimedCount++
-            return true
+
+            // Count completed backlog strictly without allocating
+            var releasedBacklog = 0
+            for (i in 0 until inFlight.size) {
+                if (inFlight[i].uploadedFrameIndex < currentFrameIndex) {
+                    releasedBacklog++
+                } else {
+                    break
+                }
+            }
+
+            val budget = budgetForBand(activeReclaimBand, releasedBacklog)
+            lastTickReclaimBudget = budget
+            if (releasedBacklog == 0 || budget <= 0) {
+                lastTickReclaimedCount = 0
+                return 0
+            }
+
+            var reclaimedThisTick = 0
+            while (reclaimedThisTick < budget && inFlight.isNotEmpty()) {
+                val head = inFlight.first()
+                if (head.uploadedFrameIndex >= currentFrameIndex) {
+                    break
+                }
+                inFlight.removeFirst()
+                head.buffer.clear()
+                if (available.size < configuredCapacity && (!memoryPressure || available.isEmpty())) {
+                    available.addLast(head.buffer)
+                } else {
+                    wrapperCache.remove(head.buffer)
+                    allocatedCount = (allocatedCount - 1).coerceAtLeast(0)
+                    trackedDirectBytes = (trackedDirectBytes - head.buffer.capacity().toLong()).coerceAtLeast(0L)
+                }
+                reclaimedCount++
+                reclaimedThisTick++
+            }
+            lastTickReclaimedCount = reclaimedThisTick
+            return reclaimedThisTick
         }
     }
 
@@ -277,8 +404,13 @@ class NativeBufferPool(
         synchronized(lock) {
             available.clear()
             inFlight.clear()
+            wrapperCache.clear()
             allocatedCount = 0
             trackedDirectBytes = 0L
+            activeReclaimBand = NativePoolReclaimBand.NORMAL
+            lastFillPercent = 0
+            lastTickReclaimBudget = 1
+            lastTickReclaimedCount = 0
             isInitialized = false
         }
     }
@@ -286,6 +418,7 @@ class NativeBufferPool(
     private fun allocateDirect(sizeBytes: Int): ByteBuffer {
         val buf = ByteBuffer.allocateDirect(sizeBytes).order(ByteOrder.nativeOrder())
         trackedDirectBytes += sizeBytes.toLong()
+        wrapperCache[buf] = createViewsLocked(buf)
         return buf
     }
 
@@ -340,5 +473,56 @@ class NativeBufferPool(
         const val MAX_POOL_CAPACITY = 200
         const val DEFAULT_BUFFER_BYTES = 131_072 // 128 KB per pre-allocated direct staging buffer
         val VALID_BUFFER_SIZES_BYTES = setOf(16_384, 32_768, 65_536, 131_072, 262_144, 524_288)
+
+        // Asymmetric hysteresis thresholds (TDD-036.85 §3)
+        const val DOUBLE_ENTER_PCT = 70
+        const val DOUBLE_EXIT_PCT = 35
+        const val TRIPLE_ENTER_PCT = 91
+        const val TRIPLE_EXIT_PCT = 65
+        const val RAPID_ENTER_PCT = 92
+        const val RAPID_EXIT_PCT = 85
+        const val RAPID_DRAIN_TICKS = 4
+
+        fun nextReclaimBand(current: NativePoolReclaimBand, fillPercent: Int): NativePoolReclaimBand {
+            val fill = fillPercent.coerceIn(0, 100)
+            return when (current) {
+                NativePoolReclaimBand.NORMAL -> when {
+                    fill >= RAPID_ENTER_PCT -> NativePoolReclaimBand.RAPID
+                    fill >= TRIPLE_ENTER_PCT -> NativePoolReclaimBand.TRIPLE
+                    fill >= DOUBLE_ENTER_PCT -> NativePoolReclaimBand.DOUBLE
+                    else -> NativePoolReclaimBand.NORMAL
+                }
+                NativePoolReclaimBand.DOUBLE -> when {
+                    fill >= RAPID_ENTER_PCT -> NativePoolReclaimBand.RAPID
+                    fill >= TRIPLE_ENTER_PCT -> NativePoolReclaimBand.TRIPLE
+                    fill < DOUBLE_EXIT_PCT -> NativePoolReclaimBand.NORMAL
+                    else -> NativePoolReclaimBand.DOUBLE
+                }
+                NativePoolReclaimBand.TRIPLE -> when {
+                    fill >= RAPID_ENTER_PCT -> NativePoolReclaimBand.RAPID
+                    fill < DOUBLE_EXIT_PCT -> NativePoolReclaimBand.NORMAL
+                    fill < TRIPLE_EXIT_PCT -> NativePoolReclaimBand.DOUBLE
+                    else -> NativePoolReclaimBand.TRIPLE
+                }
+                NativePoolReclaimBand.RAPID -> when {
+                    fill < DOUBLE_EXIT_PCT -> NativePoolReclaimBand.NORMAL
+                    fill < TRIPLE_EXIT_PCT -> NativePoolReclaimBand.DOUBLE
+                    fill < RAPID_EXIT_PCT -> NativePoolReclaimBand.TRIPLE
+                    else -> NativePoolReclaimBand.RAPID
+                }
+            }
+        }
+
+        fun budgetForBand(band: NativePoolReclaimBand, releasedBacklog: Int): Int = when (band) {
+            NativePoolReclaimBand.NORMAL -> 1
+            NativePoolReclaimBand.DOUBLE -> 2
+            NativePoolReclaimBand.TRIPLE -> 3
+            NativePoolReclaimBand.RAPID -> {
+                if (releasedBacklog <= 0) 4
+                else ((releasedBacklog + RAPID_DRAIN_TICKS - 1) / RAPID_DRAIN_TICKS)
+                    .coerceAtLeast(4)
+                    .coerceAtMost(releasedBacklog)
+            }
+        }
     }
 }

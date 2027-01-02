@@ -629,10 +629,16 @@ class TessellateEngine(
                     detail = "jsonParsed=${com.nitrous.tessellate.registry.RegistryBootstrap.lastJsonFilesParsedCount}"
                 )
 
-                // Step 4: World code init (hot world code init, not full world scene)
+                // Step 4: World code init (hot world code init with chunk-batch progress heartbeat)
                 activeLifecycleStage = StartupLifecycleStage.WORLD_CODE_INIT
-                startupLifecycleTracker.beginStage(StartupLifecycleStage.WORLD_CODE_INIT)
-                worldScene.ensureInitialWorldInitialized()
+                startupLifecycleTracker.beginStage(StartupLifecycleStage.WORLD_CODE_INIT, totalWorkUnits = 9)
+                worldScene.ensureInitialWorldInitialized { completed, total ->
+                    startupLifecycleTracker.updateStageProgress(
+                        StartupLifecycleStage.WORLD_CODE_INIT,
+                        completed,
+                        total
+                    )
+                }
                 contentInitialized = true
                 startupLifecycleTracker.endStage(StartupLifecycleStage.WORLD_CODE_INIT, StageStatus.OK)
 
@@ -2057,12 +2063,20 @@ class TessellateEngine(
             )
 
             // Initialize World Scene with Player controller
-            worldScene.init(this)
+            startupLifecycleTracker.recordProgress(StartupLifecycleStage.RENDERER_INIT)
+            startupLifecycleTracker.markBackgroundWorkActive(true)
+            try {
+                worldScene.init(this)
+            } finally {
+                startupLifecycleTracker.markBackgroundWorkActive(false)
+            }
 
             // Initialize Preserved Diagnostic Showcase Scene
+            startupLifecycleTracker.recordProgress(StartupLifecycleStage.RENDERER_INIT)
             showcaseScene.init(this)
 
             // Initialize 2D UI & HUD buffers & shaders on the active GL thread
+            startupLifecycleTracker.recordProgress(StartupLifecycleStage.RENDERER_INIT)
             uiRenderer.initGl()
 
             // Default to First-Person World Mode

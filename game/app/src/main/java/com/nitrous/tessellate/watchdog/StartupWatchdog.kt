@@ -6,15 +6,17 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.nitrous.tessellate.core.TessellateEngine
+import com.nitrous.tessellate.karmi.dom.KarmiJsonObject as JSONObject
 import com.nitrous.tessellate.registry.AndroidContentAssetSource
 import com.nitrous.tessellate.registry.AndroidRegistryBootstrap
 import com.nitrous.tessellate.registry.CborRegistryCache
 import com.nitrous.tessellate.save.WorldSaveManager
 import com.nitrous.tessellate.settings.GameSettings
 import com.nitrous.tessellate.settings.SettingsManager
+import com.nitrous.tessellate.telemetry.StartupLifecycleStage
+import com.nitrous.tessellate.telemetry.StartupLifecycleTracker
 import com.nitrous.tessellate.ui.BitmapFontRenderer
 import com.nitrous.tessellate.ui.UiLayoutLoader
-import com.nitrous.tessellate.karmi.dom.KarmiJsonObject as JSONObject
 import java.io.File
 
 enum class WatchdogIssueKind {
@@ -24,12 +26,14 @@ enum class WatchdogIssueKind {
     MALFORMED_FONT_CONFIG,
     STARTUP_FREEZE,
     REGISTRY_FAILURE,
-    RENDERER_FAILURE
+    CONTENT_SCAN_FAILURE,
+    RENDERER_FAILURE,
+    OUT_OF_MEMORY
 }
 
 data class WatchdogIssue(
     val kind: WatchdogIssueKind,
-    val title: String = "TESSELLATE FROZE",
+    val title: String = WatchdogState.NO_PROGRESS_DETECTED.title,
     val displayFilePath: String,
     val statusLine: String = "Was MALFORMED",
     val detailText: String,
@@ -46,16 +50,20 @@ data class WatchdogIssue(
     val restartRequired: Boolean = false,
     val hasValidBackup: Boolean = false,
     val attemptCount: Int = 1,
+    val watchdogState: WatchdogState = WatchdogState.NO_PROGRESS_DETECTED,
     val supportedActions: List<RecoveryAction> = listOf(
+        RecoveryAction.RETRY,
         RecoveryAction.REPLACE_WITH_REPAIRED,
+        RecoveryAction.ENTER_SAFE_MODE,
         RecoveryAction.OPEN_DIAGNOSTICS,
         RecoveryAction.CLOSE_APP
     )
 ) {
-    fun formatTerminalMessage(): String = "File: $displayFilePath\n$statusLine"
+    fun formatTerminalMessage(): String =
+        if (displayFilePath.isBlank()) statusLine else "File: $displayFilePath\n$statusLine"
 
     fun formatPolicySummary(): String {
-        val rec = if (likelyRecoverable) "Likely recoverable" else "May require Safe Mode or close"
+        val rec = if (likelyRecoverable) "Likely recoverable" else "May require SafeMode or close"
         val restart = if (restartRequired) "Restart recommended" else "In-session recovery"
         return "Stage: ${failedStage.displayName} | $rec\nData: $modifiesUserDataNote | $restart"
     }
@@ -64,13 +72,15 @@ data class WatchdogIssue(
 sealed class RecoveryActionResult {
     data object Recovered : RecoveryActionResult()
     data class ShowIssue(val nextIssue: WatchdogIssue) : RecoveryActionResult()
+    data object DismissedWaiting : RecoveryActionResult()
 }
 
 /**
- * Loading-screen watchdog that performs immediate startup file integrity checks
- * (`files/settings.json`, registry CBOR cache, UI layout, font config), monitors
- * stage timings and the OpenGL render heartbeat until the first frame completes,
- * and coordinates bounded, category-specific recovery including Safe Mode.
+ * Progress-aware startup watchdog with per-stage no-progress budgets.
+ *
+ * Measures time since the last reported progress heartbeat rather than raw elapsed time,
+ * so a slow stage that keeps reporting progress never trips as a hang. Preserves the
+ * off-UI-thread SafeMode restart path and single-flight guard.
  */
 class StartupWatchdog(
     private val context: Context,
@@ -79,10 +89,21 @@ class StartupWatchdog(
     private val onIssueDetected: (WatchdogIssue) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val useCustomTimeoutOverride = freezeTimeoutMs != DEFAULT_FREEZE_TIMEOUT_MS
+    private val pollIntervalMs = (freezeTimeoutMs / 5L).coerceIn(25L, DEFAULT_POLL_INTERVAL_MS)
+
     private var isStarted = false
     private var isResumed = true
     private var isDisposed = false
+    private var isShuttingDown = false
     private var hasReportedCurrentIssue = false
+    private var monitorStartMs = 0L
+    private var lastObservedProgressSeq: Long = -1L
+    private var lastProgressUptimeMs: Long = 0L
+    private var lastSlowWarningStage: StartupLifecycleStage? = null
+    private var lastBackgroundWarningSeq: Long = -1L
+    private var hasWaitedOnCurrentStage = false
+    private var currentActiveStageObserved: StartupLifecycleStage? = null
 
     private val timingLock = Any()
     private val _stageTimings = mutableListOf<StartupStageTiming>()
@@ -94,6 +115,12 @@ class StartupWatchdog(
         get() = synchronized(timingLock) { _recoveryHistory.toList() }
 
     private val attemptCounts = HashMap<Pair<StartupStage, StartupFailureCategory>, Int>()
+
+    @Volatile
+    internal var trackerOverrideForTest: StartupLifecycleTracker? = null
+
+    private val tracker: StartupLifecycleTracker
+        get() = trackerOverrideForTest ?: engine.startupLifecycleTracker
 
     @Volatile
     var currentStage: StartupStage = StartupStage.WATCHDOG_ACTIVE
@@ -132,6 +159,16 @@ class StartupWatchdog(
     }
 
     /**
+     * Marks the watchdog as shutting down so any late watchdog trip maps to
+     * [WatchdogState.SHUTDOWN_TRIP].
+     */
+    fun notifyShuttingDown() {
+        isShuttingDown = true
+        tracker.markShuttingDown()
+        mainHandler.removeCallbacks(heartbeatPollRunnable)
+    }
+
+    /**
      * Executes engine startup inside a recoverable boundary after startup file inspection passes.
      */
     fun runProtectedEngineStartup(safeModeConfig: SafeModeConfig = engine.activeSafeModeConfig): Boolean {
@@ -139,7 +176,7 @@ class StartupWatchdog(
         val result = engine.initializeStartup(safeModeConfig)
         return if (result.isSuccess) {
             if (!engine.hasRenderedFirstFrame && isResumed && !isDisposed && !hasReportedCurrentIssue) {
-                scheduleFreezeTimer()
+                scheduleHeartbeatPoll()
             }
             true
         } else {
@@ -149,21 +186,144 @@ class StartupWatchdog(
         }
     }
 
-    private val freezeTimeoutRunnable = Runnable {
+    private val heartbeatPollRunnable = Runnable {
         if (isDisposed || !isResumed || hasReportedCurrentIssue) return@Runnable
         if (engine.hasRenderedFirstFrame) return@Runnable
+        evaluateHeartbeatNow()
+        if (!isDisposed && isResumed && !hasReportedCurrentIssue && !engine.hasRenderedFirstFrame) {
+            scheduleHeartbeatPoll()
+        }
+    }
 
+    /**
+     * Evaluates the current progress heartbeat against the active stage's no-progress budget.
+     * Exposed internally for deterministic testing.
+     */
+    internal fun evaluateHeartbeatNow() {
+        if (isDisposed || !isResumed || hasReportedCurrentIssue || engine.hasRenderedFirstFrame) return
+
+        val tracker = this.tracker
+        if (isShuttingDown || tracker.isShuttingDown) {
+            emitIssueOnMainThread(
+                buildStateIssue(
+                    state = WatchdogState.SHUTDOWN_TRIP,
+                    stage = currentStage,
+                    lifecycleStage = tracker.activeStage,
+                    kind = WatchdogIssueKind.STARTUP_FREEZE,
+                    statusLine = "Shutdown active",
+                    startupFailure = null
+                )
+            )
+            return
+        }
+
+        val activeStage = tracker.activeStage
+        if (activeStage != currentActiveStageObserved) {
+            currentActiveStageObserved = activeStage
+            hasWaitedOnCurrentStage = false
+            lastSlowWarningStage = null
+        }
+
+        val budgetMs = effectiveBudgetMs(activeStage)
+        val nowMs = SystemClock.uptimeMillis()
+        val hasTrackerHeartbeat = tracker.lastProgressNanos > 0L
+        val currentSeq = tracker.progressSequence
+        if (currentSeq != lastObservedProgressSeq) {
+            lastObservedProgressSeq = currentSeq
+            lastProgressUptimeMs = nowMs
+        }
+        val noProgressMs = when {
+            trackerOverrideForTest != null && hasTrackerHeartbeat -> tracker.msSinceLastProgress()
+            hasTrackerHeartbeat -> maxOf(
+                tracker.msSinceLastProgress(),
+                (nowMs - lastProgressUptimeMs).coerceAtLeast(0L)
+            )
+            else -> (nowMs - monitorStartMs).coerceAtLeast(0L)
+        }
+        val stageElapsedMs = if (tracker.activeStageStartNanos > 0L) {
+            tracker.activeStageElapsedMs()
+        } else {
+            (nowMs - monitorStartMs).coerceAtLeast(0L)
+        }
+
+        // Case 1: Progress heartbeat is healthy (within no-progress budget).
+        // Never trip NO_PROGRESS_DETECTED or STAGE_TIMED_OUT while progress is being reported!
+        if (noProgressMs < budgetMs) {
+            if (tracker.isBackgroundWorkActive && stageElapsedMs >= budgetMs) {
+                if (lastBackgroundWarningSeq != tracker.progressSequence && !hasWaitedOnCurrentStage) {
+                    lastBackgroundWarningSeq = tracker.progressSequence
+                    emitIssueOnMainThread(
+                        buildStateIssue(
+                            state = WatchdogState.BACKGROUND_WORK_RUNNING,
+                            stage = mapLifecycleToStartupStage(activeStage) ?: currentStage,
+                            lifecycleStage = activeStage,
+                            kind = WatchdogIssueKind.STARTUP_FREEZE,
+                            statusLine = "Waiting on background work",
+                            startupFailure = null
+                        )
+                    )
+                }
+                return
+            }
+            if (activeStage != null && stageElapsedMs >= budgetMs &&
+                lastSlowWarningStage != activeStage && !hasWaitedOnCurrentStage
+            ) {
+                val slowState = activeStage.slowWatchdogState
+                if (slowState != null) {
+                    lastSlowWarningStage = activeStage
+                    emitIssueOnMainThread(
+                        buildStateIssue(
+                            state = slowState,
+                            stage = mapLifecycleToStartupStage(activeStage) ?: currentStage,
+                            lifecycleStage = activeStage,
+                            kind = kindForLifecycleStage(activeStage),
+                            statusLine = "Still reporting progress",
+                            startupFailure = null
+                        )
+                    )
+                }
+            }
+            return
+        }
+
+        // Case 2: No progress heartbeat for >= stage budget.
         val fileIssue = inspectStartupFiles(context, engine.settingsManager)
-        val issue = fileIssue ?: buildRuntimeFailureIssue(
-            startupFailure = engine.startupFailure,
-            isTimeout = engine.startupFailure == null
-        )
+        val issue = fileIssue ?: if (engine.startupFailure != null) {
+            buildRuntimeFailureIssue(
+                startupFailure = engine.startupFailure,
+                isTimeout = false,
+                lifecycleStage = activeStage
+            )
+        } else {
+            val state = if (hasWaitedOnCurrentStage) {
+                WatchdogState.STAGE_TIMED_OUT
+            } else {
+                WatchdogState.NO_PROGRESS_DETECTED
+            }
+            val stage = mapLifecycleToStartupStage(activeStage) ?: currentStage
+            buildStateIssue(
+                state = state,
+                stage = stage,
+                lifecycleStage = activeStage,
+                kind = kindForLifecycleStage(activeStage),
+                statusLine = if (state == WatchdogState.STAGE_TIMED_OUT) "Time budget exceeded" else "No progress heartbeat",
+                startupFailure = null
+            )
+        }
         emitIssueOnMainThread(issue)
+    }
+
+    fun effectiveBudgetMs(stage: StartupLifecycleStage?): Long {
+        if (useCustomTimeoutOverride) return freezeTimeoutMs
+        return stage?.noProgressBudgetMs ?: freezeTimeoutMs
     }
 
     fun start() {
         if (isDisposed || isStarted) return
         isStarted = true
+        monitorStartMs = SystemClock.uptimeMillis()
+        lastProgressUptimeMs = monitorStartMs
+        lastObservedProgressSeq = tracker.progressSequence
 
         // 1. Immediate pre-frame integrity check on startup files (catches malformed files instantly)
         val immediateIssue = inspectStartupFiles(context, engine.settingsManager)
@@ -178,9 +338,9 @@ class StartupWatchdog(
             return
         }
 
-        // 3. Arm the main-thread frame freeze timer until the first frame draws cleanly
+        // 3. Start heartbeat polling until the first frame renders cleanly
         if (!engine.hasRenderedFirstFrame) {
-            scheduleFreezeTimer()
+            scheduleHeartbeatPoll()
         }
     }
 
@@ -192,18 +352,21 @@ class StartupWatchdog(
             if (fileIssue != null) {
                 emitIssueOnMainThread(enrichWithAttemptBudget(fileIssue))
             } else {
-                scheduleFreezeTimer()
+                monitorStartMs = SystemClock.uptimeMillis()
+                lastProgressUptimeMs = monitorStartMs
+                lastObservedProgressSeq = tracker.progressSequence
+                scheduleHeartbeatPoll()
             }
         }
     }
 
     fun onActivityPaused() {
         isResumed = false
-        mainHandler.removeCallbacks(freezeTimeoutRunnable)
+        mainHandler.removeCallbacks(heartbeatPollRunnable)
     }
 
     fun notifyFirstFrameRendered() {
-        mainHandler.removeCallbacks(freezeTimeoutRunnable)
+        mainHandler.removeCallbacks(heartbeatPollRunnable)
         synchronized(timingLock) {
             attemptCounts.clear()
             clearAttemptMarkerSafely()
@@ -216,14 +379,39 @@ class StartupWatchdog(
 
     fun notifyStartupFailure(error: Throwable) {
         if (isDisposed || hasReportedCurrentIssue) return
+        if (isShuttingDown || tracker.isShuttingDown) {
+            emitIssueOnMainThread(
+                buildStateIssue(
+                    state = WatchdogState.SHUTDOWN_TRIP,
+                    stage = currentStage,
+                    lifecycleStage = tracker.activeStage,
+                    kind = WatchdogIssueKind.STARTUP_FREEZE,
+                    statusLine = "Shutdown active",
+                    startupFailure = error
+                )
+            )
+            return
+        }
         val fileIssue = inspectStartupFiles(context, engine.settingsManager)
-        val issue = fileIssue?.let { enrichWithAttemptBudget(it) }
-            ?: buildRuntimeFailureIssue(error, isTimeout = false)
+        val issue = if (isOutOfMemoryError(error)) {
+            buildRuntimeFailureIssue(
+                startupFailure = error,
+                isTimeout = false,
+                lifecycleStage = tracker.activeStage
+            )
+        } else {
+            fileIssue?.let { enrichWithAttemptBudget(it) }
+                ?: buildRuntimeFailureIssue(
+                    startupFailure = error,
+                    isTimeout = false,
+                    lifecycleStage = tracker.activeStage
+                )
+        }
         emitIssueOnMainThread(issue)
     }
 
     /**
-     * Repairs or resets the problematic file for [issue], re-applies state to [engine],
+     * Repairs or resets the problematic file/dependency for [issue], re-applies state to [engine],
      * and returns the next detected startup issue (if another file is also malformed) or `null`.
      */
     fun replaceAndRecover(issue: WatchdogIssue): WatchdogIssue? {
@@ -233,6 +421,7 @@ class StartupWatchdog(
         Log.i(TAG, "Watchdog repair for ${issue.kind} (${issue.displayFilePath}) success=$success")
 
         hasReportedCurrentIssue = false
+        hasWaitedOnCurrentStage = false
         val nextIssue = inspectStartupFiles(context, engine.settingsManager)
         if (nextIssue != null) {
             val enriched = enrichWithAttemptBudget(nextIssue)
@@ -241,7 +430,8 @@ class StartupWatchdog(
         }
 
         if (!engine.hasRenderedFirstFrame && isResumed && !isDisposed) {
-            scheduleFreezeTimer()
+            monitorStartMs = SystemClock.uptimeMillis()
+            scheduleHeartbeatPoll()
         }
         return null
     }
@@ -252,6 +442,18 @@ class StartupWatchdog(
      */
     fun executeAction(issue: WatchdogIssue, action: RecoveryAction): RecoveryActionResult {
         return when (action) {
+            RecoveryAction.WAIT -> {
+                hasReportedCurrentIssue = false
+                hasWaitedOnCurrentStage = true
+                lastSlowWarningStage = tracker.activeStage
+                recordRecoveryAttempt(issue, action, true, "Waiting for stage to finish")
+                if (!engine.hasRenderedFirstFrame && isResumed && !isDisposed) {
+                    monitorStartMs = SystemClock.uptimeMillis()
+                    scheduleHeartbeatPoll()
+                }
+                RecoveryActionResult.DismissedWaiting
+            }
+
             RecoveryAction.REPLACE_WITH_REPAIRED,
             RecoveryAction.REBUILD_CACHE -> {
                 val next = replaceAndRecover(issue)
@@ -279,7 +481,8 @@ class StartupWatchdog(
                     RecoveryActionResult.ShowIssue(enriched)
                 } else {
                     if (!engine.hasRenderedFirstFrame && isResumed && !isDisposed) {
-                        scheduleFreezeTimer()
+                        monitorStartMs = SystemClock.uptimeMillis()
+                        scheduleHeartbeatPoll()
                     }
                     RecoveryActionResult.Recovered
                 }
@@ -287,22 +490,9 @@ class StartupWatchdog(
 
             RecoveryAction.RETRY -> {
                 val nextAttemptCount = incrementAttemptCount(issue.failedStage, issue.failureCategory)
-                if (nextAttemptCount > MAX_RETRY_ATTEMPTS) {
-                    val loopBlocked = buildRuntimeFailureIssue(
-                        startupFailure = engine.startupFailure ?: IllegalStateException(
-                            "Repeated deterministic failure at ${issue.failedStage.displayName}"
-                        ),
-                        isTimeout = issue.failureCategory == StartupFailureCategory.FIRST_FRAME_TIMEOUT,
-                        explicitStage = issue.failedStage,
-                        explicitCategory = issue.failureCategory,
-                        explicitAttempts = nextAttemptCount
-                    )
-                    recordRecoveryAttempt(issue, action, false, "Retry limit reached ($nextAttemptCount)")
-                    hasReportedCurrentIssue = true
-                    return RecoveryActionResult.ShowIssue(loopBlocked)
-                }
                 recordStage(StartupStage.RECOVERING)
                 hasReportedCurrentIssue = false
+                hasWaitedOnCurrentStage = false
                 val fileIssue = inspectStartupFiles(context, engine.settingsManager)
                 if (fileIssue != null) {
                     val enriched = enrichWithAttemptBudget(fileIssue)
@@ -314,16 +504,18 @@ class StartupWatchdog(
                 recordRecoveryAttempt(issue, action, ok)
                 if (ok) {
                     if (!engine.hasRenderedFirstFrame && isResumed && !isDisposed) {
-                        scheduleFreezeTimer()
+                        monitorStartMs = SystemClock.uptimeMillis()
+                        scheduleHeartbeatPoll()
                     }
                     RecoveryActionResult.Recovered
                 } else {
                     val failureIssue = buildRuntimeFailureIssue(
                         startupFailure = engine.startupFailure,
-                        isTimeout = false,
+                        isTimeout = issue.watchdogState == WatchdogState.STAGE_TIMED_OUT,
                         explicitStage = engine.startupFailureStage ?: issue.failedStage,
                         explicitCategory = engine.startupFailureCategory ?: issue.failureCategory,
-                        explicitAttempts = nextAttemptCount
+                        explicitAttempts = nextAttemptCount,
+                        lifecycleStage = engine.startupLifecycleTracker.activeStage
                     )
                     hasReportedCurrentIssue = true
                     RecoveryActionResult.ShowIssue(failureIssue)
@@ -333,15 +525,17 @@ class StartupWatchdog(
             RecoveryAction.ENTER_SAFE_MODE -> {
                 recordStage(StartupStage.RECOVERING)
                 hasReportedCurrentIssue = false
+                hasWaitedOnCurrentStage = false
                 val safeConfig = SafeModeConfig(
                     enabled = true,
                     reason = "${issue.failureCategory.displayName} at ${issue.failedStage.displayName}"
                 )
                 val ok = engine.initializeStartup(safeConfig).isSuccess
-                recordRecoveryAttempt(issue, action, ok, "Safe Mode=${safeConfig.enabled}")
+                recordRecoveryAttempt(issue, action, ok, "SafeMode=${safeConfig.enabled}")
                 if (ok) {
                     if (!engine.hasRenderedFirstFrame && isResumed && !isDisposed) {
-                        scheduleFreezeTimer()
+                        monitorStartMs = SystemClock.uptimeMillis()
+                        scheduleHeartbeatPoll()
                     }
                     RecoveryActionResult.Recovered
                 } else {
@@ -350,7 +544,8 @@ class StartupWatchdog(
                         isTimeout = false,
                         explicitStage = engine.startupFailureStage ?: issue.failedStage,
                         explicitCategory = engine.startupFailureCategory ?: issue.failureCategory,
-                        explicitAttempts = issue.attemptCount + 1
+                        explicitAttempts = issue.attemptCount + 1,
+                        lifecycleStage = engine.startupLifecycleTracker.activeStage
                     )
                     hasReportedCurrentIssue = true
                     RecoveryActionResult.ShowIssue(stillFailed)
@@ -363,7 +558,7 @@ class StartupWatchdog(
     }
 
     /**
-     * Exits Safe Mode back into normal runtime configuration without altering `settings.json`.
+     * Exits SafeMode back into normal runtime configuration without altering `settings.json`.
      */
     fun restartNormally(): Boolean {
         val result = engine.restartNormallyFromSafeMode()
@@ -414,14 +609,13 @@ class StartupWatchdog(
     }
 
     private fun incrementAttemptCount(stage: StartupStage, category: StartupFailureCategory): Int {
-        val updated = synchronized(timingLock) {
+        return synchronized(timingLock) {
             val key = stage to category
             val next = (attemptCounts[key] ?: 0) + 1
             attemptCounts[key] = next
             saveAttemptMarkerSafely(stage, category, next)
             next
         }
-        return updated
     }
 
     private fun recordRecoveryAttempt(
@@ -446,13 +640,63 @@ class StartupWatchdog(
 
     private fun enrichWithAttemptBudget(issue: WatchdogIssue): WatchdogIssue {
         val attempts = incrementAttemptCount(issue.failedStage, issue.failureCategory)
-        val actions = supportedActionsFor(
-            category = issue.failureCategory,
-            attemptCount = attempts,
-            hasValidBackup = issue.hasValidBackup,
-            isSafeModeActive = engine.activeSafeModeConfig.enabled
+        val actions = supportedActionsForState(
+            state = issue.watchdogState,
+            stage = issue.failedStage,
+            kind = issue.kind,
+            hasValidBackup = issue.hasValidBackup
         )
         return issue.copy(attemptCount = attempts, supportedActions = actions)
+    }
+
+    private fun buildStateIssue(
+        state: WatchdogState,
+        stage: StartupStage,
+        lifecycleStage: StartupLifecycleStage?,
+        kind: WatchdogIssueKind,
+        statusLine: String,
+        startupFailure: Throwable?
+    ): WatchdogIssue {
+        val category = inferCategoryFromStage(stage)
+        val attempts = incrementAttemptCount(stage, category)
+        val stageLabel = stageDisplayName(lifecycleStage, stage)
+        val description = state.descriptionFor(stageLabel)
+        val resettable = isResettable(stage, lifecycleStage, kind)
+        val actions = supportedActionsForState(
+            state = state,
+            stage = stage,
+            lifecycleStage = lifecycleStage,
+            kind = kind,
+            hasValidBackup = false
+        )
+        val replaceCaption = replaceDescriptionFor(stage, lifecycleStage, kind)
+        val replaceLabel = if (kind == WatchdogIssueKind.MALFORMED_CBOR_CACHE ||
+            lifecycleStage == StartupLifecycleStage.REGISTRY_BOOTSTRAP ||
+            lifecycleStage == StartupLifecycleStage.CBOR_CACHE
+        ) {
+            "Rebuild Cache"
+        } else {
+            "Replace"
+        }
+        return WatchdogIssue(
+            kind = kind,
+            title = state.title,
+            displayFilePath = displayPathFor(category, lifecycleStage),
+            statusLine = statusLine,
+            detailText = description,
+            replaceButtonLabel = replaceLabel,
+            replaceDescription = replaceCaption,
+            targetFile = engine.settingsManager.settingsFile,
+            repairedSettings = if (resettable) GameSettings() else null,
+            failedStage = stage,
+            failureCategory = category,
+            likelyRecoverable = state != WatchdogState.OUT_OF_APP_MEMORY,
+            modifiesUserDataNote = "User worlds are never deleted.",
+            restartRequired = category == StartupFailureCategory.GL_RENDERER_INIT,
+            attemptCount = attempts,
+            watchdogState = state,
+            supportedActions = actions
+        )
     }
 
     private fun buildRuntimeFailureIssue(
@@ -460,72 +704,79 @@ class StartupWatchdog(
         isTimeout: Boolean,
         explicitStage: StartupStage? = null,
         explicitCategory: StartupFailureCategory? = null,
-        explicitAttempts: Int? = null
+        explicitAttempts: Int? = null,
+        lifecycleStage: StartupLifecycleStage? = null
     ): WatchdogIssue {
-        val stage = explicitStage ?: engine.startupFailureStage ?: currentStage
+        val isOom = isOutOfMemoryError(startupFailure)
+        val stage = explicitStage ?: engine.startupFailureStage ?: mapLifecycleToStartupStage(lifecycleStage) ?: currentStage
         val category = explicitCategory ?: when {
             isTimeout -> StartupFailureCategory.FIRST_FRAME_TIMEOUT
             engine.startupFailureCategory != null -> engine.startupFailureCategory!!
             else -> inferCategoryFromStage(stage)
         }
         val attempts = explicitAttempts ?: incrementAttemptCount(stage, category)
-        val loopBlocked = attempts >= MAX_RETRY_ATTEMPTS
-
-        val kind = when (category) {
-            StartupFailureCategory.REGISTRY_OR_CONTENT -> WatchdogIssueKind.REGISTRY_FAILURE
-            StartupFailureCategory.GL_RENDERER_INIT -> WatchdogIssueKind.RENDERER_FAILURE
-            StartupFailureCategory.CACHE_INTEGRITY -> WatchdogIssueKind.MALFORMED_CBOR_CACHE
-            StartupFailureCategory.SETTINGS_INTEGRITY -> WatchdogIssueKind.MALFORMED_SETTINGS
+        val state = when {
+            isShuttingDown || engine.startupLifecycleTracker.isShuttingDown -> WatchdogState.SHUTDOWN_TRIP
+            isOom -> WatchdogState.OUT_OF_APP_MEMORY
+            isTimeout -> WatchdogState.STAGE_TIMED_OUT
+            else -> WatchdogState.NO_PROGRESS_DETECTED
+        }
+        val kind = when {
+            isOom -> WatchdogIssueKind.OUT_OF_MEMORY
+            lifecycleStage == StartupLifecycleStage.MOD_LOADER_SCAN -> WatchdogIssueKind.CONTENT_SCAN_FAILURE
+            category == StartupFailureCategory.REGISTRY_OR_CONTENT -> WatchdogIssueKind.REGISTRY_FAILURE
+            category == StartupFailureCategory.GL_RENDERER_INIT -> WatchdogIssueKind.RENDERER_FAILURE
+            category == StartupFailureCategory.CACHE_INTEGRITY -> WatchdogIssueKind.MALFORMED_CBOR_CACHE
+            category == StartupFailureCategory.SETTINGS_INTEGRITY -> WatchdogIssueKind.MALFORMED_SETTINGS
             else -> WatchdogIssueKind.STARTUP_FREEZE
         }
 
-        val errorNote = startupFailure?.let {
-            "Failure at ${stage.displayName}: ${it::class.java.simpleName}: ${it.message ?: "unknown error"}."
-        } ?: "Rendering did not produce a first frame within ${freezeTimeoutMs / 1000L}s (stage: ${stage.displayName})."
-
-        val loopNote = if (loopBlocked && !engine.activeSafeModeConfig.enabled) {
-            " Repeated deterministic failures detected (attempt $attempts); Safe Mode is recommended."
+        val stageLabel = stageDisplayName(lifecycleStage, stage)
+        val detail = if (isOom || state == WatchdogState.SHUTDOWN_TRIP) {
+            state.descriptionFor(stageLabel)
         } else {
-            ""
+            val base = state.descriptionFor(stageLabel)
+            val errSummary = startupFailure?.let {
+                " (${it::class.java.simpleName}: ${it.message ?: "error"})"
+            }.orEmpty()
+            base + errSummary
         }
 
-        val actions = supportedActionsFor(
-            category = category,
-            attemptCount = attempts,
-            hasValidBackup = false,
-            isSafeModeActive = engine.activeSafeModeConfig.enabled
+        val actions = supportedActionsForState(
+            state = state,
+            stage = stage,
+            lifecycleStage = lifecycleStage,
+            kind = kind,
+            hasValidBackup = false
         )
-
-        val primaryLabel = when {
-            RecoveryAction.RETRY in actions -> "Retry"
-            RecoveryAction.REBUILD_CACHE in actions -> "Rebuild Cache"
-            else -> "Replace"
+        val replaceCaption = replaceDescriptionFor(stage, lifecycleStage, kind)
+        val replaceLabel = if (kind == WatchdogIssueKind.MALFORMED_CBOR_CACHE || kind == WatchdogIssueKind.REGISTRY_FAILURE) {
+            "Rebuild Cache"
+        } else {
+            "Replace"
         }
 
         return WatchdogIssue(
             kind = kind,
-            title = "TESSELLATE FROZE",
-            displayFilePath = when (category) {
-                StartupFailureCategory.REGISTRY_OR_CONTENT -> "registry / content initialization"
-                StartupFailureCategory.GL_RENDERER_INIT -> "renderer / OpenGL setup"
-                else -> "../../files/settings.json"
+            title = state.title,
+            displayFilePath = displayPathFor(category, lifecycleStage),
+            statusLine = when {
+                isOom -> "Out of memory"
+                startupFailure != null -> "Startup failed"
+                else -> "No progress heartbeat"
             },
-            statusLine = if (startupFailure != null) "Startup FAILED" else "Loading STALLED",
-            detailText = "$errorNote$loopNote",
-            replaceButtonLabel = primaryLabel,
-            replaceDescription = if (primaryLabel == "Retry") {
-                "Retry initialization step"
-            } else {
-                "Replace with repaired version or default settings"
-            },
+            detailText = detail,
+            replaceButtonLabel = replaceLabel,
+            replaceDescription = replaceCaption,
             targetFile = engine.settingsManager.settingsFile,
-            repairedSettings = GameSettings(),
+            repairedSettings = if (isResettable(stage, lifecycleStage, kind)) GameSettings() else null,
             failedStage = stage,
             failureCategory = category,
-            likelyRecoverable = category.likelyRecoverable || !engine.activeSafeModeConfig.enabled,
+            likelyRecoverable = !isOom,
             modifiesUserDataNote = "User worlds are never deleted.",
             restartRequired = category == StartupFailureCategory.GL_RENDERER_INIT,
             attemptCount = attempts,
+            watchdogState = state,
             supportedActions = actions
         )
     }
@@ -591,17 +842,17 @@ class StartupWatchdog(
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    private fun scheduleFreezeTimer() {
-        mainHandler.removeCallbacks(freezeTimeoutRunnable)
+    private fun scheduleHeartbeatPoll() {
+        mainHandler.removeCallbacks(heartbeatPollRunnable)
         if (!isDisposed && isResumed && !engine.hasRenderedFirstFrame && !hasReportedCurrentIssue) {
-            mainHandler.postDelayed(freezeTimeoutRunnable, freezeTimeoutMs)
+            mainHandler.postDelayed(heartbeatPollRunnable, pollIntervalMs)
         }
     }
 
     private fun emitIssueOnMainThread(issue: WatchdogIssue) {
         if (isDisposed || hasReportedCurrentIssue) return
         hasReportedCurrentIssue = true
-        mainHandler.removeCallbacks(freezeTimeoutRunnable)
+        mainHandler.removeCallbacks(heartbeatPollRunnable)
         if (Looper.myLooper() == Looper.getMainLooper()) {
             onIssueDetected(issue)
         } else {
@@ -615,9 +866,194 @@ class StartupWatchdog(
 
     companion object {
         private const val TAG = "Tessellate.Watchdog"
-        const val DEFAULT_FREEZE_TIMEOUT_MS = 6000L
+        const val DEFAULT_FREEZE_TIMEOUT_MS = 8_000L
+        const val DEFAULT_POLL_INTERVAL_MS = 250L
         const val MAX_RETRY_ATTEMPTS = 2
         const val ATTEMPT_MARKER_FILENAME = "watchdog_attempt_marker.json"
+
+        /**
+         * Returns true if [error] or any nested cause (up to depth 16) is an [OutOfMemoryError].
+         */
+        fun isOutOfMemoryError(error: Throwable?): Boolean {
+            var cur: Throwable? = error
+            var depth = 0
+            while (cur != null && depth < 16) {
+                if (cur is OutOfMemoryError) return true
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
+
+        fun mapLifecycleToStartupStage(stage: StartupLifecycleStage?): StartupStage? = when (stage) {
+            StartupLifecycleStage.SETTINGS_DEBUG_LOAD,
+            StartupLifecycleStage.SETTINGS_NORMAL_LOAD -> StartupStage.SETTINGS_LOADING
+            StartupLifecycleStage.REGISTRY_BOOTSTRAP -> StartupStage.REGISTRY_INITIALIZING
+            StartupLifecycleStage.CBOR_CACHE -> StartupStage.CACHE_VALIDATION
+            StartupLifecycleStage.TEXTURE_ATLAS_BUILD,
+            StartupLifecycleStage.RENDERER_INIT -> StartupStage.RENDERER_INITIALIZING
+            StartupLifecycleStage.AUDIO_FRAMEWORK_INIT,
+            StartupLifecycleStage.MOD_LOADER_SCAN,
+            StartupLifecycleStage.LUAKT_RUNTIME_INIT,
+            StartupLifecycleStage.WORLD_CODE_INIT -> StartupStage.MODS_INITIALIZING
+            StartupLifecycleStage.FIRST_FRAME_PRESENTED -> StartupStage.FIRST_FRAME_PRODUCED
+            StartupLifecycleStage.READY -> StartupStage.READY
+            else -> null
+        }
+
+        fun kindForLifecycleStage(stage: StartupLifecycleStage?): WatchdogIssueKind = when (stage) {
+            StartupLifecycleStage.SETTINGS_DEBUG_LOAD,
+            StartupLifecycleStage.SETTINGS_NORMAL_LOAD -> WatchdogIssueKind.MALFORMED_SETTINGS
+            StartupLifecycleStage.REGISTRY_BOOTSTRAP,
+            StartupLifecycleStage.CBOR_CACHE -> WatchdogIssueKind.REGISTRY_FAILURE
+            StartupLifecycleStage.MOD_LOADER_SCAN -> WatchdogIssueKind.CONTENT_SCAN_FAILURE
+            StartupLifecycleStage.TEXTURE_ATLAS_BUILD,
+            StartupLifecycleStage.RENDERER_INIT -> WatchdogIssueKind.RENDERER_FAILURE
+            else -> WatchdogIssueKind.STARTUP_FREEZE
+        }
+
+        private fun stageDisplayName(lifecycleStage: StartupLifecycleStage?, stage: StartupStage): String {
+            return when (lifecycleStage) {
+                StartupLifecycleStage.SETTINGS_DEBUG_LOAD,
+                StartupLifecycleStage.SETTINGS_NORMAL_LOAD -> "Settings load"
+                StartupLifecycleStage.REGISTRY_BOOTSTRAP,
+                StartupLifecycleStage.CBOR_CACHE -> "Registry initialization"
+                StartupLifecycleStage.TEXTURE_ATLAS_BUILD -> "Texture atlas build"
+                StartupLifecycleStage.RENDERER_INIT -> "Renderer initialization"
+                StartupLifecycleStage.WORLD_CODE_INIT -> "World initialization"
+                StartupLifecycleStage.AUDIO_FRAMEWORK_INIT -> "Audio initialization"
+                StartupLifecycleStage.MOD_LOADER_SCAN,
+                StartupLifecycleStage.LUAKT_RUNTIME_INIT -> "Content scan"
+                else -> stage.displayName
+            }
+        }
+
+        private fun displayPathFor(category: StartupFailureCategory, lifecycleStage: StartupLifecycleStage?): String {
+            return when (lifecycleStage) {
+                StartupLifecycleStage.SETTINGS_DEBUG_LOAD,
+                StartupLifecycleStage.SETTINGS_NORMAL_LOAD -> "settings.json"
+                StartupLifecycleStage.REGISTRY_BOOTSTRAP,
+                StartupLifecycleStage.CBOR_CACHE -> "content/data.cbor"
+                StartupLifecycleStage.TEXTURE_ATLAS_BUILD,
+                StartupLifecycleStage.RENDERER_INIT,
+                StartupLifecycleStage.WORLD_CODE_INIT,
+                StartupLifecycleStage.AUDIO_FRAMEWORK_INIT,
+                StartupLifecycleStage.MOD_LOADER_SCAN,
+                StartupLifecycleStage.LUAKT_RUNTIME_INIT,
+                StartupLifecycleStage.FIRST_FRAME_PRESENTED,
+                StartupLifecycleStage.READY -> ""
+                null -> when (category) {
+                    StartupFailureCategory.SETTINGS_INTEGRITY -> "settings.json"
+                    StartupFailureCategory.CACHE_INTEGRITY -> "content/data.cbor"
+                    else -> ""
+                }
+                else -> ""
+            }
+        }
+
+        /**
+         * Returns true ONLY for resettable stages (settings load, registry bootstrap, content scan,
+         * and config override integrity checks). Renderer, texture atlas, audio, world, OOM, and
+         * shutdown are NOT resettable.
+         */
+        fun isResettable(
+            stage: StartupStage,
+            lifecycleStage: StartupLifecycleStage? = null,
+            kind: WatchdogIssueKind? = null
+        ): Boolean {
+            if (kind == WatchdogIssueKind.OUT_OF_MEMORY || kind == WatchdogIssueKind.RENDERER_FAILURE) {
+                return false
+            }
+            if (lifecycleStage != null) {
+                return lifecycleStage.isResettable
+            }
+            return when (kind) {
+                WatchdogIssueKind.MALFORMED_SETTINGS,
+                WatchdogIssueKind.MALFORMED_CBOR_CACHE,
+                WatchdogIssueKind.MALFORMED_UI_LAYOUT,
+                WatchdogIssueKind.MALFORMED_FONT_CONFIG,
+                WatchdogIssueKind.REGISTRY_FAILURE,
+                WatchdogIssueKind.CONTENT_SCAN_FAILURE -> true
+                else -> when (stage) {
+                    StartupStage.SETTINGS_VALIDATION,
+                    StartupStage.SETTINGS_LOADING,
+                    StartupStage.CACHE_VALIDATION,
+                    StartupStage.UI_FONT_VALIDATION,
+                    StartupStage.REGISTRY_INITIALIZING -> true
+                    else -> false
+                }
+            }
+        }
+
+        private fun replaceDescriptionFor(
+            stage: StartupStage,
+            lifecycleStage: StartupLifecycleStage?,
+            kind: WatchdogIssueKind
+        ): String {
+            return when {
+                kind == WatchdogIssueKind.CONTENT_SCAN_FAILURE || lifecycleStage == StartupLifecycleStage.MOD_LOADER_SCAN ->
+                    "Clear user content folder and retry"
+                kind == WatchdogIssueKind.MALFORMED_CBOR_CACHE ||
+                    kind == WatchdogIssueKind.REGISTRY_FAILURE ||
+                    lifecycleStage == StartupLifecycleStage.REGISTRY_BOOTSTRAP ||
+                    lifecycleStage == StartupLifecycleStage.CBOR_CACHE ->
+                    "Clear registry cache and rebuild from assets"
+                kind == WatchdogIssueKind.MALFORMED_UI_LAYOUT ->
+                    "Replace with default UI layout configuration"
+                kind == WatchdogIssueKind.MALFORMED_FONT_CONFIG ->
+                    "Replace with default bitmap font configuration"
+                kind == WatchdogIssueKind.MALFORMED_SETTINGS ||
+                    lifecycleStage == StartupLifecycleStage.SETTINGS_DEBUG_LOAD ||
+                    lifecycleStage == StartupLifecycleStage.SETTINGS_NORMAL_LOAD ||
+                    stage == StartupStage.SETTINGS_VALIDATION ||
+                    stage == StartupStage.SETTINGS_LOADING ->
+                    "Replace with repaired version or default settings"
+                else ->
+                    "Reset this step's data and retry"
+            }
+        }
+
+        /**
+         * Authoritative button-visibility matrix for all 12 watchdog states:
+         * - `Wait`: ONLY on slow states and `BACKGROUND_WORK_RUNNING`.
+         * - `Retry`, `Close`, `SafeMode`: ALWAYS shown on all 12 states.
+         * - `Replace`: ONLY on resettable stages (settings load, registry bootstrap, content scan).
+         */
+        fun supportedActionsForState(
+            state: WatchdogState,
+            stage: StartupStage,
+            lifecycleStage: StartupLifecycleStage? = null,
+            kind: WatchdogIssueKind? = null,
+            hasValidBackup: Boolean = false
+        ): List<RecoveryAction> {
+            val actions = mutableListOf<RecoveryAction>()
+            if (state.isSlowOrBackground) {
+                actions.add(RecoveryAction.WAIT)
+            }
+            actions.add(RecoveryAction.RETRY)
+            if (hasValidBackup) {
+                actions.add(RecoveryAction.RESTORE_SETTINGS_BACKUP)
+            }
+            if (state != WatchdogState.OUT_OF_APP_MEMORY &&
+                state != WatchdogState.SHUTDOWN_TRIP &&
+                isResettable(stage, lifecycleStage, kind)
+            ) {
+                val replaceAction = if (kind == WatchdogIssueKind.MALFORMED_CBOR_CACHE ||
+                    kind == WatchdogIssueKind.REGISTRY_FAILURE ||
+                    lifecycleStage == StartupLifecycleStage.REGISTRY_BOOTSTRAP ||
+                    lifecycleStage == StartupLifecycleStage.CBOR_CACHE
+                ) {
+                    RecoveryAction.REBUILD_CACHE
+                } else {
+                    RecoveryAction.REPLACE_WITH_REPAIRED
+                }
+                actions.add(replaceAction)
+            }
+            actions.add(RecoveryAction.ENTER_SAFE_MODE)
+            actions.add(RecoveryAction.OPEN_DIAGNOSTICS)
+            actions.add(RecoveryAction.CLOSE_APP)
+            return actions.distinct()
+        }
 
         fun inferCategoryFromStage(stage: StartupStage): StartupFailureCategory = when (stage) {
             StartupStage.SETTINGS_VALIDATION, StartupStage.SETTINGS_LOADING -> StartupFailureCategory.SETTINGS_INTEGRITY
@@ -635,64 +1071,29 @@ class StartupWatchdog(
             hasValidBackup: Boolean,
             isSafeModeActive: Boolean
         ): List<RecoveryAction> {
-            val actions = mutableListOf<RecoveryAction>()
-            val allowRetry = attemptCount < MAX_RETRY_ATTEMPTS
-            when (category) {
-                StartupFailureCategory.SETTINGS_INTEGRITY -> {
-                    if (hasValidBackup) {
-                        actions.add(RecoveryAction.RESTORE_SETTINGS_BACKUP)
-                    }
-                    actions.add(RecoveryAction.REPLACE_WITH_REPAIRED)
-                    if (attemptCount >= MAX_RETRY_ATTEMPTS && !isSafeModeActive) {
-                        actions.add(RecoveryAction.ENTER_SAFE_MODE)
-                    }
-                }
-                StartupFailureCategory.CACHE_INTEGRITY -> {
-                    actions.add(RecoveryAction.REBUILD_CACHE)
-                    if (attemptCount >= MAX_RETRY_ATTEMPTS && !isSafeModeActive) {
-                        actions.add(RecoveryAction.ENTER_SAFE_MODE)
-                    }
-                }
-                StartupFailureCategory.UI_OR_FONT_CONFIG -> {
-                    actions.add(RecoveryAction.REPLACE_WITH_REPAIRED)
-                    if (!isSafeModeActive) {
-                        actions.add(RecoveryAction.ENTER_SAFE_MODE)
-                    }
-                }
-                StartupFailureCategory.REGISTRY_OR_CONTENT -> {
-                    if (allowRetry) {
-                        actions.add(RecoveryAction.RETRY)
-                    }
-                    actions.add(RecoveryAction.REBUILD_CACHE)
-                    if (!isSafeModeActive) {
-                        actions.add(RecoveryAction.ENTER_SAFE_MODE)
-                    }
-                }
-                StartupFailureCategory.GL_RENDERER_INIT,
-                StartupFailureCategory.FIRST_FRAME_TIMEOUT -> {
-                    if (allowRetry) {
-                        actions.add(RecoveryAction.RETRY)
-                    }
-                    if (!isSafeModeActive) {
-                        actions.add(RecoveryAction.ENTER_SAFE_MODE)
-                    }
-                }
-                StartupFailureCategory.WORLD_LOAD,
-                StartupFailureCategory.SAVE_FAILURE -> {
-                    actions.add(RecoveryAction.RETRY)
-                }
-                StartupFailureCategory.UNKNOWN -> {
-                    if (allowRetry) {
-                        actions.add(RecoveryAction.RETRY)
-                    }
-                    if (!isSafeModeActive) {
-                        actions.add(RecoveryAction.ENTER_SAFE_MODE)
-                    }
-                }
+            val stage = when (category) {
+                StartupFailureCategory.SETTINGS_INTEGRITY -> StartupStage.SETTINGS_VALIDATION
+                StartupFailureCategory.CACHE_INTEGRITY -> StartupStage.CACHE_VALIDATION
+                StartupFailureCategory.UI_OR_FONT_CONFIG -> StartupStage.UI_FONT_VALIDATION
+                StartupFailureCategory.REGISTRY_OR_CONTENT -> StartupStage.REGISTRY_INITIALIZING
+                StartupFailureCategory.GL_RENDERER_INIT -> StartupStage.RENDERER_INITIALIZING
+                StartupFailureCategory.FIRST_FRAME_TIMEOUT -> StartupStage.FIRST_FRAME_PRODUCED
+                else -> StartupStage.WATCHDOG_ACTIVE
             }
-            actions.add(RecoveryAction.OPEN_DIAGNOSTICS)
-            actions.add(RecoveryAction.CLOSE_APP)
-            return actions.distinct()
+            val kind = when (category) {
+                StartupFailureCategory.SETTINGS_INTEGRITY -> WatchdogIssueKind.MALFORMED_SETTINGS
+                StartupFailureCategory.CACHE_INTEGRITY -> WatchdogIssueKind.MALFORMED_CBOR_CACHE
+                StartupFailureCategory.UI_OR_FONT_CONFIG -> WatchdogIssueKind.MALFORMED_UI_LAYOUT
+                StartupFailureCategory.REGISTRY_OR_CONTENT -> WatchdogIssueKind.REGISTRY_FAILURE
+                StartupFailureCategory.GL_RENDERER_INIT -> WatchdogIssueKind.RENDERER_FAILURE
+                else -> WatchdogIssueKind.STARTUP_FREEZE
+            }
+            return supportedActionsForState(
+                state = WatchdogState.NO_PROGRESS_DETECTED,
+                stage = stage,
+                kind = kind,
+                hasValidBackup = hasValidBackup
+            )
         }
 
         /**
@@ -710,18 +1111,19 @@ class StartupWatchdog(
                         else ->
                             "Detected invalid data (${settingsCheck.reason}). Valid preferences were salvaged into a repaired version."
                     }
-                    val actions = supportedActionsFor(
-                        category = StartupFailureCategory.SETTINGS_INTEGRITY,
-                        attemptCount = 1,
-                        hasValidBackup = settingsCheck.hasValidBackup,
-                        isSafeModeActive = false
+                    val actions = supportedActionsForState(
+                        state = WatchdogState.NO_PROGRESS_DETECTED,
+                        stage = StartupStage.SETTINGS_VALIDATION,
+                        kind = WatchdogIssueKind.MALFORMED_SETTINGS,
+                        hasValidBackup = settingsCheck.hasValidBackup
                     )
                     return WatchdogIssue(
                         kind = WatchdogIssueKind.MALFORMED_SETTINGS,
-                        title = "TESSELLATE FROZE",
+                        title = WatchdogState.NO_PROGRESS_DETECTED.title,
                         displayFilePath = formatRelativeFilesPath(context, settingsManager.settingsFile),
                         statusLine = "Was MALFORMED",
                         detailText = detail,
+                        replaceButtonLabel = "Replace",
                         replaceDescription = "Replace with repaired version or default settings",
                         targetFile = settingsManager.settingsFile,
                         repairedSettings = settingsCheck.repairedSettings,
@@ -731,6 +1133,7 @@ class StartupWatchdog(
                         modifiesUserDataNote = "Modifies only settings.json (preserves .corrupt backup). Worlds untouched.",
                         restartRequired = false,
                         hasValidBackup = settingsCheck.hasValidBackup,
+                        watchdogState = WatchdogState.NO_PROGRESS_DETECTED,
                         supportedActions = actions
                     )
                 }
@@ -743,7 +1146,7 @@ class StartupWatchdog(
                 if (parsedCbor == null) {
                     return WatchdogIssue(
                         kind = WatchdogIssueKind.MALFORMED_CBOR_CACHE,
-                        title = "TESSELLATE FROZE",
+                        title = WatchdogState.NO_PROGRESS_DETECTED.title,
                         displayFilePath = formatRelativeFilesPath(context, cborFile),
                         statusLine = "Was MALFORMED",
                         detailText = "Binary registry cache is corrupted or truncated. Rebuild cache cleanly from bundled assets.",
@@ -755,11 +1158,12 @@ class StartupWatchdog(
                         likelyRecoverable = true,
                         modifiesUserDataNote = "Rebuilds only disposable cache (data.cbor). Worlds & settings untouched.",
                         restartRequired = false,
-                        supportedActions = supportedActionsFor(
-                            category = StartupFailureCategory.CACHE_INTEGRITY,
-                            attemptCount = 1,
-                            hasValidBackup = false,
-                            isSafeModeActive = false
+                        watchdogState = WatchdogState.NO_PROGRESS_DETECTED,
+                        supportedActions = supportedActionsForState(
+                            state = WatchdogState.NO_PROGRESS_DETECTED,
+                            stage = StartupStage.CACHE_VALIDATION,
+                            kind = WatchdogIssueKind.MALFORMED_CBOR_CACHE,
+                            hasValidBackup = false
                         )
                     )
                 }
@@ -776,10 +1180,11 @@ class StartupWatchdog(
                 if (!validLayout) {
                     return WatchdogIssue(
                         kind = WatchdogIssueKind.MALFORMED_UI_LAYOUT,
-                        title = "TESSELLATE FROZE",
+                        title = WatchdogState.NO_PROGRESS_DETECTED.title,
                         displayFilePath = formatRelativeFilesPath(context, layoutFile),
                         statusLine = "Was MALFORMED",
-                        detailText = "UI layout override JSON is malformed. Replace to restore default layout config or continue in Safe Mode.",
+                        detailText = "UI layout override JSON is malformed. Replace to restore default layout config or continue in SafeMode.",
+                        replaceButtonLabel = "Replace",
                         replaceDescription = "Replace with default UI layout configuration",
                         targetFile = layoutFile,
                         failedStage = StartupStage.UI_FONT_VALIDATION,
@@ -787,11 +1192,12 @@ class StartupWatchdog(
                         likelyRecoverable = true,
                         modifiesUserDataNote = "Restores only UI layout override. Worlds untouched.",
                         restartRequired = false,
-                        supportedActions = supportedActionsFor(
-                            category = StartupFailureCategory.UI_OR_FONT_CONFIG,
-                            attemptCount = 1,
-                            hasValidBackup = false,
-                            isSafeModeActive = false
+                        watchdogState = WatchdogState.NO_PROGRESS_DETECTED,
+                        supportedActions = supportedActionsForState(
+                            state = WatchdogState.NO_PROGRESS_DETECTED,
+                            stage = StartupStage.UI_FONT_VALIDATION,
+                            kind = WatchdogIssueKind.MALFORMED_UI_LAYOUT,
+                            hasValidBackup = false
                         )
                     )
                 }
@@ -807,10 +1213,11 @@ class StartupWatchdog(
                 if (!validFont) {
                     return WatchdogIssue(
                         kind = WatchdogIssueKind.MALFORMED_FONT_CONFIG,
-                        title = "TESSELLATE FROZE",
+                        title = WatchdogState.NO_PROGRESS_DETECTED.title,
                         displayFilePath = formatRelativeFilesPath(context, fontConfigFile),
                         statusLine = "Was MALFORMED",
-                        detailText = "Font config override JSON is malformed. Replace to restore default font config or continue in Safe Mode.",
+                        detailText = "Font config override JSON is malformed. Replace to restore default font config or continue in SafeMode.",
+                        replaceButtonLabel = "Replace",
                         replaceDescription = "Replace with default bitmap font configuration",
                         targetFile = fontConfigFile,
                         failedStage = StartupStage.UI_FONT_VALIDATION,
@@ -818,11 +1225,12 @@ class StartupWatchdog(
                         likelyRecoverable = true,
                         modifiesUserDataNote = "Restores only bitmap font override. Worlds untouched.",
                         restartRequired = false,
-                        supportedActions = supportedActionsFor(
-                            category = StartupFailureCategory.UI_OR_FONT_CONFIG,
-                            attemptCount = 1,
-                            hasValidBackup = false,
-                            isSafeModeActive = false
+                        watchdogState = WatchdogState.NO_PROGRESS_DETECTED,
+                        supportedActions = supportedActionsForState(
+                            state = WatchdogState.NO_PROGRESS_DETECTED,
+                            stage = StartupStage.UI_FONT_VALIDATION,
+                            kind = WatchdogIssueKind.MALFORMED_FONT_CONFIG,
+                            hasValidBackup = false
                         )
                     )
                 }
@@ -831,6 +1239,13 @@ class StartupWatchdog(
             return null
         }
 
+        /**
+         * Resets only the dependency owned by [issue]'s stage:
+         * - Settings load -> reset settings.json (worlds untouched)
+         * - Registry bootstrap -> clear CBOR cache and rebuild
+         * - Content scan -> clear user content directory (worlds & settings untouched)
+         * - Renderer / atlas / audio / OOM -> never resets settings or cache
+         */
         fun applyReplacementRepair(
             context: Context,
             engine: TessellateEngine,
@@ -858,6 +1273,10 @@ class StartupWatchdog(
                         false
                     }
                 }
+                WatchdogIssueKind.CONTENT_SCAN_FAILURE -> {
+                    val contentDir = AndroidContentAssetSource(context).getUserModContentDir()
+                    clearDirectoryContentsSafely(contentDir)
+                }
                 WatchdogIssueKind.MALFORMED_UI_LAYOUT -> {
                     val file = issue.targetFile ?: File(context.filesDir, UiLayoutLoader.LAYOUT_FILE_NAME)
                     replaceOverrideWithAssetOrDelete(context, file, UiLayoutLoader.LAYOUT_FILE_NAME)
@@ -867,20 +1286,10 @@ class StartupWatchdog(
                     replaceOverrideWithAssetOrDelete(context, file, BitmapFontRenderer.FONT_CONFIG_RELATIVE_PATH)
                 }
                 WatchdogIssueKind.STARTUP_FREEZE,
-                WatchdogIssueKind.RENDERER_FAILURE -> {
-                    val cborFile = AndroidContentAssetSource(context).getCborCacheFile()
-                    if (cborFile != null && cborFile.exists()) {
-                        deleteWithArtifacts(cborFile)
-                    }
-                    val cleanSettings = when (val check = engine.settingsManager.inspectSettingsFile()) {
-                        is SettingsManager.SettingsValidationResult.Valid -> check.settings
-                        is SettingsManager.SettingsValidationResult.Malformed -> check.repairedSettings
-                        SettingsManager.SettingsValidationResult.Missing -> GameSettings()
-                    }
-                    val ok = engine.settingsManager.repairAndSaveBlocking(cleanSettings)
-                    engine.applySettings(cleanSettings)
-                    engine.uiRenderer.settingsScreen.rebuildLayout()
-                    ok
+                WatchdogIssueKind.RENDERER_FAILURE,
+                WatchdogIssueKind.OUT_OF_MEMORY -> {
+                    // Non-resettable stages never wipe user settings or caches.
+                    false
                 }
             }
         }
@@ -889,14 +1298,31 @@ class StartupWatchdog(
             val baseFiles = WorldSaveManager.getBaseFilesDir(context)
             val internalFiles = context.filesDir
             return when {
-                file.parentFile?.absolutePath == baseFiles.absolutePath -> "../../files/${file.name}"
+                file.parentFile?.absolutePath == baseFiles.absolutePath -> file.name
                 file.absolutePath.startsWith(baseFiles.absolutePath + File.separator) -> {
-                    "../../files/${file.relativeTo(baseFiles).invariantSeparatorsPath}"
+                    file.relativeTo(baseFiles).invariantSeparatorsPath
                 }
                 file.absolutePath.startsWith(internalFiles.absolutePath + File.separator) -> {
-                    "../../files/${file.relativeTo(internalFiles).invariantSeparatorsPath}"
+                    file.relativeTo(internalFiles).invariantSeparatorsPath
                 }
-                else -> "../../files/${file.name}"
+                else -> file.name
+            }
+        }
+
+        private fun clearDirectoryContentsSafely(dir: File): Boolean {
+            return try {
+                if (!dir.exists()) return true
+                val children = dir.listFiles() ?: return true
+                var allOk = true
+                for (child in children) {
+                    if (!child.deleteRecursively()) {
+                        allOk = false
+                    }
+                }
+                allOk
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed clearing user content dir during watchdog repair", t)
+                false
             }
         }
 

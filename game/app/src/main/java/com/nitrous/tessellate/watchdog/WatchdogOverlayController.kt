@@ -39,6 +39,8 @@ class WatchdogOverlayController(
     val policyMetaText: TextView
     val detailText: TextView
     val replaceColumn: LinearLayout
+    val waitButton: Button
+    val retryButton: Button
     val replaceButton: Button
     val replaceCaptionText: TextView
     val closeButton: Button
@@ -215,6 +217,54 @@ class WatchdogOverlayController(
             gravity = Gravity.TOP
         }
 
+        waitButton = Button(context).apply {
+            tag = "watchdog_wait_button"
+            text = context.getString(R.string.watchdog_wait_label)
+            contentDescription = context.getString(R.string.watchdog_wait_desc)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            visibility = View.GONE
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(44, 96, 146))
+                cornerRadius = 0f
+                setStroke(dp(1), Color.rgb(112, 178, 240))
+            }
+            setOnClickListener {
+                currentIssue?.let { issue ->
+                    onActionClicked?.invoke(issue, RecoveryAction.WAIT)
+                }
+            }
+        }
+
+        retryButton = Button(context).apply {
+            tag = "watchdog_retry_button"
+            text = context.getString(R.string.watchdog_retry_label)
+            contentDescription = context.getString(R.string.watchdog_retry_desc)
+            typeface = pixelBoldTypeface
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            visibility = View.GONE
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(34, 128, 86))
+                cornerRadius = 0f
+                setStroke(dp(1), Color.rgb(88, 218, 156))
+            }
+            setOnClickListener {
+                currentIssue?.let { issue ->
+                    onActionClicked?.invoke(issue, RecoveryAction.RETRY)
+                }
+            }
+        }
+
         replaceColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -223,22 +273,22 @@ class WatchdogOverlayController(
             text = context.getString(R.string.watchdog_replace_label)
             contentDescription = context.getString(R.string.watchdog_replace_desc)
             typeface = pixelBoldTypeface
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(Color.WHITE)
             isAllCaps = false
             minHeight = dp(48)
             minimumHeight = dp(48)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(34, 128, 86))
-                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
+                cornerRadius = 0f
                 setStroke(dp(1), Color.rgb(88, 218, 156))
             }
             setOnClickListener {
                 currentIssue?.let { issue ->
-                    val primaryAction = primaryActionFor(issue)
-                    if (onActionClicked != null && primaryAction != null) {
-                        onActionClicked.invoke(issue, primaryAction)
+                    val replaceAction = replaceActionFor(issue)
+                    if (onActionClicked != null && replaceAction != null) {
+                        onActionClicked.invoke(issue, replaceAction)
                     } else {
                         onReplaceClicked(issue)
                     }
@@ -271,15 +321,15 @@ class WatchdogOverlayController(
             text = context.getString(R.string.watchdog_close_label)
             contentDescription = context.getString(R.string.watchdog_close_desc)
             typeface = pixelBoldTypeface
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(Color.rgb(255, 224, 224))
             isAllCaps = false
             minHeight = dp(48)
             minimumHeight = dp(48)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(102, 34, 42))
-                cornerRadius = 0f // Zero rounded corners (TDD-036 §7)
+                cornerRadius = 0f
                 setStroke(dp(1), Color.rgb(218, 92, 106))
             }
             setOnClickListener { onCloseClicked() }
@@ -303,9 +353,15 @@ class WatchdogOverlayController(
         closeColumn.addView(closeCaptionText)
 
         actionsRow.addView(
-            replaceColumn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f).apply {
-                marginEnd = dp(10)
+            waitButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        actionsRow.addView(
+            retryButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                marginEnd = dp(8)
             }
         )
         actionsRow.addView(
@@ -313,6 +369,13 @@ class WatchdogOverlayController(
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
         )
         cardBodyContainer.addView(actionsRow)
+        cardBodyContainer.addView(
+            replaceColumn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        )
 
         val secondaryRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -600,12 +663,11 @@ class WatchdogOverlayController(
         )
     }
 
-    private fun primaryActionFor(issue: WatchdogIssue): RecoveryAction? {
+    private fun replaceActionFor(issue: WatchdogIssue): RecoveryAction? {
         val actions = issue.supportedActions
         return when {
             RecoveryAction.REPLACE_WITH_REPAIRED in actions -> RecoveryAction.REPLACE_WITH_REPAIRED
             RecoveryAction.REBUILD_CACHE in actions -> RecoveryAction.REBUILD_CACHE
-            RecoveryAction.RETRY in actions -> RecoveryAction.RETRY
             else -> null
         }
     }
@@ -620,10 +682,17 @@ class WatchdogOverlayController(
         policyMetaText.text = issue.formatPolicySummary()
         detailText.text = issue.detailText
 
-        val primary = primaryActionFor(issue)
-        replaceColumn.visibility = if (primary != null) View.VISIBLE else View.GONE
+        waitButton.visibility =
+            if (RecoveryAction.WAIT in issue.supportedActions) View.VISIBLE else View.GONE
+        retryButton.visibility =
+            if (RecoveryAction.RETRY in issue.supportedActions) View.VISIBLE else View.GONE
+
+        val replaceAction = replaceActionFor(issue)
+        replaceColumn.visibility = if (replaceAction != null) View.VISIBLE else View.GONE
         replaceButton.text = issue.replaceButtonLabel
         replaceCaptionText.text = issue.replaceDescription
+        closeButton.visibility =
+            if (RecoveryAction.CLOSE_APP in issue.supportedActions) View.VISIBLE else View.GONE
         closeButton.text = issue.closeButtonLabel
         closeCaptionText.text = issue.closeDescription
 

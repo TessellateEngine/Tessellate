@@ -160,13 +160,18 @@ class WorldScene(
      * Ensures initial menu/fallback terrain exists once registries have been initialized.
      * Safe and idempotent when called after deferred watchdog-protected bootstrap.
      */
-    fun ensureInitialWorldInitialized() {
+    fun ensureInitialWorldInitialized(onChunkBatchProgress: ((completed: Int, total: Int) -> Unit)? = null) {
         player.attributes.syncFromRegistry()
         if (_selectedItem == null) {
             _selectedItem = ItemRegistry.AIR
         }
         if (!world.isDestroyed) {
-            world.ensureTerrainGenerated()
+            world.terrainGenProgressCallback = onChunkBatchProgress
+            try {
+                world.ensureTerrainGenerated()
+            } finally {
+                world.terrainGenProgressCallback = null
+            }
         }
     }
 

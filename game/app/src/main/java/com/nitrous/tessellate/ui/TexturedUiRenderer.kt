@@ -218,6 +218,38 @@ class TexturedUiRenderer(
     private val nineSliceVs = FloatArray(4)
     private val stackCountStrings = Array(65) { it.toString() }
 
+    // Primitive-keyed F3 HUD line caches (zero string allocations when values are unchanged)
+    private var lastTmTpsText: String = ""
+    private var lastTmTotalTicks: Long = -1L
+    private var lastTmMesherQueued: Int = -1
+    private var lastTmMesherInFlight: Int = -1
+    private var cachedTmCompoundText: String = "TPS: 20.0  T:0 M:0/0"
+
+    private var lastChLoaded: Int = -1
+    private var lastChEntities: Int = -1
+    private var lastChLightQueue: Int = -1
+    private var lastChLightPath: String = ""
+    private var cachedChEntitiesText: String = "Ch:0 E:0 L:0 EAGER"
+
+    private var lastAudioVoices: Int = -1
+    private var lastAudioBudget: Int = -1
+    private var lastAudioAtc: Boolean = false
+    private var cachedAudioSummaryText: String = "V:0/64 ATC:on"
+
+    private var lastUiHz: Int = -1
+    private var lastGuiHz: Int = -1
+    private var cachedUiGuiHzText: String = "UI:60 GUI:60"
+
+    private var lastPoolInFlight: Int = -1
+    private var lastPoolCap: Int = -1
+    private var lastPoolFallback: Long = -1L
+    private var cachedNativePoolText: String = "Pool:0/50 FB:0"
+
+    internal var hudStringCacheHits: Long = 0L
+        private set
+    internal var hudStringCacheMisses: Long = 0L
+        private set
+
     // Telemetry & HUD visibility flags
     @Volatile
     var currentFps: Int = 60
@@ -454,7 +486,7 @@ class TexturedUiRenderer(
         bitmapFontRenderer.activeBatcher = uiBatchRenderer
     }
 
-    private fun initHudTexture() {
+    internal fun initHudTexture() {
         hudTextureHandle = graphicsBackend.createTexture()
 
         graphicsBackend.bindTexture(GlConstants.GL_TEXTURE_2D, hudTextureHandle)
@@ -2319,7 +2351,7 @@ class TexturedUiRenderer(
     /**
      * MUST only be called from the active GLThread (inside [initHudTexture] or [drawDiagnosticHud]).
      */
-    private fun updateHudBitmap(sceneMode: SceneMode) {
+    internal fun updateHudBitmap(sceneMode: SceneMode) {
         val bmp = hudBitmap ?: return
         if (bmp.isRecycled) return
         val canvas = hudCanvas ?: return
@@ -2357,13 +2389,26 @@ class TexturedUiRenderer(
             //   TPS = simulation ticks/sec (target 20)
             //   T   = totalSimulationTicks executed since world start/reset
             //   M   = mesher queuedCount / inFlightCount (dirty jobs waiting / jobs active or awaiting GL upload)
-            hudLeftBase.add(
-                HudLine(
-                    id = "tm_compound",
-                    text = "${numberFormatCache.updateTps(diag.simulation.currentTps)}  T:${diag.simulation.totalSimulationTicks} M:${diag.mesher.queuedCount}/${diag.mesher.inFlightCount}",
-                    column = HudColumn.LEFT
-                )
-            )
+            val tpsText = numberFormatCache.updateTps(diag.simulation.currentTps)
+            val totalTicks = diag.simulation.totalSimulationTicks
+            val mesherQueued = diag.mesher.queuedCount
+            val mesherInFlight = diag.mesher.inFlightCount
+            if (tpsText != lastTmTpsText || totalTicks != lastTmTotalTicks ||
+                mesherQueued != lastTmMesherQueued || mesherInFlight != lastTmMesherInFlight
+            ) {
+                lastTmTpsText = tpsText
+                lastTmTotalTicks = totalTicks
+                lastTmMesherQueued = mesherQueued
+                lastTmMesherInFlight = mesherInFlight
+                telemetrySb.setLength(0)
+                telemetrySb.append(tpsText).append("  T:").append(totalTicks)
+                    .append(" M:").append(mesherQueued).append('/').append(mesherInFlight)
+                cachedTmCompoundText = telemetrySb.toString()
+                hudStringCacheMisses++
+            } else {
+                hudStringCacheHits++
+            }
+            hudLeftBase.add(HudLine(id = "tm_compound", text = cachedTmCompoundText, column = HudColumn.LEFT))
             if (showCoordinates) {
                 hudLeftBase.add(HudLine("xyz", cachedDebugPosText, HudColumn.LEFT))
                 hudLeftBase.add(
@@ -2397,26 +2442,63 @@ class TexturedUiRenderer(
             //   E  = active non-removed entities in loaded chunks
             //   L  = pending Lazyprop voxel light propagation nodes in LightEngine queue
             //   activePath = EAGER (<=1.5ms/tick) or LAZYPROP (fallback after 3 consecutive ticks >1.5ms)
-            hudRightBase.add(
-                HudLine(
-                    id = "chunks_entities",
-                    text = "Ch:${diag.world.loadedChunkCount} E:${diag.world.activeEntityCount} L:${diag.lighting.queueSize} ${diag.lighting.activePath}",
-                    column = HudColumn.RIGHT
-                )
-            )
+            val chCount = diag.world.loadedChunkCount
+            val eCount = diag.world.activeEntityCount
+            val lCount = diag.lighting.queueSize
+            val lPath = diag.lighting.activePath.name
+            if (chCount != lastChLoaded || eCount != lastChEntities || lCount != lastChLightQueue || lPath != lastChLightPath) {
+                lastChLoaded = chCount
+                lastChEntities = eCount
+                lastChLightQueue = lCount
+                lastChLightPath = lPath
+                telemetrySb.setLength(0)
+                telemetrySb.append("Ch:").append(chCount)
+                    .append(" E:").append(eCount)
+                    .append(" L:").append(lCount)
+                    .append(' ').append(lPath)
+                cachedChEntitiesText = telemetrySb.toString()
+                hudStringCacheMisses++
+            } else {
+                hudStringCacheHits++
+            }
+            hudRightBase.add(HudLine(id = "chunks_entities", text = cachedChEntitiesText, column = HudColumn.RIGHT))
             // V = active audio voices / configured budget; ATC = audibility culling (on/off)
-            hudRightBase.add(
-                HudLine(
-                    id = "audio_summary",
-                    text = "V:${diag.audio.activeVoiceCount}/${diag.audio.voiceBudget} ATC:${if (diag.audio.atcEnabled) "on" else "off"}",
-                    column = HudColumn.RIGHT
-                )
-            )
+            val voices = diag.audio.activeVoiceCount
+            val voiceBudget = diag.audio.voiceBudget
+            val atc = diag.audio.atcEnabled
+            if (voices != lastAudioVoices || voiceBudget != lastAudioBudget || atc != lastAudioAtc) {
+                lastAudioVoices = voices
+                lastAudioBudget = voiceBudget
+                lastAudioAtc = atc
+                telemetrySb.setLength(0)
+                telemetrySb.append("V:").append(voices).append('/').append(voiceBudget)
+                    .append(" ATC:").append(if (atc) "on" else "off")
+                cachedAudioSummaryText = telemetrySb.toString()
+                hudStringCacheMisses++
+            } else {
+                hudStringCacheHits++
+            }
+            hudRightBase.add(HudLine(id = "audio_summary", text = cachedAudioSummaryText, column = HudColumn.RIGHT))
             // UI / GUI = decoupled HUD and menu/screen refresh rate caps in Hz (max = uncapped)
+            val uiHz = diag.uiFrequency.uiTargetHz
+            val guiHz = diag.uiFrequency.guiTargetHz
+            if (uiHz != lastUiHz || guiHz != lastGuiHz) {
+                lastUiHz = uiHz
+                lastGuiHz = guiHz
+                telemetrySb.setLength(0)
+                telemetrySb.append("UI:")
+                if (uiHz == 0) telemetrySb.append("max") else telemetrySb.append(uiHz)
+                telemetrySb.append(" GUI:")
+                if (guiHz == 0) telemetrySb.append("max") else telemetrySb.append(guiHz)
+                cachedUiGuiHzText = telemetrySb.toString()
+                hudStringCacheMisses++
+            } else {
+                hudStringCacheHits++
+            }
             hudRightBase.add(
                 HudLine(
                     id = "ui_gui_hz",
-                    text = "UI:${if (diag.uiFrequency.uiTargetHz == 0) "max" else "${diag.uiFrequency.uiTargetHz}"} GUI:${if (diag.uiFrequency.guiTargetHz == 0) "max" else "${diag.uiFrequency.guiTargetHz}"}",
+                    text = cachedUiGuiHzText,
                     column = HudColumn.RIGHT,
                     colorArgb = HudLine.LABEL_COLOR,
                     cadence = HudRefreshCadence.FRAME_UI_HZ,
@@ -2425,10 +2507,25 @@ class TexturedUiRenderer(
             )
             if (showRamUsage) {
                 // Pool = NativeBufferPool inFlight/capacity; FB = JVM heap fallback allocation count
+                val poolInFlight = diag.nativePool.inFlightCount
+                val poolCap = diag.nativePool.capacity
+                val poolFb = diag.nativePool.fallbackCount
+                if (poolInFlight != lastPoolInFlight || poolCap != lastPoolCap || poolFb != lastPoolFallback) {
+                    lastPoolInFlight = poolInFlight
+                    lastPoolCap = poolCap
+                    lastPoolFallback = poolFb
+                    telemetrySb.setLength(0)
+                    telemetrySb.append("Pool:").append(poolInFlight).append('/').append(poolCap)
+                        .append(" FB:").append(poolFb)
+                    cachedNativePoolText = telemetrySb.toString()
+                    hudStringCacheMisses++
+                } else {
+                    hudStringCacheHits++
+                }
                 hudRightBase.add(
                     HudLine(
                         id = "native_pool",
-                        text = "Pool:${diag.nativePool.inFlightCount}/${diag.nativePool.capacity} FB:${diag.nativePool.fallbackCount}",
+                        text = cachedNativePoolText,
                         column = HudColumn.RIGHT,
                         colorArgb = 0xFF82F5D2.toInt()
                     )

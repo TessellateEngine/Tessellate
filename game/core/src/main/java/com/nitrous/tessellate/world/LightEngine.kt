@@ -308,8 +308,9 @@ class LightEngine(
         val baseZ = chunk.chunkZ * Chunk.SIZE
 
         // 1. Seed direct vertical skylight columns (+16 unobstructed, -16 beneath opaque) & emitters
-        val localQueue = IntArray(Chunk.VOLUME)
-        val localDir = ByteArray(Chunk.VOLUME)
+        val scratch = chunkLightScratch.get()!!
+        val localQueue = scratch.queue
+        val localDir = scratch.dir
         var qHead = 0
         var qTail = 0
 
@@ -1211,5 +1212,12 @@ class LightEngine(
         private val OPPOSITE_ORDINAL = ByteArray(DIRECTIONS.size) { idx ->
             DIRECTIONS[idx].opposite.ordinal.toByte()
         }
+        private class ChunkLightScratch {
+            val queue = IntArray(Chunk.VOLUME)
+            val dir = ByteArray(Chunk.VOLUME)
+        }
+
+        private val chunkLightScratch: ThreadLocal<ChunkLightScratch> =
+            ThreadLocal.withInitial { ChunkLightScratch() }
     }
 }

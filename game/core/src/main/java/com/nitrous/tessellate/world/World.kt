@@ -274,6 +274,9 @@ class World private constructor(
         }
     }
 
+    @Volatile
+    var terrainGenProgressCallback: ((completed: Int, total: Int) -> Unit)? = null
+
     /**
      * Ensures registries are initialized and initial terrain chunks exist. Safe and idempotent
      * when deferred startup completes under watchdog supervision.
@@ -515,6 +518,9 @@ class World private constructor(
         val centerCx = floor(initialCenterX).toLong() shr 4
         val centerCz = floor(initialCenterZ).toLong() shr 4
 
+        val progressCb = terrainGenProgressCallback
+        val totalColumns = 9
+        var completedColumns = 0
         for (cx in (centerCx - 1L)..(centerCx + 1L)) {
             for (cz in (centerCz - 1L)..(centerCz + 1L)) {
                 val columnContext = if (session.worldType == WorldType.DEFAULT) {
@@ -539,6 +545,8 @@ class World private constructor(
                         spawnEntity(entity)
                     }
                 }
+                completedColumns++
+                progressCb?.invoke(completedColumns, totalColumns)
             }
         }
         val elapsedNs = System.nanoTime() - genStartNs
@@ -636,11 +644,16 @@ class World private constructor(
             chunkTopologyVersion.incrementAndGet()
         }
         lightEngine.clear()
+        val progressCb = terrainGenProgressCallback
+        val totalColumns = chunksX * chunksZ
+        var completedColumns = 0
         for (cx in 0 until chunksX) {
             for (cz in 0 until chunksZ) {
                 for (cy in chunksY - 1 downTo 0) {
                     getChunk(cx, cy, cz)?.let { lightEngine.initializeChunkLighting(it, this) }
                 }
+                completedColumns++
+                progressCb?.invoke(completedColumns, totalColumns)
             }
         }
     }

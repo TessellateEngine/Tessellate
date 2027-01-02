@@ -264,9 +264,11 @@ class Tdd0359SuiteTest {
         borrowed.forEach { pool.markUploaded(it, uploadedFrameIndex = 1L) }
         assertEquals(150, pool.peakInFlightCount)
 
-        repeat(150) {
-            assertTrue(pool.floodGcTick(currentFrameIndex = 2L))
+        var reclaimTicks = 0
+        while (pool.floodGcTick(currentFrameIndex = 2L)) {
+            reclaimTicks++
         }
+        assertTrue("Watermark reclaim should drain 150 buffers faster than 1/tick (ticks=$reclaimTicks)", reclaimTicks in 1..149)
         assertEquals(160, pool.availableCount)
         assertEquals(0, pool.inFlightCount)
 

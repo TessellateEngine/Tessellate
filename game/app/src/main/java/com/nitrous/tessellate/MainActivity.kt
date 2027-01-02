@@ -452,6 +452,12 @@ class MainActivity : ComponentActivity() {
                 refreshBackCallbackEnabled()
                 return
             }
+            RecoveryAction.WAIT -> {
+                startupWatchdog.executeAction(issue, RecoveryAction.WAIT)
+                watchdogOverlay.hide()
+                refreshBackCallbackEnabled()
+                return
+            }
             else -> Unit
         }
 
@@ -462,6 +468,14 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             watchdogOverlay.show(result.nextIssue)
+                            refreshBackCallbackEnabled()
+                        }
+                    }
+                }
+                RecoveryActionResult.DismissedWaiting -> {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            watchdogOverlay.hide()
                             refreshBackCallbackEnabled()
                         }
                     }
@@ -501,6 +515,7 @@ class MainActivity : ComponentActivity() {
 
     private fun closeAppFromWatchdog() {
         if (::startupWatchdog.isInitialized) {
+            startupWatchdog.notifyShuttingDown()
             startupWatchdog.dispose()
         }
         if (::watchdogOverlay.isInitialized) {
@@ -1588,6 +1603,7 @@ class MainActivity : ComponentActivity() {
         }
         surfaceView?.engine?.refreshChronos?.stop()
         if (::startupWatchdog.isInitialized) {
+            startupWatchdog.notifyShuttingDown()
             startupWatchdog.dispose()
         }
         // Single lifecycle owner: non-blocking shutdown handoff; never block main thread on disk IO.

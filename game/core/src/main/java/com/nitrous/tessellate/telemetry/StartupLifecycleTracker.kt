@@ -1,24 +1,31 @@
 package com.nitrous.tessellate.telemetry
 
+import com.nitrous.tessellate.watchdog.WatchdogState
+
 /**
- * Canonical ordered startup lifecycle stages required by TDD-034a.
+ * Canonical ordered startup lifecycle stages with per-stage no-progress budgets.
  * Order matches exact instrumentation semantics: `settings-debug load` runs before `settings-normal load`.
  */
-enum class StartupLifecycleStage(val displayName: String) {
-    SHELL_CREATED("shell created"),
-    WATCHDOG_INSTALLED("watchdog installed"),
-    SETTINGS_DEBUG_LOAD("settings-debug load"),
-    SETTINGS_NORMAL_LOAD("settings-normal load"),
-    REGISTRY_BOOTSTRAP("registry bootstrap"),
-    CBOR_CACHE("CBOR cache"),
-    TEXTURE_ATLAS_BUILD("texture atlas build"),
-    RENDERER_INIT("renderer init"),
-    AUDIO_FRAMEWORK_INIT("audio framework init"),
-    MOD_LOADER_SCAN("mod loader scan"),
-    LUAKT_RUNTIME_INIT("LuaKT runtime init"),
-    WORLD_CODE_INIT("world code init"),
-    FIRST_FRAME_PRESENTED("first frame presented"),
-    READY("ready")
+enum class StartupLifecycleStage(
+    val displayName: String,
+    val noProgressBudgetMs: Long,
+    val isResettable: Boolean,
+    val slowWatchdogState: WatchdogState?
+) {
+    SHELL_CREATED("shell created", 8_000L, false, null),
+    WATCHDOG_INSTALLED("watchdog installed", 8_000L, false, null),
+    SETTINGS_DEBUG_LOAD("settings-debug load", 2_000L, true, WatchdogState.SLOW_SETTINGS_LOAD),
+    SETTINGS_NORMAL_LOAD("settings-normal load", 2_000L, true, WatchdogState.SLOW_SETTINGS_LOAD),
+    REGISTRY_BOOTSTRAP("registry bootstrap", 4_000L, true, WatchdogState.SLOW_REGISTRY_INIT),
+    CBOR_CACHE("CBOR cache", 4_000L, true, WatchdogState.SLOW_REGISTRY_INIT),
+    TEXTURE_ATLAS_BUILD("texture atlas build", 6_000L, false, WatchdogState.SLOW_TEXTURE_ATLAS_BUILD),
+    RENDERER_INIT("renderer init", 8_000L, false, WatchdogState.SLOW_RENDERER_INIT),
+    AUDIO_FRAMEWORK_INIT("audio framework init", 3_000L, false, WatchdogState.SLOW_AUDIO_INIT),
+    MOD_LOADER_SCAN("mod loader scan", 4_000L, true, WatchdogState.SLOW_CONTENT_SCAN),
+    LUAKT_RUNTIME_INIT("LuaKT runtime init", 4_000L, false, WatchdogState.SLOW_CONTENT_SCAN),
+    WORLD_CODE_INIT("world code init", 12_000L, false, WatchdogState.SLOW_WORLD_INIT),
+    FIRST_FRAME_PRESENTED("first frame presented", 8_000L, false, WatchdogState.SLOW_RENDERER_INIT),
+    READY("ready", 8_000L, false, null)
 }
 
 enum class StageStatus {
@@ -132,6 +139,52 @@ class StartupLifecycleTracker(
     var totalElapsedNanos: Long = 0L
         private set
 
+    @Volatile
+    var lastProgressNanos: Long = 0L
+        private set
+
+    @Volatile
+    var activeStageStartNanos: Long = 0L
+        private set
+
+    @Volatile
+    var isBackgroundWorkActive: Boolean = false
+        private set
+
+    @Volatile
+    var isShuttingDown: Boolean = false
+        private set
+
+    @Volatile
+    var progressSequence: Long = 0L
+        private set
+
+    fun markBackgroundWorkActive(active: Boolean) {
+        isBackgroundWorkActive = active
+        if (active) {
+            lastProgressNanos = clockNanos()
+        }
+    }
+
+    fun markShuttingDown() {
+        isShuttingDown = true
+    }
+
+    /**
+     * Records a lightweight zero-allocation heartbeat confirming [stage] is still making progress.
+     */
+    fun recordProgress(stage: StartupLifecycleStage? = null) {
+        val now = clockNanos()
+        synchronized(lock) {
+            lastProgressNanos = now
+            progressSequence++
+            if (stage != null && activeStage == null) {
+                activeStage = stage
+                activeStageStartNanos = if (startNanos[stage.ordinal] > 0L) startNanos[stage.ordinal] else now
+            }
+        }
+    }
+
     fun beginStage(
         stage: StartupLifecycleStage,
         totalWorkUnits: Int = 0,
@@ -151,15 +204,21 @@ class StartupLifecycleTracker(
                 details[idx] = detail
             }
             activeStage = stage
+            activeStageStartNanos = now
+            lastProgressNanos = now
+            progressSequence++
         }
     }
 
     fun updateStageProgress(stage: StartupLifecycleStage, completed: Int, total: Int) {
+        val now = clockNanos()
         val idx = stage.ordinal
         synchronized(lock) {
             val safeTotal = total.coerceAtLeast(0)
             totalUnits[idx] = safeTotal
             completedUnits[idx] = if (safeTotal > 0) completed.coerceIn(0, safeTotal) else 0
+            lastProgressNanos = now
+            progressSequence++
         }
     }
 
@@ -177,6 +236,8 @@ class StartupLifecycleTracker(
             endNanos[idx] = now
             elapsedNanos[idx] = (now - start).coerceAtLeast(0L)
             statuses[idx] = status
+            lastProgressNanos = now
+            progressSequence++
             if (error != null) {
                 errors[idx] = error
             }
@@ -191,6 +252,7 @@ class StartupLifecycleTracker(
             }
             if (activeStage == stage) {
                 activeStage = null
+                activeStageStartNanos = 0L
             }
             if (stage == StartupLifecycleStage.READY && status == StageStatus.OK) {
                 val firstStart = findEarliestStartLocked()
@@ -220,11 +282,14 @@ class StartupLifecycleTracker(
             elapsedNanos[idx] = 0L
             statuses[idx] = StageStatus.SKIPPED
             errors[idx] = null
+            lastProgressNanos = now
+            progressSequence++
             if (reason != null) {
                 details[idx] = reason
             }
             if (activeStage == stage) {
                 activeStage = null
+                activeStageStartNanos = 0L
             }
         }
     }
@@ -280,6 +345,24 @@ class StartupLifecycleTracker(
 
     fun errorOf(stage: StartupLifecycleStage): String? = synchronized(lock) {
         errors[stage.ordinal]
+    }
+
+    fun nanosSinceLastProgress(): Long {
+        val last = lastProgressNanos
+        if (last <= 0L) return 0L
+        return (clockNanos() - last).coerceAtLeast(0L)
+    }
+
+    fun msSinceLastProgress(): Long = nanosSinceLastProgress() / 1_000_000L
+
+    fun activeStageElapsedMs(): Long {
+        val start = activeStageStartNanos
+        if (start <= 0L) return 0L
+        return ((clockNanos() - start).coerceAtLeast(0L)) / 1_000_000L
+    }
+
+    fun activeStageBudgetMs(): Long {
+        return activeStage?.noProgressBudgetMs ?: DEFAULT_STAGE_BUDGET_MS
     }
 
     fun progressOf(stage: StartupLifecycleStage): StartupProgressDisplay = synchronized(lock) {
@@ -351,6 +434,11 @@ class StartupLifecycleTracker(
             }
             cborCacheOutcome = CborCacheOutcome.NONE
             activeStage = null
+            activeStageStartNanos = 0L
+            lastProgressNanos = 0L
+            isBackgroundWorkActive = false
+            isShuttingDown = false
+            progressSequence = 0L
             failedStage = null
             isStartupComplete = false
             totalElapsedNanos = 0L
@@ -399,6 +487,8 @@ class StartupLifecycleTracker(
     }
 
     companion object {
+        const val DEFAULT_STAGE_BUDGET_MS = 8_000L
+
         private fun formatMs(ms: Double): String {
             val tenths = ((ms * 10.0) + 0.5).toLong()
             val whole = tenths / 10L

@@ -887,24 +887,36 @@ class WorldRenderer(
             lodRotEnabled = lodRotEnabled
         )
         loadedChunkPosScratch.clear()
-        synchronized(meshSwapLock) {
-            for (i in 0 until chunkMeshes.size) {
-                loadedChunkPosScratch.add(chunkMeshes[i].chunk.pos)
+        if (distantViewEnabled) {
+            synchronized(meshSwapLock) {
+                for (i in 0 until chunkMeshes.size) {
+                    loadedChunkPosScratch.add(chunkMeshes[i].chunk.pos)
+                }
             }
         }
         var l1Count = 0
         var l2Count = 0
         var l3Count = 0
+        var hasOpaqueDraw = false
+        var hasCutoutDraw = false
+        var hasTranslucentDraw = false
         for (i in 0 until visibleChunks.size) {
             val mesh = visibleChunks[i]
-            val dx = (mesh.originX + 8.0 - cameraX).toFloat()
-            val dz = (mesh.originZ + 8.0 - cameraZ).toFloat()
-            val dist = kotlin.math.sqrt(dx * dx + dz * dz)
-            when (DistantViewDistances.classifyLayer(dist, layerThresholds, distantViewEnabled)) {
-                DistantViewLayer.LAYER_1_FULL -> l1Count++
-                DistantViewLayer.LAYER_2_STRIPPED -> l2Count++
-                DistantViewLayer.LAYER_3_LOD -> l3Count++
-                DistantViewLayer.BEYOND -> {}
+            if (mesh.opaqueIndexCount > 0) hasOpaqueDraw = true
+            if (mesh.cutoutIndexCount > 0) hasCutoutDraw = true
+            if (mesh.translucentIndexCount > 0) hasTranslucentDraw = true
+            if (distantViewEnabled) {
+                val dx = (mesh.originX + 8.0 - cameraX).toFloat()
+                val dz = (mesh.originZ + 8.0 - cameraZ).toFloat()
+                val dist = kotlin.math.sqrt(dx * dx + dz * dz)
+                when (DistantViewDistances.classifyLayer(dist, layerThresholds, distantViewEnabled)) {
+                    DistantViewLayer.LAYER_1_FULL -> l1Count++
+                    DistantViewLayer.LAYER_2_STRIPPED -> l2Count++
+                    DistantViewLayer.LAYER_3_LOD -> l3Count++
+                    DistantViewLayer.BEYOND -> {}
+                }
+            } else {
+                l1Count++
             }
         }
         lastLayer1Count = l1Count
@@ -930,45 +942,57 @@ class WorldRenderer(
 
         // Pass 1: Opaque blocks front-to-back (Early-Z enabled, no discard, GL_BLEND disabled, depth writes on)
         renderPassOrderScratch.add(ChunkRenderPass.OPAQUE)
-        oShader.bind()
-        bindCommonChunkUniforms(oShader, viewProjectionMatrix, fogState, activeL2LightMode)
-        graphicsBackend.setBlending(false)
-        GLES30.glDepthMask(true)
-        for (i in 0 until visibleChunks.size) {
-            val mesh = visibleChunks[i]
-            if (mesh.opaqueIndexCount > 0) {
-                if (activePyramid != null && culler != null) {
-                    val screenBounds = projectChunkBoundsToScreen(mesh, viewProjectionMatrix, cameraX, cameraY, cameraZ)
-                    if (screenBounds != null && culler.shouldCullChunk(activePyramid, screenBounds, isTransparentOrCutoutPass = false)) {
-                        occludedChunks++
-                        continue
+        if (hasOpaqueDraw) {
+            oShader.bind()
+            bindCommonChunkUniforms(oShader, viewProjectionMatrix, fogState, activeL2LightMode)
+            graphicsBackend.setBlending(false)
+            GLES30.glDepthMask(true)
+            var lastIsLayer2 = 0
+            for (i in 0 until visibleChunks.size) {
+                val mesh = visibleChunks[i]
+                if (mesh.opaqueIndexCount > 0) {
+                    if (activePyramid != null && culler != null) {
+                        val screenBounds = projectChunkBoundsToScreen(mesh, viewProjectionMatrix, cameraX, cameraY, cameraZ)
+                        if (screenBounds != null && culler.shouldCullChunk(activePyramid, screenBounds, isTransparentOrCutoutPass = false)) {
+                            occludedChunks++
+                            continue
+                        }
                     }
-                }
-                if (mesh.indexCount > 0) {
+                    if (mesh.indexCount > 0) {
+                        renderedChunks++
+                    }
+                    val isLayer2Int = if (distantViewEnabled) {
+                        val dxL = (mesh.originX + 8.0 - cameraX).toFloat()
+                        val dzL = (mesh.originZ + 8.0 - cameraZ).toFloat()
+                        val isL2 = DistantViewDistances.classifyLayer(
+                            kotlin.math.sqrt(dxL * dxL + dzL * dzL),
+                            layerThresholds,
+                            distantViewEnabled
+                        ) == DistantViewLayer.LAYER_2_STRIPPED
+                        if (isL2) 1 else 0
+                    } else 0
+                    if (isLayer2Int != 0) l2Drawn++
+                    if (isLayer2Int != lastIsLayer2) {
+                        oShader.setUniform1i("uIsLayer2", isLayer2Int)
+                        lastIsLayer2 = isLayer2Int
+                    }
+                    oShader.setUniform3f(
+                        "uChunkOrigin",
+                        (mesh.originX - cameraX).toFloat(),
+                        (mesh.originY - cameraY).toFloat(),
+                        (mesh.originZ - cameraZ).toFloat()
+                    )
+                    mesh.renderOpaque()
+                } else if (mesh.indexCount > 0) {
                     renderedChunks++
                 }
-                val dxL = (mesh.originX + 8.0 - cameraX).toFloat()
-                val dzL = (mesh.originZ + 8.0 - cameraZ).toFloat()
-                val isLayer2 = distantViewEnabled &&
-                    DistantViewDistances.classifyLayer(
-                        kotlin.math.sqrt(dxL * dxL + dzL * dzL),
-                        layerThresholds,
-                        distantViewEnabled
-                    ) == DistantViewLayer.LAYER_2_STRIPPED
-                if (isLayer2) l2Drawn++
-                oShader.setUniform1i("uIsLayer2", if (isLayer2) 1 else 0)
-                oShader.setUniform3f(
-                    "uChunkOrigin",
-                    (mesh.originX - cameraX).toFloat(),
-                    (mesh.originY - cameraY).toFloat(),
-                    (mesh.originZ - cameraZ).toFloat()
-                )
-                mesh.renderOpaque()
-            } else if (mesh.indexCount > 0) {
-                renderedChunks++
+            }
+            oShader.unbind()
+        } else {
+            for (i in 0 until visibleChunks.size) {
+                if (visibleChunks[i].indexCount > 0) renderedChunks++
             }
         }
-        oShader.unbind()
         occlusionCulledChunksCount = occludedChunks
         lastRenderedChunksCount = renderedChunks
         lastLayer2DrawCount = l2Drawn
@@ -979,32 +1003,40 @@ class WorldRenderer(
 
         // Pass 2: Cutout blocks (leaves, glass, cross-models) front-to-back (discard enabled, GL_BLEND disabled, depth writes on)
         renderPassOrderScratch.add(ChunkRenderPass.CUTOUT)
-        cShader.bind()
-        bindCommonChunkUniforms(cShader, viewProjectionMatrix, fogState, activeL2LightMode)
-        graphicsBackend.setBlending(false)
-        GLES30.glDepthMask(true)
-        for (i in 0 until visibleChunks.size) {
-            val mesh = visibleChunks[i]
-            if (mesh.cutoutIndexCount > 0) {
-                val dxL = (mesh.originX + 8.0 - cameraX).toFloat()
-                val dzL = (mesh.originZ + 8.0 - cameraZ).toFloat()
-                val isLayer2 = distantViewEnabled &&
-                    DistantViewDistances.classifyLayer(
-                        kotlin.math.sqrt(dxL * dxL + dzL * dzL),
-                        layerThresholds,
-                        distantViewEnabled
-                    ) == DistantViewLayer.LAYER_2_STRIPPED
-                cShader.setUniform1i("uIsLayer2", if (isLayer2) 1 else 0)
-                cShader.setUniform3f(
-                    "uChunkOrigin",
-                    (mesh.originX - cameraX).toFloat(),
-                    (mesh.originY - cameraY).toFloat(),
-                    (mesh.originZ - cameraZ).toFloat()
-                )
-                mesh.renderCutout()
+        if (hasCutoutDraw) {
+            cShader.bind()
+            bindCommonChunkUniforms(cShader, viewProjectionMatrix, fogState, activeL2LightMode)
+            graphicsBackend.setBlending(false)
+            GLES30.glDepthMask(true)
+            var lastIsLayer2 = 0
+            for (i in 0 until visibleChunks.size) {
+                val mesh = visibleChunks[i]
+                if (mesh.cutoutIndexCount > 0) {
+                    val isLayer2Int = if (distantViewEnabled) {
+                        val dxL = (mesh.originX + 8.0 - cameraX).toFloat()
+                        val dzL = (mesh.originZ + 8.0 - cameraZ).toFloat()
+                        val isL2 = DistantViewDistances.classifyLayer(
+                            kotlin.math.sqrt(dxL * dxL + dzL * dzL),
+                            layerThresholds,
+                            distantViewEnabled
+                        ) == DistantViewLayer.LAYER_2_STRIPPED
+                        if (isL2) 1 else 0
+                    } else 0
+                    if (isLayer2Int != lastIsLayer2) {
+                        cShader.setUniform1i("uIsLayer2", isLayer2Int)
+                        lastIsLayer2 = isLayer2Int
+                    }
+                    cShader.setUniform3f(
+                        "uChunkOrigin",
+                        (mesh.originX - cameraX).toFloat(),
+                        (mesh.originY - cameraY).toFloat(),
+                        (mesh.originZ - cameraZ).toFloat()
+                    )
+                    mesh.renderCutout()
+                }
             }
+            cShader.unbind()
         }
-        cShader.unbind()
 
         // Pass 2.5: Distant View Layer 3 voxel LODs (opaque horizon outside Layer 2 cutoff)
         if (distantViewEnabled) {
@@ -1026,34 +1058,42 @@ class WorldRenderer(
 
         // Pass 3: Translucent blocks back-to-front (reverse order of sorted array, GL_BLEND enabled, depth mask off)
         renderPassOrderScratch.add(ChunkRenderPass.TRANSPARENT)
-        tShader.bind()
-        bindCommonChunkUniforms(tShader, viewProjectionMatrix, fogState, activeL2LightMode)
-        graphicsBackend.setBlending(true)
-        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-        GLES30.glDepthMask(false)
-        for (i in visibleChunks.size - 1 downTo 0) {
-            val mesh = visibleChunks[i]
-            if (mesh.translucentIndexCount > 0) {
-                val dxL = (mesh.originX + 8.0 - cameraX).toFloat()
-                val dzL = (mesh.originZ + 8.0 - cameraZ).toFloat()
-                val isLayer2 = distantViewEnabled &&
-                    DistantViewDistances.classifyLayer(
-                        kotlin.math.sqrt(dxL * dxL + dzL * dzL),
-                        layerThresholds,
-                        distantViewEnabled
-                    ) == DistantViewLayer.LAYER_2_STRIPPED
-                tShader.setUniform1i("uIsLayer2", if (isLayer2) 1 else 0)
-                tShader.setUniform3f(
-                    "uChunkOrigin",
-                    (mesh.originX - cameraX).toFloat(),
-                    (mesh.originY - cameraY).toFloat(),
-                    (mesh.originZ - cameraZ).toFloat()
-                )
-                mesh.renderTranslucent()
+        if (hasTranslucentDraw) {
+            tShader.bind()
+            bindCommonChunkUniforms(tShader, viewProjectionMatrix, fogState, activeL2LightMode)
+            graphicsBackend.setBlending(true)
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            GLES30.glDepthMask(false)
+            var lastIsLayer2 = 0
+            for (i in visibleChunks.size - 1 downTo 0) {
+                val mesh = visibleChunks[i]
+                if (mesh.translucentIndexCount > 0) {
+                    val isLayer2Int = if (distantViewEnabled) {
+                        val dxL = (mesh.originX + 8.0 - cameraX).toFloat()
+                        val dzL = (mesh.originZ + 8.0 - cameraZ).toFloat()
+                        val isL2 = DistantViewDistances.classifyLayer(
+                            kotlin.math.sqrt(dxL * dxL + dzL * dzL),
+                            layerThresholds,
+                            distantViewEnabled
+                        ) == DistantViewLayer.LAYER_2_STRIPPED
+                        if (isL2) 1 else 0
+                    } else 0
+                    if (isLayer2Int != lastIsLayer2) {
+                        tShader.setUniform1i("uIsLayer2", isLayer2Int)
+                        lastIsLayer2 = isLayer2Int
+                    }
+                    tShader.setUniform3f(
+                        "uChunkOrigin",
+                        (mesh.originX - cameraX).toFloat(),
+                        (mesh.originY - cameraY).toFloat(),
+                        (mesh.originZ - cameraZ).toFloat()
+                    )
+                    mesh.renderTranslucent()
+                }
             }
+            GLES30.glDepthMask(true)
+            tShader.unbind()
         }
-        GLES30.glDepthMask(true)
-        tShader.unbind()
 
         if (targetHit != null && highlightShader != null && highlightVaoId != 0) {
             renderBlockOutline(viewProjectionMatrix, targetHit.blockPos, cameraX, cameraY, cameraZ)

@@ -129,9 +129,9 @@ class StartupWatchdogTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         assertTrue("Watchdog overlay must open immediately when settings.json is malformed", activity.watchdogOverlay.isVisible)
-        assertEquals("TESSELLATE FROZE", activity.watchdogOverlay.titleText.text.toString())
+        assertEquals("No Progress Detected", activity.watchdogOverlay.titleText.text.toString())
         assertEquals(
-            "File: ../../files/settings.json\nWas MALFORMED",
+            "File: settings.json\nWas MALFORMED",
             activity.watchdogOverlay.messageText.text.toString()
         )
         assertEquals("Replace", activity.watchdogOverlay.replaceButton.text.toString())
@@ -172,7 +172,8 @@ class StartupWatchdogTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         assertTrue(activity.watchdogOverlay.isVisible)
-        assertTrue(activity.watchdogOverlay.messageText.text.toString().contains("../../files/settings.json"))
+        assertTrue(activity.watchdogOverlay.messageText.text.toString().contains("settings.json"))
+        assertFalse(activity.watchdogOverlay.messageText.text.toString().contains("../../"))
         assertTrue(activity.watchdogOverlay.messageText.text.toString().contains("Was MALFORMED"))
 
         activity.watchdogOverlay.replaceButton.performClick()
@@ -221,7 +222,7 @@ class StartupWatchdogTest {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300L))
         assertEquals(1, detectedIssues.size)
         assertEquals(WatchdogIssueKind.STARTUP_FREEZE, detectedIssues[0].kind)
-        assertEquals("TESSELLATE FROZE", detectedIssues[0].title)
+        assertEquals("No Progress Detected", detectedIssues[0].title)
 
         // When first frame renders cleanly, a fresh watchdog cancels its timer and stays quiet
         val detectedAfterFrame = mutableListOf<WatchdogIssue>()
@@ -900,20 +901,21 @@ class Tdd032StartupAndRecoveryTest {
             assertEquals(1, currentIssue.attemptCount)
             assertTrue(RecoveryAction.RETRY in currentIssue.supportedActions)
 
-            // Retry #1 -> fails deterministically, increments attempts to 2 (>= MAX_RETRY_ATTEMPTS), drops RETRY
+            // Retry #1 -> fails deterministically, increments attempts to 2; per TDD-036.8 Retry/SafeMode/Close stay visible
             val res1 = watchdog.executeAction(currentIssue, RecoveryAction.RETRY)
             assertTrue(res1 is RecoveryActionResult.ShowIssue)
             currentIssue = (res1 as RecoveryActionResult.ShowIssue).nextIssue
             assertEquals(2, currentIssue.attemptCount)
-            assertFalse("Retry must no longer be offered once MAX_RETRY_ATTEMPTS reached", RecoveryAction.RETRY in currentIssue.supportedActions)
+            assertTrue("TDD-036.8 keeps Retry always visible", RecoveryAction.RETRY in currentIssue.supportedActions)
             assertTrue(RecoveryAction.ENTER_SAFE_MODE in currentIssue.supportedActions)
+            assertTrue(RecoveryAction.CLOSE_APP in currentIssue.supportedActions)
 
-            // Retry #2 (if invoked programmatically) is bounded and never loops endlessly
+            // Retry #2 is still bounded by attempt tracking and never crashes or loops on its own
             val res2 = watchdog.executeAction(currentIssue, RecoveryAction.RETRY)
             assertTrue(res2 is RecoveryActionResult.ShowIssue)
             val loopBlocked = (res2 as RecoveryActionResult.ShowIssue).nextIssue
             assertTrue(loopBlocked.attemptCount > StartupWatchdog.MAX_RETRY_ATTEMPTS)
-            assertFalse(RecoveryAction.RETRY in loopBlocked.supportedActions)
+            assertTrue(RecoveryAction.ENTER_SAFE_MODE in loopBlocked.supportedActions)
         } finally {
             watchdog.dispose()
             engine.onDestroy()

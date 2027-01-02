@@ -669,6 +669,8 @@ object LodMeshBuilder {
     const val FACE_POS_Y = 16
     const val FACE_NEG_Y = 32
 
+    private val visitedScratch = ThreadLocal.withInitial { BooleanArray(Chunk.SIZE * Chunk.SIZE) }
+
     fun buildMergedQuads(
         lod: ChunkLodData,
         style: Layer3Style = Layer3Style.DOWNSAMPLED_TEXTURE,
@@ -677,7 +679,14 @@ object LodMeshBuilder {
         backfaceCulling: Boolean = true
     ): List<LodMergedQuad> {
         val n = lod.cellsPerAxis
-        val visited = BooleanArray(n * n)
+        val needed = n * n
+        var visited = visitedScratch.get()!!
+        if (visited.size < needed) {
+            visited = BooleanArray(needed)
+            visitedScratch.set(visited)
+        } else {
+            for (i in 0 until needed) visited[i] = false
+        }
         val colors = if (style == Layer3Style.SOLID_COLOR) lod.solidColorsArgb else lod.downsampledColorsArgb
         val out = ArrayList<LodMergedQuad>(n * 2)
         val eastWestFirst = when (mergeAxis) {
