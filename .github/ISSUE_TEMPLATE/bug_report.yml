@@ -1,0 +1,96 @@
+name: Bug report
+description: Report a bug or unexpected behaviour in Tessellate.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Before reporting
+
+        Search [existing issues](https://github.com/TessellateEngine/Tessellate/issues) first to avoid duplicates.
+
+        Report one distinct problem per issue. Please include enough information for someone else to reproduce it.
+
+  - type: input
+    id: version
+    attributes:
+      label: Tessellate version
+      description: Include the release version or commit if you are testing an unreleased build.
+      placeholder: "v0.0.2-alpha"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android
+        - Desktop diagnostic harness
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device and system information
+      description: Device model, Android version, OS, and other relevant details.
+      placeholder: "e.g. device model, OS version, GPU"
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the problem clearly.
+      placeholder: Describe the unexpected behaviour.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the steps needed to trigger the problem.
+      placeholder: |
+        1. Open...
+        2. Go to...
+        3. Do...
+        4. Observe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or additional context
+      description: Paste relevant logs, stack traces, or add links to screenshots and recordings. Remove private information first.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Final checks
+      options:
+        - label: I searched existing issues and did not find the same problem.
+          required: true
+        - label: I have provided the information needed to understand or reproduce this problem.
+          required: true
