@@ -31,16 +31,24 @@ The current project toolchain includes:
 
 ### Project modules
 
-| Module | Purpose |
-|---|---|
-| `:core` | Shared Kotlin/JVM engine and game logic |
-| `:app` | Android application, platform integration, UI, and rendering |
-| `:luakt` | Tessellate-maintained LuaJ-derived runtime |
-| `:desktop` | JVM diagnostic harness for shared-core behavior |
+The Gradle build currently includes eight modules:
 
-The desktop module is not a complete desktop game client.
+| Module | Location | Purpose |
+|---|---|---|
+| `:app` | `game/app` | Android application, platform integration, UI, native integration, and rendering |
+| `:core` | `game/core` | Shared Kotlin/JVM engine and game logic |
+| `:desktop` | `game/desktop` | JVM diagnostic harness for shared-core behavior |
+| `:headless` | `game/headless` | Headless JVM entry point for running shared-core functionality without the Android client |
+| `:luakt` | `deps/luakt` | Tessellate-maintained LuaJ-derived runtime used by the modding system |
+| `:karmi` | `deps/karmi` | Tessellate's Moshi/Okio-derived JSON and I/O runtime |
+| `:karmi-codegen` | `deps/karmi-codegen` | KSP-based adapter code generator for Karmi; kept separate from the runtime module |
+| `:cborealis` | `deps/cborealis` | Tessellate-maintained CBOR implementation derived from cbor-java |
 
-Consult the repository's Gradle files and architecture documentation for the latest setup details.
+The modules under `game/` contain the game and engine entry points. The modules under `deps/` contain maintained dependency forks and supporting code-generation infrastructure.
+
+The desktop and headless modules are JVM entry points, not replacements for the Android application. Karmi Codegen is a build-time KSP processor and is not a standalone runtime dependency.
+
+Consult `settings.gradle.kts` for the authoritative module includes and project-directory mappings. Consult each module's Gradle build file and README for its dependencies and module-specific details.
 
 ## 3. Architecture expectations
 
@@ -103,7 +111,10 @@ Useful project test commands include:
 ```bash
 ./gradlew :core:test
 ./gradlew :app:testDebugUnitTest
+./gradlew :headless:test
 ```
+
+Run the relevant module's checks when changing code outside `:core` or `:app`. For example, Karmi, Karmi Codegen, CBORealis, LuaKT, and the JVM entry-point modules have their own Gradle tasks.
 
 ## 6. Assets and licensing
 
